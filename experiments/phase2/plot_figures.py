@@ -110,7 +110,7 @@ def _extract_timing_tuple(run: dict[str, object], *, screened: bool) -> tuple[fl
 
 
 def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
-    """Plot Phase 2 V100 unscreened vs. screened benign wire traffic per round (Figure 7).
+    """Plot Phase 2 V100 unscreened vs. screened bandwidth traffic per round (Figure 7).
 
     Args:
         data: Full parsed phase2_v100_screening_2node.json dataset.
@@ -139,7 +139,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         ("4p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
         ("4p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta)"),
     ]
-    logger.info("Fig. 7(a) Real 4-Peer V100 Wire Traffic: Unscreened vs. PeerSieve Screened (MB/peer/round)")
+    logger.info("Fig. 7(a) Real 4-Peer V100 Bandwidth Traffic: Unscreened vs. PeerSieve Screened (MB/peer/round)")
     u4, pl4, sk4, sv4 = _extract_wire_series(runs_by_label, specs_4p)
     x4 = np.arange(len(specs_4p), dtype=float)
     bw4 = 0.34
@@ -190,7 +190,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         )
     ax_4p.set_xticks(x4)
     ax_4p.set_xticklabels([lbl for _, lbl in specs_4p], fontsize=11.0)
-    ax_4p.set_ylabel("Benign Wire Receive Traffic / Round (MB)")
+    ax_4p.set_ylabel("Received traffic / round (MB)")
     ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
     ax_4p.set_ylim(0, max(u4) * 1.32)
     ax_4p.legend(loc="upper right", ncol=1, fontsize=10.5)
@@ -201,7 +201,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         ("2p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
         ("2p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta)"),
     ]
-    logger.info("Fig. 7(b) Real 2-Peer V100 Wire Traffic: Unscreened vs. PeerSieve Screened (MB/peer/round)")
+    logger.info("Fig. 7(b) Real 2-Peer V100 Bandwidth Traffic: Unscreened vs. PeerSieve Screened (MB/peer/round)")
     u2, pl2, sk2, sv2 = _extract_wire_series(runs_by_label, specs_2p)
     x2 = np.arange(len(specs_2p), dtype=float)
     bw2 = 0.34
@@ -252,19 +252,19 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         )
     ax_2p.set_xticks(x2)
     ax_2p.set_xticklabels([lbl for _, lbl in specs_2p], fontsize=11.0)
-    ax_2p.set_ylabel("Benign Wire Receive Traffic / Round (MB)")
+    ax_2p.set_ylabel("Received traffic / round (MB)")
     ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
     ax_2p.set_ylim(0, max(u2) * 1.35)
     ax_2p.legend(loc="upper right", ncol=1, fontsize=10.5)
 
     top = fs.header(
         fig,
-        "Pre-Transfer CountSketch Screening Wire Savings on Multi-Node V100",
+        "Pre-Transfer CountSketch Screening Bandwidth Savings on Multi-Node V100",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 2,500 images/peer, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
-        "CountSketch (5x16,384, 0.33 MB/nbr) cuts benign downloads by 50.7% (4p model_poison sender) and 99.6% (2p); spoofers fail verification after download (0.0% Byz accept).",
+        "CountSketch screening + circuit-breaker quarantine cuts 4p bandwidth by 36.2-51.2% under attacks and 2p rxdelta by 91.3-95.3% (0.0% Byz accept on sketch_spoof).",
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig7-phase2-v100-wire-savings")
@@ -295,6 +295,14 @@ def plot_phase2_ethernet_speedup(
     nodes = "+".join(str(n) for n in p2_data.get("nodes", ["ja3", "ja4"]))
 
     def _resolve(ref: str) -> dict[str, object]:
+        """Resolve a prefixed Phase 1 or Phase 2 run reference to its summary dictionary.
+
+        Args:
+            ref: Reference formatted as 'p1:<label>' or 'p2:<label>'.
+
+        Returns:
+            Run summary dictionary matching the label.
+        """
         src, lbl = ref.split(":", 1)
         return p1_by_label[lbl] if src == "p1" else p2_by_label[lbl]
 
@@ -394,16 +402,18 @@ def plot_phase2_ethernet_speedup(
         sc, sscr, sskn, spln = _extract_timing_tuple(p2_by_label[sc_lbl], screened=True)
         st = sc + sscr + sskn + spln
         ymax2 = max(ymax2, st)
+        diff2 = 0.0
         if un_ref is not None:
             uc, _, _, utx = _extract_timing_tuple(_resolve(un_ref), screened=False)
             ut = uc + utx
+            diff2 = 100.0 * (st - ut) / max(ut, 1e-9)
             ymax2 = max(ymax2, ut)
             ax_2p.bar(idx - off2, uc, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
             ax_2p.bar(idx - off2, utx, bottom=uc, width=bw2, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, zorder=3)
             ax_2p.text(idx - off2, ut + 0.04, f"{ut:.2f}s", ha="center", va="bottom", fontsize=9.2, color=fs.INK)
             sx = idx + off2
             logger.info(
-                "  {:34s}: unscr={:.3f}s -> scr={:.3f}s (comp={:.3f}, scr={:.3f}, sk_net={:.3f}, pl_tx={:.3f})",
+                "  {:34s}: unscr={:.3f}s -> scr={:.3f}s (comp={:.3f}, scr={:.3f}, sk_net={:.3f}, pl_tx={:.3f}, delta={:+.1f}%)",
                 sc_lbl,
                 ut,
                 st,
@@ -411,6 +421,7 @@ def plot_phase2_ethernet_speedup(
                 sscr,
                 sskn,
                 spln,
+                diff2,
             )
         else:
             sx = float(idx)
@@ -427,13 +438,25 @@ def plot_phase2_ethernet_speedup(
         ax_2p.bar(sx, sscr, bottom=sc, width=bw2, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
         ax_2p.bar(sx, sskn, bottom=sc + sscr, width=bw2, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.5, zorder=3)
         ax_2p.bar(sx, spln, bottom=sc + sscr + sskn, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, zorder=3)
-        ax_2p.text(sx, st + 0.04, f"{st:.2f}s", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.INK)
+        if un_ref is not None and diff2 <= -5.0:
+            ax_2p.text(
+                sx,
+                st + 0.04,
+                f"{st:.2f}s\n({diff2:.1f}%)",
+                ha="center",
+                va="bottom",
+                fontsize=9.2,
+                fontweight="bold",
+                color=fs.PALETTE["blue_main"],
+            )
+        else:
+            ax_2p.text(sx, st + 0.04, f"{st:.2f}s", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.INK)
 
     ax_2p.set_xticks(x2)
     ax_2p.set_xticklabels([lbl for _, _, lbl in specs_2p], fontsize=11.0)
     ax_2p.set_ylabel("Median Per-Peer Round Time (seconds)")
     ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
-    ax_2p.set_ylim(0, ymax2 * 1.48)
+    ax_2p.set_ylim(0, ymax2 * 1.56)
 
     top = fs.header(
         fig,
@@ -442,7 +465,7 @@ def plot_phase2_ethernet_speedup(
     )
     bot = fs.footnote(
         fig,
-        "Screening compute adds 0.03-0.10 s/round and cuts 4p model_poison round time by 13.9% (5.19 s to 4.47 s); asymmetric Byzantine reverse pulls still saturate full-duplex 1 Gb/s TCP.",
+        "CountSketch (0.04-0.09 s GPU compute) + quarantine cuts 4p attack round time by 27.3-35.9% (-49% to -51% TCP) and 2p rxdelta model_poison by 25.8% (0.005 s TCP).",
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig8-phase2-v100-ethernet-speedup")
@@ -455,7 +478,7 @@ def plot_cli(
     out_dir: Annotated[Path, typer.Option(help="Output directory for PNG and header-free PDF figures.")] = Path("report/figures"),
     log_level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], typer.Option(help="Minimum loguru log level.")] = "INFO",
 ) -> None:
-    """Load committed V100 datasets and generate Phase 2 wire-savings and speedup figures."""
+    """Load committed V100 datasets and generate Phase 2 bandwidth-savings and speedup figures."""
     configure_logging(level=log_level)
     p1_data = json.loads(data_phase1.read_text(encoding="utf-8"))
     p2_data = json.loads(data_phase2.read_text(encoding="utf-8"))
