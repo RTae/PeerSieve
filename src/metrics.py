@@ -6,6 +6,8 @@ import math
 import networkx as nx
 import numpy as np
 
+from src.sketch import SketchConfig
+
 
 @dataclass
 class RoundAggregationStats:
@@ -24,6 +26,16 @@ class RoundAggregationStats:
     net_sec_per_peer: float = 0.0
     h2d_sec_per_peer: float = 0.0
     wire_bytes_recv_per_peer: float = 0.0
+    screened_out_benign: int = 0
+    screened_out_byz: int = 0
+    pulled_rejected_after_download: int = 0
+    verify_rejected: int = 0
+    quarantined_edges: int = 0
+    sketch_sec_per_peer: float = 0.0
+    net_sketch_sec_per_peer: float = 0.0
+    net_payload_sec_per_peer: float = 0.0
+    sketch_bytes_recv_per_peer: float = 0.0
+    payload_bytes_recv_per_peer: float = 0.0
 
 
 def compute_rejection_streaks(seq: list[bool]) -> tuple[int, int, int, int]:
@@ -83,6 +95,8 @@ class MetricsTracker:
         byzantine_ids: set[int],
         param_count: int,
         rounds: int,
+        sketch_cfg: SketchConfig | None = None,
+        send_both_vectors: bool = False,
     ) -> None:
         """Initialize per-edge rejection histories, timing lists, and cumulative counters.
 
@@ -92,6 +106,8 @@ class MetricsTracker:
             byzantine_ids: Set of Byzantine peer IDs.
             param_count: Number of FP32 parameters in one model vector.
             rounds: Total number of communication rounds in the run.
+            sketch_cfg: Optional CountSketch screening config.
+            send_both_vectors: True when full transfers send both post_model and update.
 
         Returns:
             None.
@@ -101,6 +117,8 @@ class MetricsTracker:
         self.byzantine_ids = byzantine_ids
         self.param_count = param_count
         self.rounds = rounds
+        self.sketch_cfg = sketch_cfg
+        self.send_both_vectors = send_both_vectors
 
         self.edge_rejected: dict[tuple[int, int], list[bool]] = {
             (i, j): [] for i in benign_ids for j in graph.neighbors(i)
@@ -112,11 +130,21 @@ class MetricsTracker:
         self.net_sec_list: list[float] = []
         self.h2d_sec_list: list[float] = []
         self.wire_bytes_recv_list: list[float] = []
+        self.sketch_sec_list: list[float] = []
+        self.net_sketch_sec_list: list[float] = []
+        self.net_payload_sec_list: list[float] = []
+        self.sketch_bytes_recv_list: list[float] = []
+        self.payload_bytes_recv_list: list[float] = []
 
         self.cum_benign_zero = 0.0
         self.cum_benign_pairs = 0
         self.cum_byz_accept = 0.0
         self.cum_byz_pairs = 0
+        self.cum_screened_out_benign = 0
+        self.cum_screened_out_byz = 0
+        self.cum_pulled_rejected = 0
+        self.cum_verify_rejected = 0
+        self.cum_quarantined_edges = 0
         self.history: list[dict[str, object]] = []
 
     def record_edge_outcome(self, receiver_id: int, sender_id: int, rejected: bool) -> None:
@@ -142,6 +170,11 @@ class MetricsTracker:
         net_sec_per_peer: float = 0.0,
         h2d_sec_per_peer: float = 0.0,
         wire_bytes_recv_per_peer: float = 0.0,
+        sketch_sec_per_peer: float = 0.0,
+        net_sketch_sec_per_peer: float = 0.0,
+        net_payload_sec_per_peer: float = 0.0,
+        sketch_bytes_recv_per_peer: float = 0.0,
+        payload_bytes_recv_per_peer: float = 0.0,
     ) -> RoundAggregationStats:
         """Record per-edge outcomes from benign peer reports and compute round statistics.
 
@@ -153,6 +186,11 @@ class MetricsTracker:
             net_sec_per_peer: Mean network transfer time in seconds.
             h2d_sec_per_peer: Mean host-to-device copy time in seconds.
             wire_bytes_recv_per_peer: Mean wire bytes received per benign peer.
+            sketch_sec_per_peer: Mean CountSketch computation and screening time per benign peer.
+            net_sketch_sec_per_peer: Mean TCP time for Stage 1 sketches and Stage 2 pull bits.
+            net_payload_sec_per_peer: Mean TCP time for Stage 3 selective full payloads.
+            sketch_bytes_recv_per_peer: Mean Stage 1 plus Stage 2 wire bytes received per benign peer.
+            payload_bytes_recv_per_peer: Mean Stage 3 payload wire bytes received per benign peer.
 
         Returns:
             RoundAggregationStats summarizing trust scores, rejections, and timings for the round.
@@ -165,6 +203,11 @@ class MetricsTracker:
         byz_scores: list[float] = []
         byz_w_shares: list[float] = []
         self_fallbacks = 0
+        screened_out_benign = 0
+        screened_out_byz = 0
+        pulled_rejected_after_download = 0
+        verify_rejected = 0
+        quarantined_edges = 0
 
         for report in benign_reports:
             rx_id = int(report["rank"])
@@ -175,15 +218,31 @@ class MetricsTracker:
                 src_id = int(edge["sender_id"])
                 z_frac = float(edge["zero_frac"])
                 score = edge["score"]
-                self.record_edge_outcome(rx_id, src_id, z_frac >= 0.5)
+                is_rej = z_frac >= 0.5
+                is_screened_out = bool(edge.get("screened_out", False))
+                is_verify_rej = bool(edge.get("verify_rejected", False))
+                is_quarantined = bool(edge.get("quarantined", False))
+                if is_verify_rej:
+                    verify_rejected += 1
+                if is_quarantined:
+                    quarantined_edges += 1
+                self.record_edge_outcome(rx_id, src_id, is_rej)
                 if src_id in self.byzantine_ids:
                     byz_pairs += 1
                     byz_accept += 1.0 - z_frac
+                    if is_screened_out:
+                        screened_out_byz += 1
+                    elif is_rej:
+                        pulled_rejected_after_download += 1
                     if score is not None:
                         byz_scores.append(float(score))
                 else:
                     benign_pairs += 1
                     benign_zero += z_frac
+                    if is_screened_out:
+                        screened_out_benign += 1
+                    elif is_rej:
+                        pulled_rejected_after_download += 1
                     if score is not None:
                         ben_scores.append(float(score))
 
@@ -202,6 +261,16 @@ class MetricsTracker:
             net_sec_per_peer=net_sec_per_peer,
             h2d_sec_per_peer=h2d_sec_per_peer,
             wire_bytes_recv_per_peer=wire_bytes_recv_per_peer,
+            screened_out_benign=screened_out_benign,
+            screened_out_byz=screened_out_byz,
+            pulled_rejected_after_download=pulled_rejected_after_download,
+            verify_rejected=verify_rejected,
+            quarantined_edges=quarantined_edges,
+            sketch_sec_per_peer=sketch_sec_per_peer,
+            net_sketch_sec_per_peer=net_sketch_sec_per_peer,
+            net_payload_sec_per_peer=net_payload_sec_per_peer,
+            sketch_bytes_recv_per_peer=sketch_bytes_recv_per_peer,
+            payload_bytes_recv_per_peer=payload_bytes_recv_per_peer,
         )
 
     def record_round(
@@ -239,6 +308,20 @@ class MetricsTracker:
         self.cum_benign_pairs += agg_stats.benign_pairs
         self.cum_byz_accept += agg_stats.byz_accept
         self.cum_byz_pairs += agg_stats.byz_pairs
+        self.cum_screened_out_benign += agg_stats.screened_out_benign
+        self.cum_screened_out_byz += agg_stats.screened_out_byz
+        self.cum_pulled_rejected += agg_stats.pulled_rejected_after_download
+        self.cum_verify_rejected += agg_stats.verify_rejected
+        self.cum_quarantined_edges += agg_stats.quarantined_edges
+
+        sketch_active = self.sketch_cfg is not None and self.sketch_cfg.enabled
+        if sketch_active:
+            self.sketch_sec_list.append(agg_stats.sketch_sec_per_peer)
+            self.sketch_bytes_recv_list.append(agg_stats.sketch_bytes_recv_per_peer)
+            self.payload_bytes_recv_list.append(agg_stats.payload_bytes_recv_per_peer)
+            if agg_stats.net_sec_per_peer > 0.0:
+                self.net_sketch_sec_list.append(agg_stats.net_sketch_sec_per_peer)
+                self.net_payload_sec_list.append(agg_stats.net_payload_sec_per_peer)
 
         round_total_pairs = agg_stats.benign_pairs + agg_stats.byz_pairs
         round_rej_pairs = agg_stats.benign_zero + (agg_stats.byz_pairs - agg_stats.byz_accept)
@@ -260,6 +343,17 @@ class MetricsTracker:
             record["d2h_sec_per_peer"] = round(agg_stats.d2h_sec_per_peer, 6)
             record["net_sec_per_peer"] = round(agg_stats.net_sec_per_peer, 6)
             record["h2d_sec_per_peer"] = round(agg_stats.h2d_sec_per_peer, 6)
+        if sketch_active:
+            screened_out_round = agg_stats.screened_out_benign + agg_stats.screened_out_byz
+            record["screened_out_rate"] = (screened_out_round / round_total_pairs) if round_total_pairs > 0 else 0.0
+            record["verify_rejected_count"] = agg_stats.verify_rejected
+            record["sketch_sec_per_peer"] = round(agg_stats.sketch_sec_per_peer, 6)
+            record["wire_mb_recv_per_peer"] = round(
+                (agg_stats.sketch_bytes_recv_per_peer + agg_stats.payload_bytes_recv_per_peer) / 1e6, 4
+            )
+            if agg_stats.net_sec_per_peer > 0.0:
+                record["net_sketch_sec_per_peer"] = round(agg_stats.net_sketch_sec_per_peer, 6)
+                record["net_payload_sec_per_peer"] = round(agg_stats.net_payload_sec_per_peer, 6)
         if eval_metrics:
             record.update(eval_metrics)
         record["round_wall_sec"] = round_wall_sec
@@ -384,11 +478,59 @@ class MetricsTracker:
                 if self.wire_bytes_recv_list
                 else 0.0
             )
-            metrics["measured_transport_sec"] = {
+            transport_sec: dict[str, object] = {
                 "wire_mb_per_peer_round": mean_wire_mb,
                 "d2h_sec_per_peer": summarize_timings(self.d2h_sec_list),
                 "net_sec_per_peer": summarize_timings(self.net_sec_list),
                 "h2d_sec_per_peer": summarize_timings(self.h2d_sec_list),
+            }
+            if self.net_sketch_sec_list:
+                transport_sec["net_sketch_sec_per_peer"] = summarize_timings(self.net_sketch_sec_list)
+                transport_sec["net_payload_sec_per_peer"] = summarize_timings(self.net_payload_sec_list)
+            metrics["measured_transport_sec"] = transport_sec
+
+        if self.sketch_cfg is not None and self.sketch_cfg.enabled:
+            vec_mult = 2 if self.send_both_vectors else 1
+            full_wire_bytes_per_edge = self.param_count * 4 * vec_mult
+            sketch_wire_bytes_per_edge = self.sketch_cfg.sketch_bytes + 1
+            total_edges = int(total_rx)
+            screened_out_edges = self.cum_screened_out_benign + self.cum_screened_out_byz
+            pulled_edges = max(total_edges - screened_out_edges, 0)
+
+            wire_unscreened = total_edges * full_wire_bytes_per_edge
+            sketch_bytes_total = total_edges * sketch_wire_bytes_per_edge
+            pulled_bytes_total = pulled_edges * full_wire_bytes_per_edge
+            wire_screened = sketch_bytes_total + pulled_bytes_total
+
+            metrics["screening_metrics"] = {
+                "rows": self.sketch_cfg.rows,
+                "width": self.sketch_cfg.width,
+                "sketch_kb": round(self.sketch_cfg.sketch_bytes / 1000.0, 2),
+                "margin": self.sketch_cfg.margin,
+                "verify": self.sketch_cfg.verify,
+                "verify_tol": self.sketch_cfg.verify_tol,
+                "reciprocal": self.sketch_cfg.reciprocal,
+                "quarantine_rounds": self.sketch_cfg.quarantine_rounds,
+                "quarantine_streak": self.sketch_cfg.quarantine_streak,
+                "total_edges_screened": total_edges,
+                "screened_out_edges": screened_out_edges,
+                "screened_out_pct": round(100.0 * screened_out_edges / max(total_edges, 1), 2),
+                "benign_screened_out_pct": round(
+                    100.0 * self.cum_screened_out_benign / max(self.cum_benign_pairs, 1), 2
+                ),
+                "byz_screened_out_pct": round(
+                    100.0 * self.cum_screened_out_byz / max(self.cum_byz_pairs, 1), 2
+                ),
+                "pulled_edges": pulled_edges,
+                "pulled_rejected_after_download": self.cum_pulled_rejected,
+                "verify_rejected_edges": self.cum_verify_rejected,
+                "quarantined_edges": self.cum_quarantined_edges,
+                "wire_mb_per_peer_round_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
+                "wire_mb_per_peer_round_screened": round((wire_screened / n_ben_rounds) / 1e6, 4),
+                "sketch_mb_per_peer_round": round((sketch_bytes_total / n_ben_rounds) / 1e6, 4),
+                "pulled_payload_mb_per_peer_round": round((pulled_bytes_total / n_ben_rounds) / 1e6, 4),
+                "bandwidth_saved_pct": round(100.0 * (1.0 - wire_screened / max(wire_unscreened, 1)), 2),
+                "sketch_sec_per_peer": summarize_timings(self.sketch_sec_list),
             }
         return metrics
 

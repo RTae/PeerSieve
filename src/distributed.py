@@ -147,6 +147,7 @@ def run_distributed_peer(
     log = get_logger(rank=rank, include_host=True)
     agg_cfg = run_cfg.aggregator_config()
     atk_cfg = run_cfg.attack_config()
+    sketch_cfg = run_cfg.sketch_config()
     if init_vec is None:
         seed_everything(run_cfg.seed)
     device = _resolve_rank_device(run_cfg.device, local_rank)
@@ -218,11 +219,24 @@ def run_distributed_peer(
             device=device,
             peers=peer_endpoints,
             send_both_vectors=send_both,
+            sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
         )
 
     out_path = Path(run_cfg.output_dir) if (rank == 0 and run_cfg.output_dir) else None
     history_file = None
-    tracker = MetricsTracker(graph, benign_ids, byzantine_ids, param_count, run_cfg.rounds) if rank == 0 else None
+    tracker = (
+        MetricsTracker(
+            graph,
+            benign_ids,
+            byzantine_ids,
+            param_count,
+            run_cfg.rounds,
+            sketch_cfg=sketch_cfg,
+            send_both_vectors=bool(transport.send_both_vectors),
+        )
+        if rank == 0
+        else None
+    )
     if out_path is not None:
         out_path.mkdir(parents=True, exist_ok=True)
         with open(out_path / "config.json", "w", encoding="utf-8") as f:
@@ -286,8 +300,48 @@ def run_distributed_peer(
                     skip_training=False,
                 )
                 payload = peer.prepare_decentralized_payload(step, atk_cfg, attack_gen)
-                received, tx_stats = transport.exchange(rank, neighbors, payload)
-                agg_res, agg_sec = peer.aggregate_received(step, received, agg_cfg, run_cfg.attack)
+                if sketch_cfg.enabled:
+                    spoof_vec = peer.prepare_decentralized_spoof_vec(step, atk_cfg, run_cfg.trustgraph_delta_mode)
+                    my_sketch, out_sk_sec = peer.compute_outgoing_sketch(
+                        payload,
+                        run_cfg.trustgraph_delta_mode,
+                        sketch_cfg,
+                        r,
+                        spoof_vec=spoof_vec,
+                    )
+                    nbr_sketches, sk_d2h_sec, sk_net_sec, sk_h2d_sec, _ = transport.exchange_sketches(
+                        rank, neighbors, my_sketch
+                    )
+                    request_map, est_scores, scr_sec = peer.screen_neighbors(
+                        step, nbr_sketches, agg_cfg, sketch_cfg, r
+                    )
+                    serve_map = peer.build_serve_map(sketch_cfg, r) if (sketch_cfg.reciprocal and not is_byz) else None
+                    received, tx_stats = transport.pull_payloads(
+                        rank,
+                        neighbors,
+                        payload,
+                        request_map,
+                        sketch_d2h_sec=sk_d2h_sec,
+                        sketch_net_sec=sk_net_sec,
+                        sketch_h2d_sec=sk_h2d_sec,
+                        sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                        serve_map=serve_map,
+                    )
+                    agg_res, agg_sec = peer.aggregate_received(
+                        step,
+                        received,
+                        agg_cfg,
+                        run_cfg.attack,
+                        sketch_cfg=sketch_cfg,
+                        neighbor_sketches=nbr_sketches,
+                        est_scores=est_scores,
+                        round_idx=r,
+                    )
+                    sketch_sec = out_sk_sec + scr_sec
+                else:
+                    received, tx_stats = transport.exchange(rank, neighbors, payload)
+                    agg_res, agg_sec = peer.aggregate_received(step, received, agg_cfg, run_cfg.attack)
+                    sketch_sec = 0.0
 
                 local_finite = peer.has_finite_weights()
                 do_eval = should_eval(r, run_cfg.rounds, run_cfg.eval_every)
@@ -309,6 +363,9 @@ def run_distributed_peer(
                                 "sender_id": j,
                                 "zero_frac": agg_res.neighbor_zero_weight_frac[j],
                                 "score": agg_res.scores.get(j),
+                                "screened_out": j in agg_res.screened_out_ids,
+                                "verify_rejected": j in agg_res.verify_rejected_ids,
+                                "quarantined": j in agg_res.quarantined_ids,
                             }
                         )
 
@@ -319,10 +376,15 @@ def run_distributed_peer(
                     "train_sec": step.train_sec,
                     "val_grad_sec": step.val_grad_sec,
                     "agg_sec": agg_sec,
+                    "sketch_sec": sketch_sec,
                     "d2h_sec": tx_stats.d2h_sec,
                     "net_sec": tx_stats.net_sec,
+                    "net_sketch_sec": tx_stats.net_sketch_sec,
+                    "net_payload_sec": tx_stats.net_payload_sec,
                     "h2d_sec": tx_stats.h2d_sec,
                     "wire_bytes_recv": tx_stats.bytes_recv,
+                    "sketch_bytes_recv": tx_stats.sketch_bytes_recv,
+                    "payload_bytes_recv": tx_stats.payload_bytes_recv,
                     "self_fallback": self_fallback,
                     "byz_weight_share": byz_w_share,
                     "edges": edge_report,
@@ -348,6 +410,11 @@ def run_distributed_peer(
                         net_sec_per_peer=sum(float(m["net_sec"]) for m in ben_msgs) / n_ben,
                         h2d_sec_per_peer=sum(float(m["h2d_sec"]) for m in ben_msgs) / n_ben,
                         wire_bytes_recv_per_peer=sum(float(m["wire_bytes_recv"]) for m in ben_msgs) / n_ben,
+                        sketch_sec_per_peer=sum(float(m["sketch_sec"]) for m in ben_msgs) / n_ben,
+                        net_sketch_sec_per_peer=sum(float(m["net_sketch_sec"]) for m in ben_msgs) / n_ben,
+                        net_payload_sec_per_peer=sum(float(m["net_payload_sec"]) for m in ben_msgs) / n_ben,
+                        sketch_bytes_recv_per_peer=sum(float(m["sketch_bytes_recv"]) for m in ben_msgs) / n_ben,
+                        payload_bytes_recv_per_peer=sum(float(m["payload_bytes_recv"]) for m in ben_msgs) / n_ben,
                     )
 
                     eval_metrics: dict[str, float] | None = None
@@ -426,14 +493,21 @@ def run_distributed_peer(
                     with open(out_path / "summary.json", "w", encoding="utf-8") as f:
                         json.dump(summary, f, indent=2)
                 if run_cfg.verbose:
+                    scr = summary["system_metrics"].get("screening_metrics")
+                    extra = (
+                        f" bw_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
+                        if scr is not None
+                        else ""
+                    )
                     log.success(
-                        "Finished distributed run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}% waste={:.1f}% nan={}",
+                        "Finished distributed run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}% waste={:.1f}%{} nan={}",
                         float(summary["total_wall_sec"]),
                         100.0 * float(summary["final_benign_test_acc_mean"]),
                         100.0 * float(summary["final_consensus_test_acc"]),
                         100.0 * float(summary["fpr_cumulative"]),
                         100.0 * float(summary["byz_accept_cumulative"]),
                         float(summary["system_metrics"]["wasted_transfer_pct"]),
+                        extra,
                         had_nan,
                     )
                 return {"summary": summary, "history": tracker.history}

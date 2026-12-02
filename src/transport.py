@@ -29,6 +29,12 @@ class TransportStats:
     d2h_sec: float = 0.0
     net_sec: float = 0.0
     h2d_sec: float = 0.0
+    sketch_bytes_sent: int = 0
+    sketch_bytes_recv: int = 0
+    payload_bytes_sent: int = 0
+    payload_bytes_recv: int = 0
+    net_sketch_sec: float = 0.0
+    net_payload_sec: float = 0.0
 
 
 class PeerTransport(ABC):
@@ -71,12 +77,13 @@ class LocalTransport(PeerTransport):
     """In-process transport for single-GPU multi-peer sweeps with byte accounting."""
 
     def __init__(self) -> None:
-        """Create an empty in-process payload table for synchronous rounds.
+        """Create empty in-process payload and sketch tables for synchronous rounds.
 
         Returns:
             None.
         """
         self._round_payloads: dict[int, PeerPayload] = {}
+        self._round_sketches: dict[int, torch.Tensor] = {}
 
     def stage_round(self, payloads: dict[int, PeerPayload]) -> None:
         """Publish all peers' outgoing payloads for the current synchronous round.
@@ -88,6 +95,90 @@ class LocalTransport(PeerTransport):
             None.
         """
         self._round_payloads = payloads
+
+    def stage_sketches(self, sketches: dict[int, torch.Tensor]) -> None:
+        """Publish all peers' outgoing CountSketches for Stage 1 screening.
+
+        Args:
+            sketches: Map from peer ID to outgoing FP32 CountSketch tensor.
+
+        Returns:
+            None.
+        """
+        self._round_sketches = sketches
+
+    def exchange_sketches(
+        self,
+        peer_id: int,
+        neighbors: list[int],
+        sketch: torch.Tensor,
+    ) -> tuple[dict[int, torch.Tensor], float, float, float, int]:
+        """Look up neighbor CountSketches staged for Stage 1 screening.
+
+        Args:
+            peer_id: Local peer ID.
+            neighbors: Adjacent neighbor IDs to fetch sketches from.
+            sketch: Outgoing CountSketch tensor for peer_id.
+
+        Returns:
+            Tuple of (neighbor_sketches, d2h_sec, net_sec, h2d_sec, sketch_bytes_recv).
+        """
+        received = {j: self._round_sketches[j] for j in neighbors}
+        sketch_bytes = sum(int(s.numel()) * 4 for s in received.values())
+        return received, 0.0, 0.0, 0.0, sketch_bytes
+
+    def pull_payloads(
+        self,
+        peer_id: int,
+        neighbors: list[int],
+        payload: PeerPayload,
+        request_map: dict[int, bool],
+        send_both_vectors: bool = True,
+        sketch_bytes_per_nbr: int = 0,
+        peer_allow_send: dict[int, bool] | None = None,
+        serve_map: dict[int, bool] | None = None,
+        peer_wants: dict[int, bool] | None = None,
+    ) -> tuple[dict[int, PeerPayload], TransportStats]:
+        """Fetch only requested neighbor payloads and count selective wire bytes.
+
+        Args:
+            peer_id: Local peer ID.
+            neighbors: Ordered neighbor IDs screened in Stage 1.
+            payload: Outgoing PeerPayload for peer_id.
+            request_map: Map of neighbor ID to Stage 2 pull decision.
+            send_both_vectors: True for sender mode (2 vectors), False for receiver mode (1 vector).
+            sketch_bytes_per_nbr: Wire bytes per neighbor transferred in Stage 1 sketch exchange.
+            peer_allow_send: Optional map indicating whether each neighbor agrees to upload to peer_id.
+            serve_map: Optional map indicating whether peer_id agrees to upload to each neighbor.
+            peer_wants: Optional map indicating whether each neighbor requested peer_id's payload.
+
+        Returns:
+            Tuple of (received payloads for accepted neighbors, TransportStats).
+        """
+        received = {
+            j: self._round_payloads[j]
+            for j in neighbors
+            if request_map.get(j, False)
+            and (True if peer_allow_send is None else bool(peer_allow_send.get(j, True)))
+        }
+        vec_mult = 2 if send_both_vectors else 1
+        sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
+        pl_recv = sum(p.payload_bytes() * vec_mult for p in received.values())
+        if serve_map is not None and peer_wants is not None:
+            sent_count = sum(1 for j in neighbors if bool(peer_wants.get(j, False)) and bool(serve_map.get(j, True)))
+        elif serve_map is not None:
+            sent_count = sum(1 for j in neighbors if bool(request_map.get(j, False)) and bool(serve_map.get(j, True)))
+        else:
+            sent_count = len(received)
+        pl_sent = payload.payload_bytes() * vec_mult * sent_count
+        return received, TransportStats(
+            bytes_sent=sk_bytes + pl_sent,
+            bytes_recv=sk_bytes + pl_recv,
+            sketch_bytes_sent=sk_bytes,
+            sketch_bytes_recv=sk_bytes,
+            payload_bytes_sent=pl_sent,
+            payload_bytes_recv=pl_recv,
+        )
 
     def exchange(
         self,
@@ -279,6 +370,7 @@ class TcpPeerTransport(PeerTransport):
         ctrl_send: dict[int, socket.socket],
         ctrl_recv: dict[int, socket.socket],
         send_both_vectors: bool = True,
+        sketch_elems: int = 0,
     ) -> None:
         """Bind connected neighbor and control sockets and allocate host staging buffers.
 
@@ -293,6 +385,7 @@ class TcpPeerTransport(PeerTransport):
             ctrl_send: Outgoing rank-0 control sockets keyed by peer ID.
             ctrl_recv: Incoming rank-0 control sockets keyed by peer ID.
             send_both_vectors: True to transmit post_model and update; False for post_model only.
+            sketch_elems: Number of FP32 scalars per outgoing CountSketch (0 disables sketch buffers).
 
         Returns:
             None.
@@ -307,6 +400,7 @@ class TcpPeerTransport(PeerTransport):
         self.ctrl_send = ctrl_send
         self.ctrl_recv = ctrl_recv
         self.send_both_vectors = send_both_vectors
+        self.sketch_elems = sketch_elems
 
         vec_mult = 2 if send_both_vectors else 1
         pin = device.type == "cuda"
@@ -320,6 +414,24 @@ class TcpPeerTransport(PeerTransport):
             nbr: memoryview(buf.view(torch.uint8).numpy())
             for nbr, buf in self._recv_hosts.items()
         }
+        if sketch_elems > 0:
+            self._sketch_send_host: torch.Tensor | None = torch.empty(
+                sketch_elems, dtype=torch.float32, pin_memory=pin
+            )
+            self._sketch_recv_hosts: dict[int, torch.Tensor] = {
+                nbr: torch.empty(sketch_elems, dtype=torch.float32, pin_memory=pin)
+                for nbr in self.neighbors
+            }
+            self._sketch_send_view: memoryview | None = memoryview(self._sketch_send_host.view(torch.uint8).numpy())
+            self._sketch_recv_views: dict[int, memoryview] = {
+                nbr: memoryview(buf.view(torch.uint8).numpy())
+                for nbr, buf in self._sketch_recv_hosts.items()
+            }
+        else:
+            self._sketch_send_host = None
+            self._sketch_recv_hosts = {}
+            self._sketch_send_view = None
+            self._sketch_recv_views = {}
 
     @property
     def wire_bytes_per_neighbor(self) -> int:
@@ -341,6 +453,7 @@ class TcpPeerTransport(PeerTransport):
         peers: list[dict[str, object]],
         send_both_vectors: bool = True,
         timeout_sec: float = 90.0,
+        sketch_elems: int = 0,
     ) -> TcpPeerTransport:
         """Establish topology-scoped data sockets and rank-0 control sockets over TCP.
 
@@ -353,6 +466,7 @@ class TcpPeerTransport(PeerTransport):
             peers: Ordered list of peer endpoint dicts containing 'ip' and 'port'.
             send_both_vectors: True to send post_model and update; False for post_model only.
             timeout_sec: Handshake and socket timeout in seconds.
+            sketch_elems: Number of FP32 scalars per CountSketch (0 disables sketch buffers).
 
         Returns:
             Connected TcpPeerTransport ready for round exchanges and barriers.
@@ -466,6 +580,7 @@ class TcpPeerTransport(PeerTransport):
             ctrl_send=ctrl_send,
             ctrl_recv=ctrl_recv,
             send_both_vectors=send_both_vectors,
+            sketch_elems=sketch_elems,
         )
 
     @classmethod
@@ -475,6 +590,7 @@ class TcpPeerTransport(PeerTransport):
         param_count: int,
         device: torch.device,
         send_both_vectors: bool = True,
+        sketch_elems: int = 0,
     ) -> list[TcpPeerTransport]:
         """Build an offline group of TcpPeerTransports backed by Unix socketpairs for tests.
 
@@ -483,6 +599,7 @@ class TcpPeerTransport(PeerTransport):
             param_count: Scalar parameter count of one model vector.
             device: Compute device for the test peers.
             send_both_vectors: True to send post_model and update; False for post_model only.
+            sketch_elems: Number of FP32 scalars per CountSketch (0 disables sketch buffers).
 
         Returns:
             List of connected TcpPeerTransport instances, indexed by rank.
@@ -518,6 +635,7 @@ class TcpPeerTransport(PeerTransport):
                 ctrl_send=ctrl_send_maps[r],
                 ctrl_recv=ctrl_recv_maps[r],
                 send_both_vectors=send_both_vectors,
+                sketch_elems=sketch_elems,
             )
             for r in range(world_size)
         ]
@@ -572,6 +690,234 @@ class TcpPeerTransport(PeerTransport):
         send_tensor_frame(self.ctrl_send[0], local_tensor)
         return None
 
+    def _run_socket_transfers(
+        self,
+        send_tasks: list[tuple[socket.socket, bytes | memoryview]],
+        recv_tasks: list[tuple[socket.socket, memoryview]],
+    ) -> None:
+        """Execute socket sends and receives concurrently and re-raise any worker failure.
+
+        Args:
+            send_tasks: List of (socket, buffer) pairs to transmit with sendall().
+            recv_tasks: List of (socket, writable_view) pairs to populate with recv_exact().
+
+        Returns:
+            None.
+        """
+        if not send_tasks and not recv_tasks:
+            return
+        errors: list[BaseException] = []
+
+        def _do_send(conn: socket.socket, buf: bytes | memoryview) -> None:
+            """Send the complete buffer over conn.
+
+            Args:
+                conn: Outgoing stream socket.
+                buf: Byte buffer or memoryview to transmit.
+
+            Returns:
+                None.
+            """
+            try:
+                conn.sendall(buf)
+            except BaseException as exc:
+                errors.append(exc)
+
+        def _do_recv(conn: socket.socket, view: memoryview) -> None:
+            """Receive len(view) bytes from conn into view.
+
+            Args:
+                conn: Incoming stream socket.
+                view: Writable memoryview of the destination host buffer.
+
+            Returns:
+                None.
+            """
+            try:
+                recv_exact(conn, view)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_do_send, args=(conn, buf)) for conn, buf in send_tasks]
+        threads.extend(threading.Thread(target=_do_recv, args=(conn, view)) for conn, view in recv_tasks)
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if errors:
+            raise errors[0]
+
+    def _stage_payload_to_host(self, payload: PeerPayload) -> float:
+        """Copy outgoing payload tensor(s) onto the pinned host send buffer and return elapsed seconds.
+
+        Args:
+            payload: Outgoing PeerPayload on the peer compute device.
+
+        Returns:
+            Synchronized device-to-host staging duration in seconds.
+        """
+        sync_device(self.device)
+        t_d2h0 = time.perf_counter()
+        if self.send_both_vectors:
+            self._send_host[: self.param_count].copy_(payload.post_model, non_blocking=False)
+            self._send_host[self.param_count :].copy_(payload.update, non_blocking=False)
+        else:
+            self._send_host.copy_(payload.post_model, non_blocking=False)
+        sync_device(self.device)
+        return time.perf_counter() - t_d2h0
+
+    def _copy_received_hosts_to_device(self, sources: list[int]) -> tuple[dict[int, PeerPayload], float]:
+        """Copy received host payload buffers onto the compute device and return payloads plus elapsed seconds.
+
+        Args:
+            sources: Neighbor IDs whose host receive buffers contain valid wire payloads.
+
+        Returns:
+            Tuple of (map from neighbor ID to PeerPayload on device, elapsed H2D seconds).
+        """
+        sync_device(self.device)
+        t_h2d0 = time.perf_counter()
+        received: dict[int, PeerPayload] = {}
+        for j in sources:
+            gpu_buf = self._recv_hosts[j].to(self.device, copy=True, non_blocking=False)
+            if self.send_both_vectors:
+                p_j = gpu_buf[: self.param_count]
+                u_j = gpu_buf[self.param_count :]
+            else:
+                p_j = gpu_buf
+                u_j = gpu_buf
+            received[j] = PeerPayload(sender_id=j, post_model=p_j, update=u_j)
+        sync_device(self.device)
+        return received, time.perf_counter() - t_h2d0
+
+    def exchange_sketches(
+        self,
+        peer_id: int,
+        neighbors: list[int],
+        sketch: torch.Tensor,
+    ) -> tuple[dict[int, torch.Tensor], float, float, float, int]:
+        """Exchange fixed-size CountSketch advertisements with all neighbors (Stage 1).
+
+        Args:
+            peer_id: Local peer rank.
+            neighbors: Graph neighbor IDs for this peer.
+            sketch: Outgoing FP32 CountSketch tensor of shape (rows, width).
+
+        Returns:
+            Tuple of (neighbor_sketches, d2h_sec, net_sketch_sec, h2d_sec, sketch_bytes_recv).
+        """
+        if self.sketch_elems <= 0 or self._sketch_send_host is None or self._sketch_send_view is None:
+            raise RuntimeError("TcpPeerTransport was initialized with sketch_elems=0.")
+        sketch_shape = sketch.shape
+        sync_device(self.device)
+        t_d2h0 = time.perf_counter()
+        self._sketch_send_host.copy_(sketch.detach().reshape(-1).float(), non_blocking=False)
+        sync_device(self.device)
+        d2h_sec = time.perf_counter() - t_d2h0
+
+        self.barrier()
+        t_net0 = time.perf_counter()
+        send_tasks = [(self.send_conns[j], self._sketch_send_view) for j in neighbors]
+        recv_tasks = [(self.recv_conns[j], self._sketch_recv_views[j]) for j in neighbors]
+        self._run_socket_transfers(send_tasks, recv_tasks)
+        net_sketch_sec = time.perf_counter() - t_net0
+
+        sync_device(self.device)
+        t_h2d0 = time.perf_counter()
+        neighbor_sketches = {
+            j: self._sketch_recv_hosts[j].to(self.device, copy=True, non_blocking=False).view(sketch_shape)
+            for j in neighbors
+        }
+        sync_device(self.device)
+        h2d_sec = time.perf_counter() - t_h2d0
+
+        sketch_bytes = len(self._sketch_send_view) * len(neighbors)
+        return neighbor_sketches, d2h_sec, net_sketch_sec, h2d_sec, sketch_bytes
+
+    def pull_payloads(
+        self,
+        peer_id: int,
+        neighbors: list[int],
+        payload: PeerPayload,
+        request_map: dict[int, bool],
+        sketch_d2h_sec: float = 0.0,
+        sketch_net_sec: float = 0.0,
+        sketch_h2d_sec: float = 0.0,
+        sketch_bytes_per_nbr: int = 0,
+        serve_map: dict[int, bool] | None = None,
+    ) -> tuple[dict[int, PeerPayload], TransportStats]:
+        """Exchange 1-byte pull/serve decisions and transfer payloads along mutually enabled edges.
+
+        Args:
+            peer_id: Local peer rank.
+            neighbors: Graph neighbor IDs for this peer.
+            payload: Outgoing PeerPayload on device (staged only if at least one neighbor receives it).
+            request_map: Map of neighbor ID to True (pull) or False (skip).
+            sketch_d2h_sec: Stage 1 D2H staging time in seconds.
+            sketch_net_sec: Stage 1 TCP sketch exchange time in seconds.
+            sketch_h2d_sec: Stage 1 H2D copy time in seconds.
+            sketch_bytes_per_nbr: CountSketch byte size per neighbor from Stage 1.
+            serve_map: Optional map of neighbor ID to whether peer_id agrees to upload to it.
+
+        Returns:
+            Tuple of (received PeerPayloads for mutually enabled edges, TransportStats).
+        """
+        # Stage 2: pack 2 control bits (bit 0 = want_recv, bit 1 = will_send) per neighbor socket.
+        will_send_map = {
+            j: (True if serve_map is None else bool(serve_map.get(j, True)))
+            for j in neighbors
+        }
+        dec_recv_bufs = {j: bytearray(1) for j in neighbors}
+        dec_send_tasks = [
+            (
+                self.send_conns[j],
+                bytes([(1 if request_map.get(j, False) else 0) | (2 if will_send_map[j] else 0)]),
+            )
+            for j in neighbors
+        ]
+        dec_recv_tasks = [(self.recv_conns[j], memoryview(dec_recv_bufs[j])) for j in neighbors]
+        t_dec0 = time.perf_counter()
+        self._run_socket_transfers(dec_send_tasks, dec_recv_tasks)
+        net_sketch_sec = sketch_net_sec + (time.perf_counter() - t_dec0)
+        peer_wants_mine = {j: bool(dec_recv_bufs[j][0] & 1) for j in neighbors}
+        peer_will_send = {j: bool(dec_recv_bufs[j][0] & 2) for j in neighbors}
+
+        # Stage 3: transfer full payloads strictly along mutually enabled directed edges.
+        send_targets = [j for j in neighbors if peer_wants_mine[j] and will_send_map[j]]
+        recv_sources = [j for j in neighbors if request_map.get(j, False) and peer_will_send[j]]
+        payload_d2h_sec = self._stage_payload_to_host(payload) if send_targets else 0.0
+
+        self.barrier()
+        t_net0 = time.perf_counter()
+        if send_targets or recv_sources:
+            send_tasks = [(self.send_conns[j], self._send_view) for j in send_targets]
+            recv_tasks = [(self.recv_conns[j], self._recv_views[j]) for j in recv_sources]
+            self._run_socket_transfers(send_tasks, recv_tasks)
+        net_payload_sec = time.perf_counter() - t_net0
+
+        if recv_sources:
+            received, payload_h2d_sec = self._copy_received_hosts_to_device(recv_sources)
+        else:
+            received, payload_h2d_sec = {}, 0.0
+
+        sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
+        wire_bytes = len(self._send_view)
+        pl_sent = wire_bytes * len(send_targets)
+        pl_recv = wire_bytes * len(recv_sources)
+        return received, TransportStats(
+            bytes_sent=sk_bytes + pl_sent,
+            bytes_recv=sk_bytes + pl_recv,
+            d2h_sec=sketch_d2h_sec + payload_d2h_sec,
+            net_sec=net_sketch_sec + net_payload_sec,
+            h2d_sec=sketch_h2d_sec + payload_h2d_sec,
+            sketch_bytes_sent=sk_bytes,
+            sketch_bytes_recv=sk_bytes,
+            payload_bytes_sent=pl_sent,
+            payload_bytes_recv=pl_recv,
+            net_sketch_sec=net_sketch_sec,
+            net_payload_sec=net_payload_sec,
+        )
+
     def exchange(
         self,
         peer_id: int,
@@ -588,74 +934,16 @@ class TcpPeerTransport(PeerTransport):
         Returns:
             Tuple of (map from neighbor ID to received PeerPayload on device, TransportStats with timings).
         """
-        sync_device(self.device)
-        t_d2h0 = time.perf_counter()
-        if self.send_both_vectors:
-            self._send_host[: self.param_count].copy_(payload.post_model, non_blocking=False)
-            self._send_host[self.param_count :].copy_(payload.update, non_blocking=False)
-        else:
-            self._send_host.copy_(payload.post_model, non_blocking=False)
-        sync_device(self.device)
-        d2h_sec = time.perf_counter() - t_d2h0
+        d2h_sec = self._stage_payload_to_host(payload)
 
         self.barrier()
         t_net0 = time.perf_counter()
-        errors: list[BaseException] = []
-
-        def _do_send(conn: socket.socket) -> None:
-            """Send the staged host buffer over one neighbor socket.
-
-            Args:
-                conn: Outgoing neighbor socket.
-
-            Returns:
-                None.
-            """
-            try:
-                conn.sendall(self._send_view)
-            except BaseException as exc:
-                errors.append(exc)
-
-        def _do_recv(conn: socket.socket, view: memoryview) -> None:
-            """Receive one neighbor's wire payload into its host buffer.
-
-            Args:
-                conn: Incoming neighbor socket.
-                view: Writable memoryview of the destination host buffer.
-
-            Returns:
-                None.
-            """
-            try:
-                recv_exact(conn, view)
-            except BaseException as exc:
-                errors.append(exc)
-
-        threads = [threading.Thread(target=_do_send, args=(self.send_conns[j],)) for j in neighbors]
-        threads.extend(threading.Thread(target=_do_recv, args=(self.recv_conns[j], self._recv_views[j])) for j in neighbors)
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        if errors:
-            raise errors[0]
+        send_tasks = [(self.send_conns[j], self._send_view) for j in neighbors]
+        recv_tasks = [(self.recv_conns[j], self._recv_views[j]) for j in neighbors]
+        self._run_socket_transfers(send_tasks, recv_tasks)
         net_sec = time.perf_counter() - t_net0
 
-        sync_device(self.device)
-        t_h2d0 = time.perf_counter()
-        received: dict[int, PeerPayload] = {}
-        for j in neighbors:
-            gpu_buf = self._recv_hosts[j].to(self.device, non_blocking=False)
-            if self.send_both_vectors:
-                p_j = gpu_buf[: self.param_count]
-                u_j = gpu_buf[self.param_count :]
-            else:
-                p_j = gpu_buf
-                u_j = gpu_buf
-            received[j] = PeerPayload(sender_id=j, post_model=p_j, update=u_j)
-        sync_device(self.device)
-        h2d_sec = time.perf_counter() - t_h2d0
-
+        received, h2d_sec = self._copy_received_hosts_to_device(neighbors)
         wire_bytes = len(self._send_view)
         return received, TransportStats(
             bytes_sent=wire_bytes * len(neighbors),

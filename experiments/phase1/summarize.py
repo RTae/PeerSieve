@@ -85,6 +85,13 @@ def method_label(cfg: dict[str, object]) -> str:
             parts.append("mclip" if clip_mode == "model" else "clip")
         if str(cfg.get("trustgraph_delta_mode", "sender")) == "receiver":
             parts.append("rxdelta")
+        if cfg.get("sketch_enabled", False):
+            parts.append("sketch")
+            margin = float(cfg.get("sketch_margin", 0.01))
+            if abs(margin - 0.01) > 1e-9:
+                parts.append(f"m={margin:g}")
+            if not cfg.get("sketch_verify", True):
+                parts.append("noverify")
         thresh = float(cfg.get("trustgraph_score_threshold", 0.0))
         if abs(thresh) > 1e-9:
             parts.append(f"t={thresh:g}")

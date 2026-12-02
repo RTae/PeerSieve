@@ -6,6 +6,7 @@ from src.aggregators import AggregatorConfig
 from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
+from src.sketch import SketchConfig, compute_countsketch
 
 
 def _make_peer(peer_id: int, neighbors: list[int], is_byzantine: bool) -> PeerNode:
@@ -120,3 +121,182 @@ def test_byzantine_peer_aggregation_drops_extreme_outliers() -> None:
     assert res is None
     assert elapsed >= 0.0
     assert torch.allclose(byz.model_vec, 0.5 * (step.post_model + near_model), atol=1e-5)
+
+
+def test_peer_screening_and_commitment_verification() -> None:
+    peer = _make_peer(0, [1, 2, 3], is_byzantine=False)
+    gen = torch.Generator().manual_seed(5)
+    step = peer.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+    sketch_cfg = SketchConfig(enabled=True, rows=5, width=4096, margin=0.05, verify=True, verify_tol=0.05, seed=9)
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.0)
+
+    # Neighbor 1 aligns with -val_grad; neighbor 2 opposes it; neighbor 3 advertises a benign sketch but sends poison.
+    aligned_upd = -0.2 * step.val_grad
+    opposed_upd = 0.2 * step.val_grad
+    payloads = {
+        1: PeerPayload(sender_id=1, post_model=step.prev_model + aligned_upd, update=aligned_upd),
+        2: PeerPayload(sender_id=2, post_model=step.prev_model + opposed_upd, update=opposed_upd),
+        3: PeerPayload(sender_id=3, post_model=step.prev_model + opposed_upd, update=opposed_upd),
+    }
+    sk_1, sk_t = peer.compute_outgoing_sketch(payloads[1], "receiver", sketch_cfg, round_idx=0)
+    sk_2, _ = peer.compute_outgoing_sketch(payloads[2], "receiver", sketch_cfg, round_idx=0)
+    sk_3_spoof = compute_countsketch(step.prev_model + aligned_upd, sketch_cfg, round_idx=0)
+    assert sk_t >= 0.0
+    nbr_sketches = {1: sk_1, 2: sk_2, 3: sk_3_spoof}
+
+    req_map, est_scores, scr_sec = peer.screen_neighbors(step, nbr_sketches, agg_cfg, sketch_cfg, round_idx=0)
+    assert scr_sec >= 0.0
+    assert req_map == {1: True, 2: False, 3: True}
+    assert est_scores[2] < 0.0
+
+    # Only neighbors 1 and 3 were pulled; neighbor 3 fails commitment verification and enters quarantine.
+    pulled = {j: payloads[j] for j, want in req_map.items() if want}
+    res, _ = peer.aggregate_received(
+        step,
+        pulled,
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=SketchConfig(enabled=True, rows=5, width=4096, margin=0.05, verify=True, verify_tol=0.05, quarantine_rounds=2, seed=9),
+        neighbor_sketches=nbr_sketches,
+        est_scores=est_scores,
+        round_idx=0,
+    )
+    assert res is not None
+    assert res.screened_out_ids == {2}
+    assert res.verify_rejected_ids == {3}
+    assert res.quarantined_ids == set()
+    assert res.neighbor_weights[1] > 0.99
+    assert res.neighbor_weights[2] == 0.0
+    assert res.neighbor_weights[3] == 0.0
+
+    # Rounds 1 and 2 skip quarantined neighbor 3 automatically before cooldown expires at round 3.
+    q_cfg = SketchConfig(enabled=True, rows=5, width=4096, margin=0.05, verify=True, verify_tol=0.05, quarantine_rounds=2, seed=9)
+    for rnd in (1, 2):
+        sk_1_r, _ = peer.compute_outgoing_sketch(payloads[1], "receiver", q_cfg, round_idx=rnd)
+        sk_2_r, _ = peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=rnd)
+        sk_3_r = compute_countsketch(step.prev_model + aligned_upd, q_cfg, round_idx=rnd)
+        nbr_sketches_r = {1: sk_1_r, 2: sk_2_r, 3: sk_3_r}
+        req_q, scores_q, _ = peer.screen_neighbors(step, nbr_sketches_r, agg_cfg, q_cfg, round_idx=rnd)
+        assert req_q[1] is True and req_q[3] is False
+        pulled_q = {j: payloads[j] for j, want in req_q.items() if want}
+        res_q, _ = peer.aggregate_received(
+            step,
+            pulled_q,
+            agg_cfg,
+            attack_name="sketch_spoof",
+            sketch_cfg=q_cfg,
+            neighbor_sketches=nbr_sketches_r,
+            est_scores=scores_q,
+            round_idx=rnd,
+        )
+        assert res_q is not None
+        assert res_q.quarantined_ids == {3}
+        assert 3 in res_q.screened_out_ids
+        assert res_q.verify_rejected_ids == set()
+
+    sk_reprobe = {
+        1: peer.compute_outgoing_sketch(payloads[1], "receiver", q_cfg, round_idx=3)[0],
+        2: peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=3)[0],
+        3: compute_countsketch(step.prev_model + aligned_upd, q_cfg, round_idx=3),
+    }
+    req_reprobe, _, _ = peer.screen_neighbors(step, sk_reprobe, agg_cfg, q_cfg, round_idx=3)
+    assert req_reprobe[3] is True
+
+
+def test_peer_circuit_breaker_streak_quarantine_and_probation() -> None:
+    peer = _make_peer(0, [1, 2], is_byzantine=False)
+    gen = torch.Generator().manual_seed(6)
+    step = peer.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+    cfg = SketchConfig(
+        enabled=True,
+        rows=5,
+        width=4096,
+        margin=0.05,
+        verify=True,
+        verify_tol=0.05,
+        reciprocal=True,
+        quarantine_rounds=2,
+        quarantine_streak=3,
+        seed=9,
+    )
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.0)
+    aligned = -0.2 * step.val_grad
+    opposed = 0.2 * step.val_grad
+    p_good = PeerPayload(sender_id=1, post_model=step.prev_model + aligned, update=aligned)
+
+    def _run_round(rnd: int, vec2: torch.Tensor):
+        p2 = PeerPayload(sender_id=2, post_model=step.prev_model + vec2, update=vec2)
+        sk1, _ = peer.compute_outgoing_sketch(p_good, "receiver", cfg, round_idx=rnd)
+        sk2, _ = peer.compute_outgoing_sketch(p2, "receiver", cfg, round_idx=rnd)
+        sketches = {1: sk1, 2: sk2}
+        serve_map = peer.build_serve_map(cfg, rnd)
+        req_map, est_scores, _ = peer.screen_neighbors(step, sketches, agg_cfg, cfg, round_idx=rnd)
+        pulled = {j: ({1: p_good, 2: p2}[j]) for j, want in req_map.items() if want}
+        res, _ = peer.aggregate_received(
+            step,
+            pulled,
+            agg_cfg,
+            attack_name="model_poison",
+            sketch_cfg=cfg,
+            neighbor_sketches=sketches,
+            est_scores=est_scores,
+            round_idx=rnd,
+        )
+        assert res is not None
+        return serve_map, req_map, res
+
+    # (a) Isolated single rejection never disables build_serve_map and resets on accept.
+    sm0, _, _ = _run_round(0, opposed)
+    assert sm0 == {1: True, 2: True}
+    assert peer.build_serve_map(cfg, 1)[2] is True
+    sm1, _, _ = _run_round(1, aligned)
+    assert sm1[2] is True
+
+    # (b) 3 consecutive rejections trigger OPEN quarantine for quarantine_rounds=2.
+    for rnd in (2, 3, 4):
+        assert peer.build_serve_map(cfg, rnd)[2] is True
+        _run_round(rnd, opposed)
+    for rnd in (5, 6):
+        assert peer.build_serve_map(cfg, rnd)[2] is False
+        sm_q, req_q, res_q = _run_round(rnd, opposed)
+        assert sm_q[2] is False and req_q[2] is False
+        assert 2 in res_q.quarantined_ids
+
+    # (c) Failure during HALF-OPEN probation immediately doubles cooldown (2 -> 4).
+    assert peer.build_serve_map(cfg, 7)[2] is True
+    _run_round(7, opposed)
+    for rnd in (8, 9, 10, 11):
+        assert peer.build_serve_map(cfg, rnd)[2] is False
+        _, req_bo, res_bo = _run_round(rnd, aligned)
+        assert req_bo[2] is False and 2 in res_bo.quarantined_ids
+
+    # (d) 2 consecutive accepts clear probation and offense history; 1 rejection stays unquarantined.
+    for rnd in (12, 13):
+        assert peer.build_serve_map(cfg, rnd)[2] is True
+        _, req_ok, res_ok = _run_round(rnd, aligned)
+        assert req_ok[2] is True and res_ok.neighbor_weights[2] > 0.0
+    _run_round(14, opposed)
+    assert peer.build_serve_map(cfg, 15)[2] is True
+
