@@ -124,11 +124,80 @@ def _build_screening_margin_sweep(base: ExperimentConfig) -> list[tuple[str, Exp
     return runs
 
 
+def _build_quant_smoke(base: ExperimentConfig) -> list[tuple[str, ExperimentConfig]]:
+    """Build 4 quick rxdelta model_poison sanity runs comparing FP32, q4 EF, q4 no-EF, and combined screening+q4.
+
+    Args:
+        base: Base ExperimentConfig carrying seed, rounds, dataset, and device.
+
+    Returns:
+        List of 4 (run_name, ExperimentConfig) pairs.
+    """
+    smoke_base = replace(
+        base,
+        topology="random",
+        byzantine_frac=0.3,
+        attack="model_poison",
+        val_split="iid",
+        eval_every=base.eval_every if base.eval_every <= 0 else min(base.eval_every, base.rounds),
+        **_default_trustgraph_overrides(trustgraph_delta_mode="receiver"),
+    )
+    return [
+        ("quant_smoke/model_poison__fp32", replace(smoke_base, sketch_enabled=False, quant_enabled=False)),
+        (
+            "quant_smoke/model_poison__q4_ef",
+            replace(smoke_base, sketch_enabled=False, quant_enabled=True, quant_error_feedback=True),
+        ),
+        (
+            "quant_smoke/model_poison__q4_noef",
+            replace(smoke_base, sketch_enabled=False, quant_enabled=True, quant_error_feedback=False),
+        ),
+        (
+            "quant_smoke/model_poison__sketch_q4_ef",
+            replace(smoke_base, sketch_enabled=True, quant_enabled=True, quant_error_feedback=True),
+        ),
+    ]
+
+
+def _build_quant_50k(base: ExperimentConfig) -> list[tuple[str, ExperimentConfig]]:
+    """Build 10 50k ResNet-18 rxdelta runs comparing 4-bit compression alone vs. screening + 4-bit compression.
+
+    Args:
+        base: Base ExperimentConfig carrying seed and device.
+
+    Returns:
+        List of 10 (run_name, ExperimentConfig) pairs across five attack regimes.
+    """
+    base_50k = _default_resnet18_config(
+        base,
+        **_default_trustgraph_overrides(trustgraph_delta_mode="receiver"),
+    )
+    runs: list[tuple[str, ExperimentConfig]] = []
+    for atk, byz_ep in _FIVE_ATTACKS:
+        for sketch_on, tag in ((False, "q4_ef"), (True, "sketch_q4_ef")):
+            runs.append(
+                (
+                    f"quant_50k/{atk}__{tag}",
+                    replace(
+                        base_50k,
+                        attack=atk,
+                        byz_local_epochs=byz_ep,
+                        sketch_enabled=sketch_on,
+                        quant_enabled=True,
+                        quant_error_feedback=True,
+                    ),
+                )
+            )
+    return runs
+
+
 SUITES: dict[str, Callable[[ExperimentConfig], list[tuple[str, ExperimentConfig]]]] = {
     "screening_smoke": _build_screening_smoke,
     "screening_50k": _build_screening_50k,
     "screening_50k_sender": _build_screening_50k_sender,
     "screening_margin_sweep": _build_screening_margin_sweep,
+    "quant_smoke": _build_quant_smoke,
+    "quant_50k": _build_quant_50k,
 }
 
 

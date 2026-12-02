@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from src.peer import PeerPayload
+from src.quant import QuantConfig, quantize_pack_4bit
 from src.transport import (
     LocalTransport,
     TcpPeerTransport,
@@ -343,3 +344,86 @@ def test_tcp_peer_transport_reciprocal_serve_map_socketpair() -> None:
     assert list(rx0.keys()) == [1] and st0.payload_bytes_sent == wire_one and st0.payload_bytes_recv == wire_one
     assert list(rx1.keys()) == [0] and st1.payload_bytes_sent == wire_one and st1.payload_bytes_recv == wire_one
     assert rx2 == {} and st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == 0
+
+
+def test_tcp_peer_transport_quant_exchange_and_screening_socketpair() -> None:
+    param_count = 128
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64)
+    q_vec_bytes = q_cfg.wire_bytes(param_count)
+    sketch_shape = (5, 16)
+    sketch_elems = sketch_shape[0] * sketch_shape[1]
+    sketch_bytes = sketch_elems * 4
+
+    transports = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={0: [1, 2], 1: [0, 2], 2: [0, 1]},
+        param_count=param_count,
+        device=torch.device("cpu"),
+        send_both_vectors=False,
+        sketch_elems=sketch_elems,
+        quant_wire_bytes_per_vec=q_vec_bytes,
+    )
+    assert transports[0].wire_bytes_per_neighbor == q_vec_bytes
+
+    torch.manual_seed(7)
+    wires = {
+        r: quantize_pack_4bit(torch.randn(param_count) * (r + 1), q_cfg)[0]
+        for r in range(3)
+    }
+    sketches = {r: torch.full(sketch_shape, float(r + 1)) for r in range(3)}
+    requests = {0: {1: True, 2: False}, 1: {0: True, 2: False}, 2: {0: True, 1: True}}
+    serve_maps: dict[int, dict[int, bool] | None] = {
+        0: {1: True, 2: False},
+        1: {0: True, 2: False},
+        2: None,
+    }
+    res_scr: list[tuple[dict[int, torch.Tensor], object] | None] = [None] * 3
+    res_full: list[tuple[dict[int, torch.Tensor], object] | None] = [None] * 3
+    errors: list[BaseException] = []
+
+    def _worker(r: int) -> None:
+        try:
+            tr = transports[r]
+            _, d2h, net, h2d, _ = tr.exchange_sketches(r, tr.neighbors, sketches[r])
+            send_t, recv_s, net_ctrl = tr.negotiate_pull(tr.neighbors, requests[r], serve_map=serve_maps[r])
+            comp_send = {j: wires[r] for j in send_t}
+            res_scr[r] = tr.exchange_compressed(
+                send_t,
+                recv_s,
+                comp_send,
+                sketch_d2h_sec=d2h,
+                sketch_net_sec=net + net_ctrl,
+                sketch_h2d_sec=h2d,
+                sketch_bytes_per_nbr=sketch_bytes,
+            )
+            comp_all = {j: wires[r] for j in tr.neighbors}
+            res_full[r] = tr.exchange_compressed(tr.neighbors, tr.neighbors, comp_all)
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_worker, args=(r,)) for r in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+    finally:
+        for tr in transports:
+            tr.close()
+
+    assert not errors, f"Quant socketpair errors: {errors}"
+    rx0, st0 = res_scr[0]  # type: ignore[misc]
+    rx1, st1 = res_scr[1]  # type: ignore[misc]
+    rx2, st2 = res_scr[2]  # type: ignore[misc]
+    assert list(rx0.keys()) == [1] and torch.equal(rx0[1], wires[1])
+    assert list(rx1.keys()) == [0] and torch.equal(rx1[0], wires[0])
+    assert rx2 == {} and st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == 0
+    assert st0.payload_bytes_sent == q_vec_bytes and st0.payload_bytes_recv == q_vec_bytes
+    assert st1.sketch_bytes_recv == 2 * (sketch_bytes + 1)
+
+    for r in range(3):
+        rf, sf = res_full[r]  # type: ignore[misc]
+        assert set(rf.keys()) == set(transports[r].neighbors)
+        for j in transports[r].neighbors:
+            assert torch.equal(rf[j], wires[j])
+        assert sf.sketch_bytes_recv == 0
+        assert sf.payload_bytes_recv == 2 * q_vec_bytes

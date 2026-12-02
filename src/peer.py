@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import time
 
 import torch
@@ -15,6 +15,7 @@ from src.models import (
     train_local_epoch,
     vector_to_model,
 )
+from src.quant import QuantConfig, dequantize_unpack_4bit, quantize_pack_4bit
 from src.sketch import (
     SketchConfig,
     compute_countsketch,
@@ -114,6 +115,29 @@ class PeerNode:
         self._reject_streak: dict[int, int] = {}
         self._quarantine_offenses: dict[int, int] = {}
         self._probation_left: dict[int, int] = {}
+        self._tx_shadow: dict[int, torch.Tensor] = {}
+        self._rx_shadow: dict[int, torch.Tensor] = {}
+        self._tx_exact_last: dict[int, torch.Tensor] = {}
+        self._tx_update_err: dict[int, torch.Tensor] = {}
+
+    def init_quant_state(self, init_vec: torch.Tensor, quant_cfg: QuantConfig) -> None:
+        """Initialize per-neighbor 4-bit compression shadows and error-feedback state.
+
+        Args:
+            init_vec: Initial synchronized parameter vector shared across all peers.
+            quant_cfg: Validated QuantConfig controlling error_feedback behavior.
+
+        Returns:
+            None.
+        """
+        base = init_vec.detach().clone().to(self.device)
+        self._tx_shadow = {j: base.clone() for j in self.neighbors}
+        self._rx_shadow = {j: base.clone() for j in self.neighbors}
+        if quant_cfg.error_feedback:
+            self._tx_exact_last = {}
+        else:
+            self._tx_exact_last = {j: base.clone() for j in self.neighbors}
+        self._tx_update_err = {}
 
     @property
     def param_count(self) -> int:
@@ -396,6 +420,87 @@ class PeerNode:
         return {j: (self._quarantine_until.get(j, -1) < round_idx) for j in self.neighbors}
 
     @torch.no_grad()
+    def compress_for_neighbors(
+        self,
+        target_ids: list[int],
+        payload: PeerPayload,
+        quant_cfg: QuantConfig,
+        send_both_vectors: bool,
+    ) -> tuple[dict[int, torch.Tensor], float]:
+        """Compress outgoing deltas for target neighbors into 4-bit packed wire buffers.
+
+        Args:
+            target_ids: Neighbor peer IDs that will receive compressed payloads this round.
+            payload: Uncompressed outgoing PeerPayload for this peer.
+            quant_cfg: Validated QuantConfig specifying block_size and error_feedback.
+            send_both_vectors: True for sender mode (compress both delta_post and update).
+
+        Returns:
+            Tuple of ({neighbor_id: uint8 wire buffer}, elapsed_sec).
+        """
+        if not target_ids:
+            return {}, 0.0
+        sync_device(self.device)
+        t0 = time.perf_counter()
+        compressed: dict[int, torch.Tensor] = {}
+        for j in target_ids:
+            base = self._tx_shadow[j] if quant_cfg.error_feedback else self._tx_exact_last[j]
+            w_post, q_post = quantize_pack_4bit(payload.post_model - base, quant_cfg)
+            self._tx_shadow[j].add_(q_post)
+            if not quant_cfg.error_feedback:
+                self._tx_exact_last[j].copy_(payload.post_model)
+            if send_both_vectors:
+                if quant_cfg.error_feedback:
+                    err = self._tx_update_err.get(j)
+                    u_in = payload.update if err is None else (payload.update + err)
+                    w_upd, q_upd = quantize_pack_4bit(u_in, quant_cfg)
+                    self._tx_update_err[j] = u_in - q_upd
+                else:
+                    w_upd, _ = quantize_pack_4bit(payload.update, quant_cfg)
+                compressed[j] = torch.cat([w_post, w_upd], dim=0)
+            else:
+                compressed[j] = w_post
+        sync_device(self.device)
+        return compressed, time.perf_counter() - t0
+
+    @torch.no_grad()
+    def decompress_from_neighbors(
+        self,
+        received_wire: dict[int, torch.Tensor],
+        quant_cfg: QuantConfig,
+        send_both_vectors: bool,
+    ) -> tuple[dict[int, PeerPayload], float]:
+        """Decompress received 4-bit wire buffers into neighbor PeerPayloads.
+
+        Args:
+            received_wire: Map of neighbor ID to packed uint8 wire buffer.
+            quant_cfg: Validated QuantConfig specifying block_size.
+            send_both_vectors: True when wire buffer contains packed update after delta_post.
+
+        Returns:
+            Tuple of ({neighbor_id: PeerPayload}, elapsed_sec).
+        """
+        if not received_wire:
+            return {}, 0.0
+        sync_device(self.device)
+        t0 = time.perf_counter()
+        n = self.param_count
+        vec_bytes = quant_cfg.wire_bytes(n)
+        payloads: dict[int, PeerPayload] = {}
+        for j, wire_buf in received_wire.items():
+            q_post = dequantize_unpack_4bit(wire_buf[:vec_bytes], n, quant_cfg)
+            self._rx_shadow[j].add_(q_post)
+            post_j = self._rx_shadow[j].clone()
+            upd_j = (
+                dequantize_unpack_4bit(wire_buf[vec_bytes : 2 * vec_bytes], n, quant_cfg)
+                if send_both_vectors
+                else post_j
+            )
+            payloads[j] = PeerPayload(sender_id=j, post_model=post_j, update=upd_j)
+        sync_device(self.device)
+        return payloads, time.perf_counter() - t0
+
+    @torch.no_grad()
     def aggregate_received(
         self,
         step: LocalStepResult,
@@ -406,6 +511,7 @@ class PeerNode:
         neighbor_sketches: dict[int, torch.Tensor] | None = None,
         est_scores: dict[int, float] | None = None,
         round_idx: int = 0,
+        quant_cfg: QuantConfig | None = None,
     ) -> tuple[AggregationResult | None, float]:
         """Verify and aggregate received neighbor payloads and update model_vec in-place.
 
@@ -441,18 +547,23 @@ class PeerNode:
             )
             verify_rejected_ids: set[int] = set()
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.verify and neighbor_sketches is not None:
+                verify_cfg = (
+                    replace(sketch_cfg, verify_tol=max(sketch_cfg.verify_tol, quant_cfg.verify_tol_floor))
+                    if (quant_cfg is not None and quant_cfg.enabled)
+                    else sketch_cfg
+                )
                 prev_sketch = None
                 if agg_cfg.trustgraph_delta_mode == "receiver":
                     if cached_prev_sketch is not None and cached_prev_sketch[0] == round_idx:
                         prev_sketch = cached_prev_sketch[1]
                     else:
-                        prev_sketch = compute_countsketch(step.prev_model, sketch_cfg, round_idx)
+                        prev_sketch = compute_countsketch(step.prev_model, verify_cfg, round_idx)
                 for j in pulled_ids:
                     cand_vec = received[j].post_model if agg_cfg.trustgraph_delta_mode == "receiver" else received[j].update
                     ok, _ = verify_sketch_match(
                         cand_vec,
                         neighbor_sketches[j],
-                        sketch_cfg,
+                        verify_cfg,
                         round_idx,
                         self_prev_sketch=prev_sketch,
                     )

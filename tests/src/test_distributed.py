@@ -195,6 +195,7 @@ def _run_socketpair_distributed_case(cfg: ExperimentConfig) -> dict[str, object]
     graph = build_topology(cfg.topology, n_nodes=cfg.n_nodes, er_p=cfg.er_p, seed=cfg.seed)
     param_count = int(shared_init.numel())
     sketch_cfg = cfg.sketch_config()
+    quant_cfg = cfg.quant_config()
     send_both = cfg.trustgraph_delta_mode != "receiver"
     transports = TcpPeerTransport.build_socketpair_group(
         graph_neighbors={r: list(graph.neighbors(r)) for r in range(cfg.n_nodes)},
@@ -202,6 +203,7 @@ def _run_socketpair_distributed_case(cfg: ExperimentConfig) -> dict[str, object]
         device=torch.device("cpu"),
         send_both_vectors=send_both,
         sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
+        quant_wire_bytes_per_vec=(quant_cfg.wire_bytes(param_count) if quant_cfg.enabled else 0),
     )
 
     results: list[dict[str, object] | None] = [None] * cfg.n_nodes
@@ -320,3 +322,93 @@ def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> 
     assert int(scr_spoof["quarantined_edges"]) > 0
     assert float(scr_spoof["byz_screened_out_pct"]) > 30.0
     assert float(scr_spoof["bandwidth_saved_pct"]) > 10.0
+
+
+def test_distributed_quant_and_combined_sketch_compression_socketpair(tmp_path: Path) -> None:
+    """Verify standalone 4-bit compression and combined screening+4-bit over TcpPeerTransport."""
+    common = dict(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=200,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=4,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.25,
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_score_threshold=0.003,
+        quant_enabled=True,
+        quant_block_size=64,
+        quant_error_feedback=True,
+        quant_verify_tol_floor=0.25,
+        device="cpu",
+        eval_every=4,
+        seed=11,
+        verbose=False,
+    )
+
+    # 1. Standalone 4-bit compression (no screening).
+    sum_q = _run_socketpair_distributed_case(
+        ExperimentConfig(
+            attack="model_poison",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=False,
+            output_dir=str(tmp_path / "dist_q_only"),
+            **common,
+        )
+    )
+    assert sum_q["had_nan"] is False
+    assert float(sum_q["byz_accept_cumulative"]) == 0.0
+    cm_q = sum_q["system_metrics"]["compression_metrics"]
+    assert float(cm_q["total_bandwidth_saved_pct"]) > 80.0
+    assert "screening_metrics" not in sum_q["system_metrics"]
+
+    # 2. Combined screening + 4-bit compression across receiver and sender modes.
+    for delta_mode in ("receiver", "sender"):
+        sum_both = _run_socketpair_distributed_case(
+            ExperimentConfig(
+                attack="model_poison",
+                trustgraph_delta_mode=delta_mode,
+                sketch_enabled=True,
+                sketch_rows=5,
+                sketch_width=4096,
+                sketch_margin=0.0,
+                sketch_verify=True,
+                sketch_verify_tol=0.05,
+                output_dir=str(tmp_path / f"dist_sq_{delta_mode}"),
+                **common,
+            )
+        )
+        assert sum_both["had_nan"] is False
+        assert float(sum_both["byz_accept_cumulative"]) == 0.0
+        sm_b = sum_both["system_metrics"]
+        assert int(sm_b["screening_metrics"]["verify_rejected_edges"]) == 0
+        assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > 75.0
+
+    # 3. Combined screening + 4-bit compression defeats sketch_spoof.
+    sum_sp = _run_socketpair_distributed_case(
+        ExperimentConfig(
+            attack="sketch_spoof",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_margin=0.0,
+            sketch_verify=True,
+            sketch_verify_tol=0.05,
+            sketch_quarantine_rounds=2,
+            output_dir=str(tmp_path / "dist_sq_spoof"),
+            **common,
+        )
+    )
+    assert sum_sp["had_nan"] is False
+    assert float(sum_sp["byz_accept_cumulative"]) == 0.0
+    sm_sp = sum_sp["system_metrics"]
+    assert int(sm_sp["screening_metrics"]["verify_rejected_edges"]) > 0
+    assert int(sm_sp["screening_metrics"]["quarantined_edges"]) > 0
+    assert float(sm_sp["compression_metrics"]["total_bandwidth_saved_pct"]) > 75.0

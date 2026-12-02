@@ -371,6 +371,7 @@ class TcpPeerTransport(PeerTransport):
         ctrl_recv: dict[int, socket.socket],
         send_both_vectors: bool = True,
         sketch_elems: int = 0,
+        quant_wire_bytes_per_vec: int = 0,
     ) -> None:
         """Bind connected neighbor and control sockets and allocate host staging buffers.
 
@@ -386,6 +387,7 @@ class TcpPeerTransport(PeerTransport):
             ctrl_recv: Incoming rank-0 control sockets keyed by peer ID.
             send_both_vectors: True to transmit post_model and update; False for post_model only.
             sketch_elems: Number of FP32 scalars per outgoing CountSketch (0 disables sketch buffers).
+            quant_wire_bytes_per_vec: Compressed byte size per vector (0 allocates FP32 buffers).
 
         Returns:
             None.
@@ -401,19 +403,43 @@ class TcpPeerTransport(PeerTransport):
         self.ctrl_recv = ctrl_recv
         self.send_both_vectors = send_both_vectors
         self.sketch_elems = sketch_elems
+        self.quant_wire_bytes_per_vec = quant_wire_bytes_per_vec
 
         vec_mult = 2 if send_both_vectors else 1
         pin = device.type == "cuda"
-        self._send_host = torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
-        self._recv_hosts: dict[int, torch.Tensor] = {
-            nbr: torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
-            for nbr in self.neighbors
-        }
-        self._send_view = memoryview(self._send_host.view(torch.uint8).numpy())
-        self._recv_views = {
-            nbr: memoryview(buf.view(torch.uint8).numpy())
-            for nbr, buf in self._recv_hosts.items()
-        }
+        if quant_wire_bytes_per_vec > 0:
+            q_bytes = quant_wire_bytes_per_vec * vec_mult
+            self._send_host: torch.Tensor | None = None
+            self._recv_hosts: dict[int, torch.Tensor] = {}
+            self._send_view: memoryview | None = None
+            self._recv_views: dict[int, memoryview] = {}
+            self._q_send_hosts: dict[int, torch.Tensor] = {
+                nbr: torch.empty(q_bytes, dtype=torch.uint8, pin_memory=pin) for nbr in self.neighbors
+            }
+            self._q_recv_hosts: dict[int, torch.Tensor] = {
+                nbr: torch.empty(q_bytes, dtype=torch.uint8, pin_memory=pin) for nbr in self.neighbors
+            }
+            self._q_send_views: dict[int, memoryview] = {
+                nbr: memoryview(buf.numpy()) for nbr, buf in self._q_send_hosts.items()
+            }
+            self._q_recv_views: dict[int, memoryview] = {
+                nbr: memoryview(buf.numpy()) for nbr, buf in self._q_recv_hosts.items()
+            }
+        else:
+            self._send_host = torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
+            self._recv_hosts = {
+                nbr: torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
+                for nbr in self.neighbors
+            }
+            self._send_view = memoryview(self._send_host.view(torch.uint8).numpy())
+            self._recv_views = {
+                nbr: memoryview(buf.view(torch.uint8).numpy())
+                for nbr, buf in self._recv_hosts.items()
+            }
+            self._q_send_hosts = {}
+            self._q_recv_hosts = {}
+            self._q_send_views = {}
+            self._q_recv_views = {}
         if sketch_elems > 0:
             self._sketch_send_host: torch.Tensor | None = torch.empty(
                 sketch_elems, dtype=torch.float32, pin_memory=pin
@@ -440,6 +466,9 @@ class TcpPeerTransport(PeerTransport):
         Returns:
             Wire payload size in bytes for one directed neighbor transfer.
         """
+        if self.quant_wire_bytes_per_vec > 0:
+            return self.quant_wire_bytes_per_vec * (2 if self.send_both_vectors else 1)
+        assert self._send_view is not None
         return len(self._send_view)
 
     @classmethod
@@ -454,6 +483,7 @@ class TcpPeerTransport(PeerTransport):
         send_both_vectors: bool = True,
         timeout_sec: float = 90.0,
         sketch_elems: int = 0,
+        quant_wire_bytes_per_vec: int = 0,
     ) -> TcpPeerTransport:
         """Establish topology-scoped data sockets and rank-0 control sockets over TCP.
 
@@ -467,6 +497,7 @@ class TcpPeerTransport(PeerTransport):
             send_both_vectors: True to send post_model and update; False for post_model only.
             timeout_sec: Handshake and socket timeout in seconds.
             sketch_elems: Number of FP32 scalars per CountSketch (0 disables sketch buffers).
+            quant_wire_bytes_per_vec: Compressed byte size per vector (0 disables quant buffers).
 
         Returns:
             Connected TcpPeerTransport ready for round exchanges and barriers.
@@ -581,6 +612,7 @@ class TcpPeerTransport(PeerTransport):
             ctrl_recv=ctrl_recv,
             send_both_vectors=send_both_vectors,
             sketch_elems=sketch_elems,
+            quant_wire_bytes_per_vec=quant_wire_bytes_per_vec,
         )
 
     @classmethod
@@ -591,6 +623,7 @@ class TcpPeerTransport(PeerTransport):
         device: torch.device,
         send_both_vectors: bool = True,
         sketch_elems: int = 0,
+        quant_wire_bytes_per_vec: int = 0,
     ) -> list[TcpPeerTransport]:
         """Build an offline group of TcpPeerTransports backed by Unix socketpairs for tests.
 
@@ -600,6 +633,7 @@ class TcpPeerTransport(PeerTransport):
             device: Compute device for the test peers.
             send_both_vectors: True to send post_model and update; False for post_model only.
             sketch_elems: Number of FP32 scalars per CountSketch (0 disables sketch buffers).
+            quant_wire_bytes_per_vec: Compressed byte size per vector (0 allocates FP32 buffers).
 
         Returns:
             List of connected TcpPeerTransport instances, indexed by rank.
@@ -636,6 +670,7 @@ class TcpPeerTransport(PeerTransport):
                 ctrl_recv=ctrl_recv_maps[r],
                 send_both_vectors=send_both_vectors,
                 sketch_elems=sketch_elems,
+                quant_wire_bytes_per_vec=quant_wire_bytes_per_vec,
             )
             for r in range(world_size)
         ]
@@ -756,6 +791,8 @@ class TcpPeerTransport(PeerTransport):
         Returns:
             Synchronized device-to-host staging duration in seconds.
         """
+        if self._send_host is None:
+            raise RuntimeError("TcpPeerTransport FP32 send buffer is not allocated when quant_wire_bytes_per_vec > 0.")
         sync_device(self.device)
         t_d2h0 = time.perf_counter()
         if self.send_both_vectors:
@@ -834,6 +871,44 @@ class TcpPeerTransport(PeerTransport):
         sketch_bytes = len(self._sketch_send_view) * len(neighbors)
         return neighbor_sketches, d2h_sec, net_sketch_sec, h2d_sec, sketch_bytes
 
+    def negotiate_pull(
+        self,
+        neighbors: list[int],
+        request_map: dict[int, bool],
+        serve_map: dict[int, bool] | None = None,
+    ) -> tuple[list[int], list[int], float]:
+        """Exchange 1-byte pull/serve bits and return mutually enabled send/recv neighbor lists.
+
+        Args:
+            neighbors: Graph neighbor IDs for this peer.
+            request_map: Map of neighbor ID to True (want to receive) or False (skip).
+            serve_map: Optional map of neighbor ID to whether peer_id agrees to upload to it.
+
+        Returns:
+            Tuple of (send_targets, recv_sources, net_ctrl_sec).
+        """
+        will_send_map = {
+            j: (True if serve_map is None else bool(serve_map.get(j, True)))
+            for j in neighbors
+        }
+        dec_recv_bufs = {j: bytearray(1) for j in neighbors}
+        dec_send_tasks = [
+            (
+                self.send_conns[j],
+                bytes([(1 if request_map.get(j, False) else 0) | (2 if will_send_map[j] else 0)]),
+            )
+            for j in neighbors
+        ]
+        dec_recv_tasks = [(self.recv_conns[j], memoryview(dec_recv_bufs[j])) for j in neighbors]
+        t_dec0 = time.perf_counter()
+        self._run_socket_transfers(dec_send_tasks, dec_recv_tasks)
+        net_ctrl_sec = time.perf_counter() - t_dec0
+        peer_wants_mine = {j: bool(dec_recv_bufs[j][0] & 1) for j in neighbors}
+        peer_will_send = {j: bool(dec_recv_bufs[j][0] & 2) for j in neighbors}
+        send_targets = [j for j in neighbors if peer_wants_mine[j] and will_send_map[j]]
+        recv_sources = [j for j in neighbors if request_map.get(j, False) and peer_will_send[j]]
+        return send_targets, recv_sources, net_ctrl_sec
+
     def pull_payloads(
         self,
         peer_id: int,
@@ -862,29 +937,9 @@ class TcpPeerTransport(PeerTransport):
         Returns:
             Tuple of (received PeerPayloads for mutually enabled edges, TransportStats).
         """
-        # Stage 2: pack 2 control bits (bit 0 = want_recv, bit 1 = will_send) per neighbor socket.
-        will_send_map = {
-            j: (True if serve_map is None else bool(serve_map.get(j, True)))
-            for j in neighbors
-        }
-        dec_recv_bufs = {j: bytearray(1) for j in neighbors}
-        dec_send_tasks = [
-            (
-                self.send_conns[j],
-                bytes([(1 if request_map.get(j, False) else 0) | (2 if will_send_map[j] else 0)]),
-            )
-            for j in neighbors
-        ]
-        dec_recv_tasks = [(self.recv_conns[j], memoryview(dec_recv_bufs[j])) for j in neighbors]
-        t_dec0 = time.perf_counter()
-        self._run_socket_transfers(dec_send_tasks, dec_recv_tasks)
-        net_sketch_sec = sketch_net_sec + (time.perf_counter() - t_dec0)
-        peer_wants_mine = {j: bool(dec_recv_bufs[j][0] & 1) for j in neighbors}
-        peer_will_send = {j: bool(dec_recv_bufs[j][0] & 2) for j in neighbors}
-
-        # Stage 3: transfer full payloads strictly along mutually enabled directed edges.
-        send_targets = [j for j in neighbors if peer_wants_mine[j] and will_send_map[j]]
-        recv_sources = [j for j in neighbors if request_map.get(j, False) and peer_will_send[j]]
+        assert self._send_view is not None
+        send_targets, recv_sources, net_ctrl_sec = self.negotiate_pull(neighbors, request_map, serve_map=serve_map)
+        net_sketch_sec = sketch_net_sec + net_ctrl_sec
         payload_d2h_sec = self._stage_payload_to_host(payload) if send_targets else 0.0
 
         self.barrier()
@@ -918,6 +973,78 @@ class TcpPeerTransport(PeerTransport):
             net_payload_sec=net_payload_sec,
         )
 
+    def exchange_compressed(
+        self,
+        send_targets: list[int],
+        recv_sources: list[int],
+        compressed_send_map: dict[int, torch.Tensor],
+        sketch_d2h_sec: float = 0.0,
+        sketch_net_sec: float = 0.0,
+        sketch_h2d_sec: float = 0.0,
+        sketch_bytes_per_nbr: int = 0,
+    ) -> tuple[dict[int, torch.Tensor], TransportStats]:
+        """Stage per-edge 4-bit wire buffers to host, transfer concurrently over TCP, and copy to device.
+
+        Args:
+            send_targets: Neighbor peer IDs to upload compressed buffers to.
+            recv_sources: Neighbor peer IDs to download compressed buffers from.
+            compressed_send_map: Map of neighbor ID to packed uint8 wire tensor for send_targets.
+            sketch_d2h_sec: Optional Stage 1 D2H staging duration in seconds.
+            sketch_net_sec: Optional Stage 1+2 TCP duration in seconds.
+            sketch_h2d_sec: Optional Stage 1 H2D copy duration in seconds.
+            sketch_bytes_per_nbr: CountSketch byte size per neighbor (0 when screening is disabled).
+
+        Returns:
+            Tuple of ({neighbor_id: received uint8 tensor on device}, TransportStats).
+        """
+        if self.quant_wire_bytes_per_vec <= 0:
+            raise RuntimeError("TcpPeerTransport was initialized with quant_wire_bytes_per_vec=0.")
+
+        payload_d2h_sec = 0.0
+        if send_targets:
+            sync_device(self.device)
+            t_d2h0 = time.perf_counter()
+            for j in send_targets:
+                self._q_send_hosts[j].copy_(compressed_send_map[j].detach().reshape(-1), non_blocking=False)
+            sync_device(self.device)
+            payload_d2h_sec = time.perf_counter() - t_d2h0
+
+        self.barrier()
+        t_net0 = time.perf_counter()
+        if send_targets or recv_sources:
+            send_tasks = [(self.send_conns[j], self._q_send_views[j]) for j in send_targets]
+            recv_tasks = [(self.recv_conns[j], self._q_recv_views[j]) for j in recv_sources]
+            self._run_socket_transfers(send_tasks, recv_tasks)
+        net_payload_sec = time.perf_counter() - t_net0
+
+        received_wire: dict[int, torch.Tensor] = {}
+        payload_h2d_sec = 0.0
+        if recv_sources:
+            sync_device(self.device)
+            t_h2d0 = time.perf_counter()
+            for j in recv_sources:
+                received_wire[j] = self._q_recv_hosts[j].to(self.device, copy=True, non_blocking=False)
+            sync_device(self.device)
+            payload_h2d_sec = time.perf_counter() - t_h2d0
+
+        sk_bytes = len(self.neighbors) * (sketch_bytes_per_nbr + 1) if sketch_bytes_per_nbr > 0 else 0
+        wire_bytes = self.wire_bytes_per_neighbor
+        pl_sent = wire_bytes * len(send_targets)
+        pl_recv = wire_bytes * len(recv_sources)
+        return received_wire, TransportStats(
+            bytes_sent=sk_bytes + pl_sent,
+            bytes_recv=sk_bytes + pl_recv,
+            d2h_sec=sketch_d2h_sec + payload_d2h_sec,
+            net_sec=sketch_net_sec + net_payload_sec,
+            h2d_sec=sketch_h2d_sec + payload_h2d_sec,
+            sketch_bytes_sent=sk_bytes,
+            sketch_bytes_recv=sk_bytes,
+            payload_bytes_sent=pl_sent,
+            payload_bytes_recv=pl_recv,
+            net_sketch_sec=sketch_net_sec,
+            net_payload_sec=net_payload_sec,
+        )
+
     def exchange(
         self,
         peer_id: int,
@@ -934,6 +1061,7 @@ class TcpPeerTransport(PeerTransport):
         Returns:
             Tuple of (map from neighbor ID to received PeerPayload on device, TransportStats with timings).
         """
+        assert self._send_view is not None
         d2h_sec = self._stage_payload_to_host(payload)
 
         self.barrier()

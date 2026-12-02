@@ -30,6 +30,7 @@ from src.logging_utils import get_logger, run_log_sink
 from src.metrics import MetricsTracker
 from src.models import build_model, evaluate_accuracy, model_to_vector, vector_to_model
 from src.peer import LocalStepResult, PeerNode, PeerPayload, sync_device
+from src.quant import QuantConfig
 from src.sketch import SketchConfig
 from src.topology import build_topology, select_byzantine_nodes, topology_summary
 from src.transport import LocalTransport
@@ -94,6 +95,12 @@ class ExperimentConfig:
     sketch_reciprocal: bool = True
     sketch_quarantine_rounds: int = 10
     sketch_quarantine_streak: int = 4
+    # 4-bit block compression with error feedback
+    quant_enabled: bool = False
+    quant_bits: int = 4
+    quant_block_size: int = 64
+    quant_error_feedback: bool = True
+    quant_verify_tol_floor: float = 0.25
     # Execution and logging
     seed: int = 42
     device: str = "auto"  # auto, cpu, cuda, or mps
@@ -154,6 +161,23 @@ class ExperimentConfig:
             quarantine_rounds=self.sketch_quarantine_rounds,
             quarantine_streak=self.sketch_quarantine_streak,
             seed=self.seed + 5000,
+        )
+        if cfg.enabled:
+            cfg.validate()
+        return cfg
+
+    def quant_config(self) -> QuantConfig:
+        """Build and validate QuantConfig from this experiment configuration.
+
+        Returns:
+            QuantConfig instance validated when compression is enabled.
+        """
+        cfg = QuantConfig(
+            enabled=self.quant_enabled,
+            bits=self.quant_bits,
+            block_size=self.quant_block_size,
+            error_feedback=self.quant_error_feedback,
+            verify_tol_floor=self.quant_verify_tol_floor,
         )
         if cfg.enabled:
             cfg.validate()
@@ -322,6 +346,7 @@ def run_experiment(
     agg_cfg = cfg.aggregator_config()
     atk_cfg = cfg.attack_config()
     sketch_cfg = cfg.sketch_config()
+    quant_cfg = cfg.quant_config()
     seed_everything(cfg.seed)
     device = resolve_device(cfg.device)
 
@@ -367,6 +392,9 @@ def run_experiment(
     y_test = data.y_test.to(device)
     transport = LocalTransport()
     send_both_vectors = cfg.trustgraph_delta_mode != "receiver"
+    if quant_cfg.enabled:
+        for peer in peers:
+            peer.init_quant_state(init_vec, quant_cfg)
     tracker = MetricsTracker(
         graph,
         benign_ids,
@@ -375,6 +403,7 @@ def run_experiment(
         cfg.rounds,
         sketch_cfg=sketch_cfg,
         send_both_vectors=send_both_vectors,
+        quant_cfg=quant_cfg,
     )
 
     train_gen = torch.Generator(device="cpu").manual_seed(cfg.seed + 2000)
@@ -497,6 +526,7 @@ def run_experiment(
                 benign_reports: list[dict[str, object]] = []
                 sketch_sec_sum = 0.0
                 agg_sec_sum = 0.0
+                quant_sec_sum = 0.0
                 sketch_bytes_sum = 0.0
                 payload_bytes_sum = 0.0
 
@@ -504,10 +534,10 @@ def run_experiment(
                     int, tuple[dict[int, bool], dict[int, float], float, dict[int, torch.Tensor]]
                 ] = {}
                 all_requests: dict[int, dict[int, bool]] = {
-                    m: {j: True for j in peers[m].neighbors} for m in byzantine_ids
+                    i: {j: True for j in peers[i].neighbors} for i in range(cfg.n_nodes)
                 }
                 serve_maps: dict[int, dict[int, bool]] = {
-                    m: {j: True for j in peers[m].neighbors} for m in byzantine_ids
+                    i: {j: True for j in peers[i].neighbors} for i in range(cfg.n_nodes)
                 }
                 if sketch_cfg.enabled:
                     for i in benign_ids:
@@ -520,11 +550,57 @@ def run_experiment(
                         all_requests[i] = request_map
                         serve_maps[i] = peer.build_serve_map(sketch_cfg, r)
 
+                active_receivers = set(benign_ids) | (
+                    set(byzantine_ids) if cfg.attack in {"label_flip", "label_flip_all"} else set()
+                )
+                compressed_from: dict[int, dict[int, torch.Tensor]] = {}
+                enc_sec_by_peer: dict[int, float] = {}
+                if quant_cfg.enabled:
+                    for src in range(cfg.n_nodes):
+                        targets = [
+                            dst
+                            for dst in peers[src].neighbors
+                            if (dst in active_receivers)
+                            and all_requests[dst].get(src, False)
+                            and serve_maps[src].get(dst, True)
+                        ]
+                        comp_map, enc_sec = peers[src].compress_for_neighbors(
+                            targets, outgoing[src], quant_cfg, send_both_vectors
+                        )
+                        compressed_from[src] = comp_map
+                        enc_sec_by_peer[src] = enc_sec
+
                 sync_device(device)
                 t_agg0 = time.perf_counter()
                 for i in benign_ids:
                     peer = peers[i]
-                    if sketch_cfg.enabled:
+                    if quant_cfg.enabled:
+                        rx_wire = {j: compressed_from[j][i] for j in peer.neighbors if i in compressed_from[j]}
+                        received, dec_sec = peer.decompress_from_neighbors(rx_wire, quant_cfg, send_both_vectors)
+                        quant_sec_sum += enc_sec_by_peer[i] + dec_sec
+                        payload_bytes_sum += float(sum(int(b.numel()) for b in rx_wire.values()))
+                        if sketch_cfg.enabled:
+                            request_map, est_scores, scr_sec, nbr_sketches = benign_screen_results[i]
+                            sketch_bytes_sum += float(len(peer.neighbors) * (sketch_cfg.sketch_bytes + 1))
+                            res, a_sec = peer.aggregate_received(
+                                steps[i],
+                                received,
+                                agg_cfg,
+                                cfg.attack,
+                                sketch_cfg=sketch_cfg,
+                                neighbor_sketches=nbr_sketches,
+                                est_scores=est_scores,
+                                round_idx=r,
+                                quant_cfg=quant_cfg,
+                            )
+                            sketch_sec_sum += out_sketch_secs[i] + scr_sec
+                            agg_sec_sum += a_sec
+                        else:
+                            res, a_sec = peer.aggregate_received(
+                                steps[i], received, agg_cfg, cfg.attack, quant_cfg=quant_cfg
+                            )
+                            agg_sec_sum += a_sec
+                    elif sketch_cfg.enabled:
                         request_map, est_scores, scr_sec, nbr_sketches = benign_screen_results[i]
                         received, tx_stats = transport.pull_payloads(
                             i,
@@ -577,13 +653,28 @@ def run_experiment(
                     )
                 sync_device(device)
                 n_ben = max(len(benign_ids), 1)
-                agg_sec_per_peer = (agg_sec_sum / n_ben) if sketch_cfg.enabled else ((time.perf_counter() - t_agg0) / n_ben)
+                agg_sec_per_peer = (
+                    (agg_sec_sum / n_ben)
+                    if (sketch_cfg.enabled or quant_cfg.enabled)
+                    else ((time.perf_counter() - t_agg0) / n_ben)
+                )
 
                 if byzantine_ids:
                     if cfg.attack in {"label_flip", "label_flip_all"}:
                         for m in byzantine_ids:
-                            received, _ = transport.exchange(m, peers[m].neighbors, outgoing[m])
-                            peers[m].aggregate_received(steps[m], received, agg_cfg, cfg.attack)
+                            if quant_cfg.enabled:
+                                rx_wire_m = {
+                                    j: compressed_from[j][m] for j in peers[m].neighbors if m in compressed_from[j]
+                                }
+                                received_m, _ = peers[m].decompress_from_neighbors(
+                                    rx_wire_m, quant_cfg, send_both_vectors
+                                )
+                                peers[m].aggregate_received(
+                                    steps[m], received_m, agg_cfg, cfg.attack, quant_cfg=quant_cfg
+                                )
+                            else:
+                                received, _ = transport.exchange(m, peers[m].neighbors, outgoing[m])
+                                peers[m].aggregate_received(steps[m], received, agg_cfg, cfg.attack)
                     else:
                         benign_next_mean = torch.stack([peers[i].model_vec for i in benign_ids], dim=0).mean(dim=0)
                         for m in byzantine_ids:
@@ -598,7 +689,10 @@ def run_experiment(
                     agg_sec_per_peer=agg_sec_per_peer,
                     sketch_sec_per_peer=(sketch_sec_sum / n_ben) if sketch_cfg.enabled else 0.0,
                     sketch_bytes_recv_per_peer=(sketch_bytes_sum / n_ben) if sketch_cfg.enabled else 0.0,
-                    payload_bytes_recv_per_peer=(payload_bytes_sum / n_ben) if sketch_cfg.enabled else 0.0,
+                    payload_bytes_recv_per_peer=(payload_bytes_sum / n_ben)
+                    if (sketch_cfg.enabled or quant_cfg.enabled)
+                    else 0.0,
+                    quant_sec_per_peer=(quant_sec_sum / n_ben) if quant_cfg.enabled else 0.0,
                 )
 
                 do_eval = should_eval(r, cfg.rounds, cfg.eval_every)

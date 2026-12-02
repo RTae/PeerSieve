@@ -6,6 +6,7 @@ from src.aggregators import AggregatorConfig
 from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
+from src.quant import QuantConfig
 from src.sketch import SketchConfig, compute_countsketch
 
 
@@ -299,4 +300,97 @@ def test_peer_circuit_breaker_streak_quarantine_and_probation() -> None:
         assert req_ok[2] is True and res_ok.neighbor_weights[2] > 0.0
     _run_round(14, opposed)
     assert peer.build_serve_map(cfg, 15)[2] is True
+
+
+def test_peer_quant_compression_shadow_ef_and_verify() -> None:
+    torch.manual_seed(11)
+    rx = _make_peer(0, [1, 2, 3], is_byzantine=False)
+    shared_init = rx.model_vec.clone()
+    gen = torch.Generator().manual_seed(11)
+    step = rx.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+
+    q_ef = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True, verify_tol_floor=0.25)
+    q_noef = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=False, verify_tol_floor=0.25)
+
+    # Compare multi-round shadow tracking accuracy with EF=True vs EF=False (sender only transmits rounds 0 and 2).
+    s_ef = _make_peer(1, [0], is_byzantine=False)
+    r_ef = _make_peer(0, [1], is_byzantine=False)
+    s_noef = _make_peer(1, [0], is_byzantine=False)
+    r_noef = _make_peer(0, [1], is_byzantine=False)
+    for p, q in ((s_ef, q_ef), (r_ef, q_ef), (s_noef, q_noef), (r_noef, q_noef)):
+        p.init_quant_state(shared_init, q)
+
+    cur_model = shared_init.clone()
+    base_dir = -0.05 * step.val_grad
+    for rnd in range(4):
+        delta = base_dir + 0.002 * torch.randn_like(base_dir)
+        cur_model = cur_model + delta
+        payload = PeerPayload(sender_id=1, post_model=cur_model, update=delta)
+        # Skip transfer at round 1 to test skipped-round shadow consistency.
+        targets = [] if rnd == 1 else [0]
+        for s_node, r_node, q in ((s_ef, r_ef, q_ef), (s_noef, r_noef, q_noef)):
+            comp, _ = s_node.compress_for_neighbors(targets, payload, q, send_both_vectors=True)
+            if targets:
+                assert comp[0].numel() == 2 * q.wire_bytes(s_node.param_count)
+                rx_wire = {1: comp[0]}
+                decompressed, _ = r_node.decompress_from_neighbors(rx_wire, q, send_both_vectors=True)
+                assert torch.equal(s_node._tx_shadow[0], r_node._rx_shadow[1])
+                if rnd == 3:
+                    assert torch.equal(decompressed[1].post_model, r_node._rx_shadow[1])
+            else:
+                assert comp == {}
+
+    err_ef = float((r_ef._rx_shadow[1] - cur_model).norm().item())
+    err_noef = float((r_noef._rx_shadow[1] - cur_model).norm().item())
+    assert err_ef < err_noef
+
+    # Verification: compressed honest payload passes within verify_tol_floor; sketch_spoof fails verification.
+    rx.init_quant_state(shared_init, q_ef)
+    tx_honest = _make_peer(1, [0], is_byzantine=False)
+    tx_spoof = _make_peer(3, [0], is_byzantine=True)
+    tx_honest.init_quant_state(shared_init, q_ef)
+    tx_spoof.init_quant_state(shared_init, q_ef)
+
+    aligned_upd = -0.2 * step.val_grad
+    opposed_upd = 2.0 * step.val_grad
+    p1 = PeerPayload(sender_id=1, post_model=shared_init + aligned_upd, update=aligned_upd)
+    p3 = PeerPayload(sender_id=3, post_model=shared_init + opposed_upd, update=opposed_upd)
+
+    sk_cfg = SketchConfig(
+        enabled=True, rows=5, width=4096, margin=0.0, verify=True, verify_tol=0.05, quarantine_rounds=3, seed=7
+    )
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.0)
+    sk1, _ = tx_honest.compute_outgoing_sketch(p1, "receiver", sk_cfg, round_idx=0)
+    sk3_spoof = compute_countsketch(shared_init + aligned_upd, sk_cfg, round_idx=0)
+
+    w1, _ = tx_honest.compress_for_neighbors([0], p1, q_ef, send_both_vectors=False)
+    w3, _ = tx_spoof.compress_for_neighbors([0], p3, q_ef, send_both_vectors=False)
+    dec, _ = rx.decompress_from_neighbors({1: w1[0], 3: w3[0]}, q_ef, send_both_vectors=False)
+
+    res, _ = rx.aggregate_received(
+        step,
+        dec,
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=sk_cfg,
+        neighbor_sketches={1: sk1, 2: -sk1, 3: sk3_spoof},
+        est_scores={1: 0.9, 2: -0.9, 3: 0.9},
+        round_idx=0,
+        quant_cfg=q_ef,
+    )
+    assert res is not None
+    assert 1 in dec and res.neighbor_weights[1] > 0.99
+    assert res.verify_rejected_ids == {3}
+    assert rx.build_serve_map(sk_cfg, round_idx=1)[3] is False
 

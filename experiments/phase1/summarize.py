@@ -92,6 +92,13 @@ def method_label(cfg: dict[str, object]) -> str:
                 parts.append(f"m={margin:g}")
             if not cfg.get("sketch_verify", True):
                 parts.append("noverify")
+        if cfg.get("quant_enabled", False):
+            parts.append(f"q{int(cfg.get('quant_bits', 4))}")
+            bsize = int(cfg.get("quant_block_size", 64))
+            if bsize != 64:
+                parts.append(f"b={bsize}")
+            if not cfg.get("quant_error_feedback", True):
+                parts.append("noef")
         thresh = float(cfg.get("trustgraph_score_threshold", 0.0))
         if abs(thresh) > 1e-9:
             parts.append(f"t={thresh:g}")
