@@ -24,7 +24,7 @@ All `13` runs executed on branch `feature/pre-transfer-screening` at pinned comm
 
 We preserve all five methodological distinctions from Phase 1 ([reproduce_report.md](../phase1/reproduce_report.md)):
 
-1. **Validation gradient sign:** all runs use corrected `descent` ($-\nabla F_i$) rather than literal `ascent`.
+1. **Validation gradient sign:** all runs use corrected `descent` ($-\nabla F_i$) rather than `ascent` ($+\nabla F_i$).
 2. **Magnitude control:** all runs enable `grad_clip_norm=10.0` during local SGD and model-space receiver clipping (`mclip 2 r_i`).
 3. **Validation split:** all runs use balanced `val=iid` (`250` stratified validation samples per peer) rather than `10%` local non-IID shards (`val=local`).
 4. **Reference anchor:** we evaluate both `sender` ($\theta_j^{t+1/2} - \theta_j^t$) and receiver-anchored `rxdelta` ($\theta_j^{t+1/2} - \theta_i^t$). In `rxdelta` mode, both CountSketch screening ([src/sketch.py](../../src/sketch.py)) and commitment verification subtract the receiver's cached round-start sketch `self_prev_sketch` before norm and cosine checks so a large base model norm $\|\theta_i^t\|$ does not mask forged update deltas.
