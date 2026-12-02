@@ -144,6 +144,8 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     x4 = np.arange(len(specs_4p), dtype=float)
     bw4 = 0.34
     off4 = 0.19
+    tot_sc4 = pl4 + sk4
+    sk4_mb = float(np.mean(sk4))
     ax_4p.bar(
         x4 - off4,
         u4,
@@ -156,26 +158,14 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     )
     ax_4p.bar(
         x4 + off4,
-        pl4,
+        tot_sc4,
         width=bw4,
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="Screened Payload",
+        label=f"Screened (incl. {sk4_mb:.2f} MB sketch)",
         zorder=3,
     )
-    ax_4p.bar(
-        x4 + off4,
-        sk4,
-        bottom=pl4,
-        width=bw4,
-        color=fs.PALETTE["teal"],
-        edgecolor="black",
-        linewidth=1.5,
-        label="CountSketch Stage 1",
-        zorder=3,
-    )
-    tot_sc4 = pl4 + sk4
     for xi, sc_v, sv in zip(x4, tot_sc4, sv4):
         lbl = f"-{sv:.1f}%" if sv >= 0 else f"+{-sv:.1f}%"
         ax_4p.text(
@@ -192,7 +182,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     ax_4p.set_xticklabels([lbl for _, lbl in specs_4p], fontsize=11.0)
     ax_4p.set_ylabel("Received traffic / round (MB)")
     ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
-    ax_4p.set_ylim(0, max(u4) * 1.32)
+    ax_4p.set_ylim(0, max(u4) * 1.28)
     ax_4p.legend(loc="upper right", ncol=1, fontsize=10.5)
 
     specs_2p = [
@@ -206,6 +196,8 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     x2 = np.arange(len(specs_2p), dtype=float)
     bw2 = 0.34
     off2 = 0.19
+    tot_sc2 = pl2 + sk2
+    sk2_mb = float(np.mean(sk2))
     ax_2p.bar(
         x2 - off2,
         u2,
@@ -218,26 +210,14 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     )
     ax_2p.bar(
         x2 + off2,
-        pl2,
+        tot_sc2,
         width=bw2,
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="Screened Payload",
+        label=f"Screened (incl. {sk2_mb:.2f} MB sketch)",
         zorder=3,
     )
-    ax_2p.bar(
-        x2 + off2,
-        sk2,
-        bottom=pl2,
-        width=bw2,
-        color=fs.PALETTE["teal"],
-        edgecolor="black",
-        linewidth=1.5,
-        label="CountSketch Stage 1",
-        zorder=3,
-    )
-    tot_sc2 = pl2 + sk2
     for xi, sc_v, sv in zip(x2, tot_sc2, sv2):
         lbl = f"-{sv:.1f}%" if sv >= 0 else f"+{-sv:.1f}%"
         ax_2p.text(
@@ -254,7 +234,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     ax_2p.set_xticklabels([lbl for _, lbl in specs_2p], fontsize=11.0)
     ax_2p.set_ylabel("Received traffic / round (MB)")
     ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
-    ax_2p.set_ylim(0, max(u2) * 1.35)
+    ax_2p.set_ylim(0, max(u2) * 1.28)
     ax_2p.legend(loc="upper right", ncol=1, fontsize=10.5)
 
     top = fs.header(
@@ -347,8 +327,26 @@ def plot_phase2_ethernet_speedup(
             delta_pct,
         )
 
+    specs_2p: list[tuple[str | None, str, str]] = [
+        ("p1:2p_none_sender", "2p_none_sender_sketch", "No Attack\n(sender)"),
+        ("p1:2p_model_poison_sender", "2p_model_poison_sender_sketch", "Model Poison\n(sender)"),
+        ("p1:2p_model_poison_rxdelta", "2p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
+        (None, "2p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta, scr.)"),
+    ]
+    rows_2p: list[tuple[str | None, str, tuple[float, float, float, float], tuple[float, float, float, float] | None]] = []
+    ov_vals: list[float] = list((np.array(s4_scr) + np.array(s4_skn)).tolist())
+    for un_ref, sc_lbl, _ in specs_2p:
+        scr_tuple = _extract_timing_tuple(p2_by_label[sc_lbl], screened=True)
+        ov_vals.append(scr_tuple[1] + scr_tuple[2])
+        un_tuple = _extract_timing_tuple(_resolve(un_ref), screened=False) if un_ref is not None else None
+        rows_2p.append((un_ref, sc_lbl, scr_tuple, un_tuple))
+    ov_min = min(ov_vals)
+    ov_max = max(ov_vals)
+
     u4_c_a, u4_tx_a = np.array(u4_c), np.array(u4_tx)
-    s4_c_a, s4_scr_a, s4_skn_a, s4_pln_a = np.array(s4_c), np.array(s4_scr), np.array(s4_skn), np.array(s4_pln)
+    s4_c_a = np.array(s4_c)
+    s4_ov_a = np.array(s4_scr) + np.array(s4_skn)
+    s4_pln_a = np.array(s4_pln)
     x4 = np.arange(len(specs_4p), dtype=float)
     bw4 = 0.34
     off4 = 0.19
@@ -357,13 +355,22 @@ def plot_phase2_ethernet_speedup(
     ax_4p.bar(x4 - off4, u4_tx_a, bottom=u4_c_a, width=bw4, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Unscreened TCP + PCIe", zorder=3)
 
     ax_4p.bar(x4 + off4, s4_c_a, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-    ax_4p.bar(x4 + off4, s4_scr_a, bottom=s4_c_a, width=bw4, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, label="CountSketch Screen", zorder=3)
-    ax_4p.bar(x4 + off4, s4_skn_a, bottom=s4_c_a + s4_scr_a, width=bw4, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.5, label="Sketch TCP", zorder=3)
-    ax_4p.bar(x4 + off4, s4_pln_a, bottom=s4_c_a + s4_scr_a + s4_skn_a, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Screened Payload TCP + PCIe", zorder=3)
+    ax_4p.bar(
+        x4 + off4,
+        s4_ov_a,
+        bottom=s4_c_a,
+        width=bw4,
+        color=fs.PALETTE["green_3"],
+        edgecolor="black",
+        linewidth=1.5,
+        label=f"CountSketch Overhead ({ov_min:.2f}-{ov_max:.2f} s)",
+        zorder=3,
+    )
+    ax_4p.bar(x4 + off4, s4_pln_a, bottom=s4_c_a + s4_ov_a, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Screened Payload TCP + PCIe", zorder=3)
 
     u4_tot = u4_c_a + u4_tx_a
-    s4_tot = s4_c_a + s4_scr_a + s4_skn_a + s4_pln_a
-    for xi, ut, st, sc_b, sc_s, sc_k, sc_p in zip(x4, u4_tot, s4_tot, s4_c_a, s4_scr_a, s4_skn_a, s4_pln_a):
+    s4_tot = s4_c_a + s4_ov_a + s4_pln_a
+    for xi, ut, st, sc_b, sc_ov, sc_p in zip(x4, u4_tot, s4_tot, s4_c_a, s4_ov_a, s4_pln_a):
         ax_4p.text(xi - off4, ut + 0.10, f"{ut:.2f}s", ha="center", va="bottom", fontsize=9.2, color=fs.INK)
         diff = 100.0 * (st - ut) / max(ut, 1e-9)
         col = fs.PALETTE["blue_main"] if diff <= -5.0 else fs.INK
@@ -371,7 +378,7 @@ def plot_phase2_ethernet_speedup(
         if diff <= -5.0:
             ax_4p.text(
                 xi + off4,
-                sc_b + sc_s + sc_k + sc_p * 0.5,
+                sc_b + sc_ov + sc_p * 0.5,
                 f"{diff:.1f}%",
                 ha="center",
                 va="center",
@@ -384,27 +391,22 @@ def plot_phase2_ethernet_speedup(
     ax_4p.set_xticklabels([lbl for _, _, lbl in specs_4p], fontsize=11.0)
     ax_4p.set_ylabel("Median Per-Peer Round Time (seconds)")
     ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
-    ax_4p.set_ylim(0, max(max(u4_tot), max(s4_tot)) * 1.54)
+    ax_4p.set_ylim(0, max(max(u4_tot), max(s4_tot)) * 1.35)
     ax_4p.legend(loc="upper right", ncol=2, fontsize=9.5, columnspacing=1.0, handletextpad=0.5)
 
-    specs_2p: list[tuple[str | None, str, str]] = [
-        ("p1:2p_none_sender", "2p_none_sender_sketch", "No Attack\n(sender)"),
-        ("p1:2p_model_poison_sender", "2p_model_poison_sender_sketch", "Model Poison\n(sender)"),
-        ("p1:2p_model_poison_rxdelta", "2p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
-        (None, "2p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta, scr.)"),
-    ]
     logger.info("Fig. 8(b) Real 2-Peer V100 Round Time: Unscreened vs. PeerSieve Screened (seconds)")
     x2 = np.arange(len(specs_2p), dtype=float)
     bw2 = 0.34
     off2 = 0.19
     ymax2 = 0.0
-    for idx, (un_ref, sc_lbl, _) in enumerate(specs_2p):
-        sc, sscr, sskn, spln = _extract_timing_tuple(p2_by_label[sc_lbl], screened=True)
-        st = sc + sscr + sskn + spln
+    for idx, (un_ref, sc_lbl, scr_tuple, un_tuple) in enumerate(rows_2p):
+        sc, sscr, sskn, spln = scr_tuple
+        sov = sscr + sskn
+        st = sc + sov + spln
         ymax2 = max(ymax2, st)
         diff2 = 0.0
-        if un_ref is not None:
-            uc, _, _, utx = _extract_timing_tuple(_resolve(un_ref), screened=False)
+        if un_tuple is not None:
+            uc, _, _, utx = un_tuple
             ut = uc + utx
             diff2 = 100.0 * (st - ut) / max(ut, 1e-9)
             ymax2 = max(ymax2, ut)
@@ -435,9 +437,9 @@ def plot_phase2_ethernet_speedup(
                 spln,
             )
         ax_2p.bar(sx, sc, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-        ax_2p.bar(sx, sscr, bottom=sc, width=bw2, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
-        ax_2p.bar(sx, sskn, bottom=sc + sscr, width=bw2, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.5, zorder=3)
-        ax_2p.bar(sx, spln, bottom=sc + sscr + sskn, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, zorder=3)
+        ax_2p.bar(sx, sov, bottom=sc, width=bw2, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
+        if spln > 1e-9:
+            ax_2p.bar(sx, spln, bottom=sc + sov, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, zorder=3)
         if un_ref is not None and diff2 <= -5.0:
             ax_2p.text(
                 sx,
@@ -456,7 +458,7 @@ def plot_phase2_ethernet_speedup(
     ax_2p.set_xticklabels([lbl for _, _, lbl in specs_2p], fontsize=11.0)
     ax_2p.set_ylabel("Median Per-Peer Round Time (seconds)")
     ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
-    ax_2p.set_ylim(0, ymax2 * 1.56)
+    ax_2p.set_ylim(0, ymax2 * 1.32)
 
     top = fs.header(
         fig,
