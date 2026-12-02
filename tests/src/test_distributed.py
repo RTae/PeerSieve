@@ -301,9 +301,11 @@ def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> 
         sketch_enabled=True,
         sketch_rows=5,
         sketch_width=4096,
-        sketch_margin=0.01,
+        sketch_margin=0.0,
         sketch_verify=True,
         sketch_verify_tol=0.05,
+        sketch_reciprocal=True,
+        sketch_quarantine_rounds=2,
         device="cpu",
         eval_every=4,
         seed=11,
@@ -313,4 +315,8 @@ def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> 
     summary_spoof = _run_socketpair_distributed_case(cfg_spoof)
     assert summary_spoof["had_nan"] is False
     assert float(summary_spoof["byz_accept_cumulative"]) == 0.0
-    assert int(summary_spoof["system_metrics"]["screening_metrics"]["verify_rejected_edges"]) > 0
+    scr_spoof = summary_spoof["system_metrics"]["screening_metrics"]
+    assert int(scr_spoof["verify_rejected_edges"]) > 0
+    assert int(scr_spoof["quarantined_edges"]) > 0
+    assert float(scr_spoof["byz_screened_out_pct"]) > 30.0
+    assert float(scr_spoof["bandwidth_saved_pct"]) > 10.0

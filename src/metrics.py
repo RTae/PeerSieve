@@ -30,6 +30,7 @@ class RoundAggregationStats:
     screened_out_byz: int = 0
     pulled_rejected_after_download: int = 0
     verify_rejected: int = 0
+    quarantined_edges: int = 0
     sketch_sec_per_peer: float = 0.0
     net_sketch_sec_per_peer: float = 0.0
     net_payload_sec_per_peer: float = 0.0
@@ -143,6 +144,7 @@ class MetricsTracker:
         self.cum_screened_out_byz = 0
         self.cum_pulled_rejected = 0
         self.cum_verify_rejected = 0
+        self.cum_quarantined_edges = 0
         self.history: list[dict[str, object]] = []
 
     def record_edge_outcome(self, receiver_id: int, sender_id: int, rejected: bool) -> None:
@@ -205,6 +207,7 @@ class MetricsTracker:
         screened_out_byz = 0
         pulled_rejected_after_download = 0
         verify_rejected = 0
+        quarantined_edges = 0
 
         for report in benign_reports:
             rx_id = int(report["rank"])
@@ -218,8 +221,11 @@ class MetricsTracker:
                 is_rej = z_frac >= 0.5
                 is_screened_out = bool(edge.get("screened_out", False))
                 is_verify_rej = bool(edge.get("verify_rejected", False))
+                is_quarantined = bool(edge.get("quarantined", False))
                 if is_verify_rej:
                     verify_rejected += 1
+                if is_quarantined:
+                    quarantined_edges += 1
                 self.record_edge_outcome(rx_id, src_id, is_rej)
                 if src_id in self.byzantine_ids:
                     byz_pairs += 1
@@ -259,6 +265,7 @@ class MetricsTracker:
             screened_out_byz=screened_out_byz,
             pulled_rejected_after_download=pulled_rejected_after_download,
             verify_rejected=verify_rejected,
+            quarantined_edges=quarantined_edges,
             sketch_sec_per_peer=sketch_sec_per_peer,
             net_sketch_sec_per_peer=net_sketch_sec_per_peer,
             net_payload_sec_per_peer=net_payload_sec_per_peer,
@@ -305,6 +312,7 @@ class MetricsTracker:
         self.cum_screened_out_byz += agg_stats.screened_out_byz
         self.cum_pulled_rejected += agg_stats.pulled_rejected_after_download
         self.cum_verify_rejected += agg_stats.verify_rejected
+        self.cum_quarantined_edges += agg_stats.quarantined_edges
 
         sketch_active = self.sketch_cfg is not None and self.sketch_cfg.enabled
         if sketch_active:
@@ -501,6 +509,8 @@ class MetricsTracker:
                 "margin": self.sketch_cfg.margin,
                 "verify": self.sketch_cfg.verify,
                 "verify_tol": self.sketch_cfg.verify_tol,
+                "reciprocal": self.sketch_cfg.reciprocal,
+                "quarantine_rounds": self.sketch_cfg.quarantine_rounds,
                 "total_edges_screened": total_edges,
                 "screened_out_edges": screened_out_edges,
                 "screened_out_pct": round(100.0 * screened_out_edges / max(total_edges, 1), 2),
@@ -513,6 +523,7 @@ class MetricsTracker:
                 "pulled_edges": pulled_edges,
                 "pulled_rejected_after_download": self.cum_pulled_rejected,
                 "verify_rejected_edges": self.cum_verify_rejected,
+                "quarantined_edges": self.cum_quarantined_edges,
                 "wire_mb_per_peer_round_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
                 "wire_mb_per_peer_round_screened": round((wire_screened / n_ben_rounds) / 1e6, 4),
                 "sketch_mb_per_peer_round": round((sketch_bytes_total / n_ben_rounds) / 1e6, 4),

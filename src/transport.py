@@ -135,6 +135,9 @@ class LocalTransport(PeerTransport):
         request_map: dict[int, bool],
         send_both_vectors: bool = True,
         sketch_bytes_per_nbr: int = 0,
+        peer_allow_send: dict[int, bool] | None = None,
+        serve_map: dict[int, bool] | None = None,
+        peer_wants: dict[int, bool] | None = None,
     ) -> tuple[dict[int, PeerPayload], TransportStats]:
         """Fetch only requested neighbor payloads and count selective wire bytes.
 
@@ -145,15 +148,29 @@ class LocalTransport(PeerTransport):
             request_map: Map of neighbor ID to Stage 2 pull decision.
             send_both_vectors: True for sender mode (2 vectors), False for receiver mode (1 vector).
             sketch_bytes_per_nbr: Wire bytes per neighbor transferred in Stage 1 sketch exchange.
+            peer_allow_send: Optional map indicating whether each neighbor agrees to upload to peer_id.
+            serve_map: Optional map indicating whether peer_id agrees to upload to each neighbor.
+            peer_wants: Optional map indicating whether each neighbor requested peer_id's payload.
 
         Returns:
             Tuple of (received payloads for accepted neighbors, TransportStats).
         """
-        received = {j: self._round_payloads[j] for j in neighbors if request_map.get(j, False)}
+        received = {
+            j: self._round_payloads[j]
+            for j in neighbors
+            if request_map.get(j, False)
+            and (True if peer_allow_send is None else bool(peer_allow_send.get(j, True)))
+        }
         vec_mult = 2 if send_both_vectors else 1
         sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
         pl_recv = sum(p.payload_bytes() * vec_mult for p in received.values())
-        pl_sent = payload.payload_bytes() * vec_mult * len(received)
+        if serve_map is not None and peer_wants is not None:
+            sent_count = sum(1 for j in neighbors if bool(peer_wants.get(j, False)) and bool(serve_map.get(j, True)))
+        elif serve_map is not None:
+            sent_count = sum(1 for j in neighbors if bool(request_map.get(j, False)) and bool(serve_map.get(j, True)))
+        else:
+            sent_count = len(received)
+        pl_sent = payload.payload_bytes() * vec_mult * sent_count
         return received, TransportStats(
             bytes_sent=sk_bytes + pl_sent,
             bytes_recv=sk_bytes + pl_recv,
@@ -827,38 +844,47 @@ class TcpPeerTransport(PeerTransport):
         sketch_net_sec: float = 0.0,
         sketch_h2d_sec: float = 0.0,
         sketch_bytes_per_nbr: int = 0,
+        serve_map: dict[int, bool] | None = None,
     ) -> tuple[dict[int, PeerPayload], TransportStats]:
-        """Exchange 1-byte pull decisions and transfer full payloads only on requested edges.
+        """Exchange 1-byte pull/serve decisions and transfer payloads along mutually enabled edges.
 
         Args:
             peer_id: Local peer rank.
             neighbors: Graph neighbor IDs for this peer.
-            payload: Outgoing PeerPayload on device (staged only if at least one neighbor requests it).
+            payload: Outgoing PeerPayload on device (staged only if at least one neighbor receives it).
             request_map: Map of neighbor ID to True (pull) or False (skip).
             sketch_d2h_sec: Stage 1 D2H staging time in seconds.
             sketch_net_sec: Stage 1 TCP sketch exchange time in seconds.
             sketch_h2d_sec: Stage 1 H2D copy time in seconds.
             sketch_bytes_per_nbr: CountSketch byte size per neighbor from Stage 1.
+            serve_map: Optional map of neighbor ID to whether peer_id agrees to upload to it.
 
         Returns:
-            Tuple of (received PeerPayloads for requested neighbors, TransportStats).
+            Tuple of (received PeerPayloads for mutually enabled edges, TransportStats).
         """
-        # Stage 2: exchange 1-byte pull bits over directed neighbor sockets.
-        # Rank i writes its decision for j on send_conns[j], which j reads on recv_conns[i].
+        # Stage 2: pack 2 control bits (bit 0 = want_recv, bit 1 = will_send) per neighbor socket.
+        will_send_map = {
+            j: (True if serve_map is None else bool(serve_map.get(j, True)))
+            for j in neighbors
+        }
         dec_recv_bufs = {j: bytearray(1) for j in neighbors}
         dec_send_tasks = [
-            (self.send_conns[j], b"\x01" if request_map.get(j, False) else b"\x00")
+            (
+                self.send_conns[j],
+                bytes([(1 if request_map.get(j, False) else 0) | (2 if will_send_map[j] else 0)]),
+            )
             for j in neighbors
         ]
         dec_recv_tasks = [(self.recv_conns[j], memoryview(dec_recv_bufs[j])) for j in neighbors]
         t_dec0 = time.perf_counter()
         self._run_socket_transfers(dec_send_tasks, dec_recv_tasks)
         net_sketch_sec = sketch_net_sec + (time.perf_counter() - t_dec0)
-        peer_wants_mine = {j: bool(dec_recv_bufs[j][0]) for j in neighbors}
+        peer_wants_mine = {j: bool(dec_recv_bufs[j][0] & 1) for j in neighbors}
+        peer_will_send = {j: bool(dec_recv_bufs[j][0] & 2) for j in neighbors}
 
-        # Stage 3: transfer full payloads strictly along requested directed edges.
-        send_targets = [j for j in neighbors if peer_wants_mine[j]]
-        recv_sources = [j for j in neighbors if request_map.get(j, False)]
+        # Stage 3: transfer full payloads strictly along mutually enabled directed edges.
+        send_targets = [j for j in neighbors if peer_wants_mine[j] and will_send_map[j]]
+        recv_sources = [j for j in neighbors if request_map.get(j, False) and peer_will_send[j]]
         payload_d2h_sec = self._stage_payload_to_host(payload) if send_targets else 0.0
 
         self.barrier()

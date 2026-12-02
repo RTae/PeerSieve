@@ -134,8 +134,8 @@ def test_metrics_tracker_records_screening_metrics() -> None:
             "self_fallback": False,
             "byz_weight_share": 0.0,
             "edges": [
-                {"sender_id": 1, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "verify_rejected": False},
-                {"sender_id": 2, "zero_frac": 1.0, "score": -0.5, "screened_out": True, "verify_rejected": False},
+                {"sender_id": 1, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "verify_rejected": False, "quarantined": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.5, "screened_out": True, "verify_rejected": False, "quarantined": True},
             ],
         },
         {
@@ -188,6 +188,9 @@ def test_metrics_tracker_records_screening_metrics() -> None:
     assert scr["byz_screened_out_pct"] == 50.0
     assert scr["benign_screened_out_pct"] == 0.0
     assert scr["verify_rejected_edges"] == 1
+    assert scr["quarantined_edges"] == 1
+    assert scr["reciprocal"] is True
+    assert scr["quarantine_rounds"] == 10
     assert scr["wire_mb_per_peer_round_unscreened"] > scr["wire_mb_per_peer_round_screened"]
     assert scr["bandwidth_saved_pct"] > 0.0
     assert sm["measured_transport_sec"]["net_sketch_sec_per_peer"]["median"] == 0.03

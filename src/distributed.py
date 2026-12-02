@@ -315,6 +315,7 @@ def run_distributed_peer(
                     request_map, est_scores, scr_sec = peer.screen_neighbors(
                         step, nbr_sketches, agg_cfg, sketch_cfg, r
                     )
+                    serve_map = dict(request_map) if (sketch_cfg.reciprocal and not is_byz) else None
                     received, tx_stats = transport.pull_payloads(
                         rank,
                         neighbors,
@@ -324,6 +325,7 @@ def run_distributed_peer(
                         sketch_net_sec=sk_net_sec,
                         sketch_h2d_sec=sk_h2d_sec,
                         sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                        serve_map=serve_map,
                     )
                     agg_res, agg_sec = peer.aggregate_received(
                         step,
@@ -363,6 +365,7 @@ def run_distributed_peer(
                                 "score": agg_res.scores.get(j),
                                 "screened_out": j in agg_res.screened_out_ids,
                                 "verify_rejected": j in agg_res.verify_rejected_ids,
+                                "quarantined": j in agg_res.quarantined_ids,
                             }
                         )
 

@@ -270,3 +270,76 @@ def test_tcp_peer_transport_asymmetric_pull_and_all_skip_socketpair() -> None:
         assert rx_b == {}
         assert st_b.payload_bytes_sent == 0 and st_b.payload_bytes_recv == 0
         assert st_b.sketch_bytes_recv == 2 * (sketch_bytes + 1)
+
+
+def test_tcp_peer_transport_reciprocal_serve_map_socketpair() -> None:
+    param_count = 16
+    sketch_shape = (5, 16)
+    sketch_elems = sketch_shape[0] * sketch_shape[1]
+    sketch_bytes = sketch_elems * 4
+    transports = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={0: [1, 2], 1: [0, 2], 2: [0, 1]},
+        param_count=param_count,
+        device=torch.device("cpu"),
+        send_both_vectors=False,
+        sketch_elems=sketch_elems,
+    )
+    payloads = {
+        r: PeerPayload(
+            sender_id=r,
+            post_model=torch.full((param_count,), float(r + 1)),
+            update=torch.ones(param_count),
+        )
+        for r in range(3)
+    }
+    sketches = {r: torch.full(sketch_shape, float(r + 1)) for r in range(3)}
+    # Peers 0 and 1 reject peer 2 both on pull and upload; peer 2 requests both 0 and 1.
+    requests = {
+        0: {1: True, 2: False},
+        1: {0: True, 2: False},
+        2: {0: True, 1: True},
+    }
+    serve_maps: dict[int, dict[int, bool] | None] = {
+        0: {1: True, 2: False},
+        1: {0: True, 2: False},
+        2: None,
+    }
+    results: list[tuple[dict[int, PeerPayload], object] | None] = [None] * 3
+    errors: list[BaseException] = []
+
+    def _worker(r: int) -> None:
+        try:
+            tr = transports[r]
+            _, d2h, net, h2d, _ = tr.exchange_sketches(r, tr.neighbors, sketches[r])
+            results[r] = tr.pull_payloads(
+                r,
+                tr.neighbors,
+                payloads[r],
+                requests[r],
+                sketch_d2h_sec=d2h,
+                sketch_net_sec=net,
+                sketch_h2d_sec=h2d,
+                sketch_bytes_per_nbr=sketch_bytes,
+                serve_map=serve_maps[r],
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_worker, args=(r,)) for r in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+    finally:
+        for tr in transports:
+            tr.close()
+
+    assert not errors, f"Reciprocal socketpair errors: {errors}"
+    wire_one = param_count * 4
+    rx0, st0 = results[0]  # type: ignore[misc]
+    rx1, st1 = results[1]  # type: ignore[misc]
+    rx2, st2 = results[2]  # type: ignore[misc]
+    assert list(rx0.keys()) == [1] and st0.payload_bytes_sent == wire_one and st0.payload_bytes_recv == wire_one
+    assert list(rx1.keys()) == [0] and st1.payload_bytes_sent == wire_one and st1.payload_bytes_recv == wire_one
+    assert rx2 == {} and st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == 0

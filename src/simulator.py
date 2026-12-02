@@ -88,9 +88,11 @@ class ExperimentConfig:
     sketch_enabled: bool = False
     sketch_rows: int = 5
     sketch_width: int = 16384
-    sketch_margin: float = 0.01
+    sketch_margin: float = 0.0
     sketch_verify: bool = True
     sketch_verify_tol: float = 0.05
+    sketch_reciprocal: bool = True
+    sketch_quarantine_rounds: int = 10
     # Execution and logging
     seed: int = 42
     device: str = "auto"  # auto, cpu, cuda, or mps
@@ -147,6 +149,8 @@ class ExperimentConfig:
             margin=self.sketch_margin,
             verify=self.sketch_verify,
             verify_tol=self.sketch_verify_tol,
+            reciprocal=self.sketch_reciprocal,
+            quarantine_rounds=self.sketch_quarantine_rounds,
             seed=self.seed + 5000,
         )
         if cfg.enabled:
@@ -494,15 +498,34 @@ def run_experiment(
                 sketch_bytes_sum = 0.0
                 payload_bytes_sum = 0.0
 
+                benign_screen_results: dict[
+                    int, tuple[dict[int, bool], dict[int, float], float, dict[int, torch.Tensor]]
+                ] = {}
+                all_requests: dict[int, dict[int, bool]] = {
+                    m: {j: True for j in peers[m].neighbors} for m in byzantine_ids
+                }
+                serve_maps: dict[int, dict[int, bool]] = {
+                    m: {j: True for j in peers[m].neighbors} for m in byzantine_ids
+                }
+                if sketch_cfg.enabled:
+                    for i in benign_ids:
+                        peer = peers[i]
+                        nbr_sketches, _, _, _, _ = transport.exchange_sketches(i, peer.neighbors, outgoing_sketches[i])
+                        request_map, est_scores, scr_sec = peer.screen_neighbors(
+                            steps[i], nbr_sketches, agg_cfg, sketch_cfg, r
+                        )
+                        benign_screen_results[i] = (request_map, est_scores, scr_sec, nbr_sketches)
+                        all_requests[i] = request_map
+                        serve_maps[i] = (
+                            dict(request_map) if sketch_cfg.reciprocal else {j: True for j in peer.neighbors}
+                        )
+
                 sync_device(device)
                 t_agg0 = time.perf_counter()
                 for i in benign_ids:
                     peer = peers[i]
                     if sketch_cfg.enabled:
-                        nbr_sketches, _, _, _, _ = transport.exchange_sketches(i, peer.neighbors, outgoing_sketches[i])
-                        request_map, est_scores, scr_sec = peer.screen_neighbors(
-                            steps[i], nbr_sketches, agg_cfg, sketch_cfg, r
-                        )
+                        request_map, est_scores, scr_sec, nbr_sketches = benign_screen_results[i]
                         received, tx_stats = transport.pull_payloads(
                             i,
                             peer.neighbors,
@@ -510,6 +533,9 @@ def run_experiment(
                             request_map,
                             send_both_vectors=send_both_vectors,
                             sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                            peer_allow_send={j: serve_maps[j].get(i, True) for j in peer.neighbors},
+                            serve_map=serve_maps[i],
+                            peer_wants={j: all_requests[j].get(i, False) for j in peer.neighbors},
                         )
                         res, a_sec = peer.aggregate_received(
                             steps[i],
@@ -543,6 +569,7 @@ def run_experiment(
                                     "score": res.scores.get(j),
                                     "screened_out": j in res.screened_out_ids,
                                     "verify_rejected": j in res.verify_rejected_ids,
+                                    "quarantined": j in res.quarantined_ids,
                                 }
                                 for j in peer.neighbors
                             ],

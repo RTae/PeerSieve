@@ -53,6 +53,7 @@ class AggregationResult:
     self_fallback: bool = False
     screened_out_ids: set[int] = field(default_factory=set)
     verify_rejected_ids: set[int] = field(default_factory=set)
+    quarantined_ids: set[int] = field(default_factory=set)
     sketch_scores: dict[int, float] = field(default_factory=dict)
 
 

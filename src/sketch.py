@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
+import threading
 
 import numpy as np
 import torch
 
 MERSENNE_PRIME: int = (1 << 31) - 1
+
+_HASH_PLAN_CACHE: OrderedDict[tuple[int, int, int, int, int, str, int], tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
+_HASH_CACHE_LOCK = threading.Lock()
 
 
 @dataclass
@@ -15,9 +20,11 @@ class SketchConfig:
     enabled: bool = False
     rows: int = 5
     width: int = 16384
-    margin: float = 0.01
+    margin: float = 0.0
     verify: bool = True
     verify_tol: float = 0.05
+    reciprocal: bool = True
+    quarantine_rounds: int = 10
     seed: int = 0
     chunk_size: int = 2_097_152
 
@@ -35,6 +42,8 @@ class SketchConfig:
             raise ValueError(f"sketch margin must be >= 0.0, got {self.margin}.")
         if self.verify_tol < 0.0:
             raise ValueError(f"sketch verify_tol must be >= 0.0, got {self.verify_tol}.")
+        if self.quarantine_rounds < 0:
+            raise ValueError(f"sketch quarantine_rounds must be >= 0, got {self.quarantine_rounds}.")
         if self.chunk_size < 1:
             raise ValueError(f"sketch chunk_size must be >= 1, got {self.chunk_size}.")
 
@@ -55,6 +64,30 @@ class SketchConfig:
             Byte size equal to 4 * rows * width.
         """
         return self.rows * self.width * 4
+
+
+def clear_sketch_cache() -> None:
+    """Clear all cached per-round CountSketch hash-plan tensors.
+
+    Returns:
+        None.
+    """
+    with _HASH_CACHE_LOCK:
+        _HASH_PLAN_CACHE.clear()
+
+
+def _mersenne_mod(x: torch.Tensor) -> torch.Tensor:
+    """Compute x mod (2^31 - 1) using bitshifts without 64-bit integer division.
+
+    Args:
+        x: Non-negative int64 tensor with entries strictly below 2^62.
+
+    Returns:
+        Int64 tensor containing exact values x % MERSENNE_PRIME in [0, MERSENNE_PRIME).
+    """
+    t = (x >> 31) + (x & MERSENNE_PRIME)
+    t = (t >> 31) + (t & MERSENNE_PRIME)
+    return torch.where(t >= MERSENNE_PRIME, t - MERSENNE_PRIME, t)
 
 
 def make_round_hash_params(rows: int, base_seed: int, round_idx: int) -> list[tuple[int, int, int, int]]:
@@ -81,6 +114,57 @@ def make_round_hash_params(rows: int, base_seed: int, round_idx: int) -> list[tu
 
 
 @torch.no_grad()
+def _get_round_hash_plan(
+    n: int,
+    rows: int,
+    width: int,
+    seed: int,
+    round_idx: int,
+    device: torch.device,
+    chunk_size: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return cached (buckets, signs) hash tables for one round and tensor length.
+
+    Args:
+        n: Number of flattened parameter scalars.
+        rows: Number of independent CountSketch rows.
+        width: Power-of-two number of buckets per row.
+        seed: Base CountSketch seed.
+        round_idx: Zero-based round index.
+        device: Target compute device for cached index/sign tensors.
+        chunk_size: Chunk size used while building tables to bound int64 peak memory.
+
+    Returns:
+        Tuple of (buckets, signs) of shape (rows, n) with compact integer dtypes.
+    """
+    key = (n, rows, width, seed, round_idx, str(device), chunk_size)
+    with _HASH_CACHE_LOCK:
+        cached = _HASH_PLAN_CACHE.get(key)
+        if cached is not None:
+            _HASH_PLAN_CACHE.move_to_end(key)
+            return cached
+
+        bucket_dtype = torch.int16 if width <= 32768 else torch.int32
+        buckets = torch.empty((rows, n), dtype=bucket_dtype, device=device)
+        signs = torch.empty((rows, n), dtype=torch.int8, device=device)
+        params = make_round_hash_params(rows, seed, round_idx)
+        mask = width - 1
+        for start in range(0, n, chunk_size):
+            end = min(start + chunk_size, n)
+            idx = torch.arange(start, end, dtype=torch.int64, device=device)
+            for r, (a, b, sa, sb) in enumerate(params):
+                buckets[r, start:end] = (_mersenne_mod(idx * a + b) & mask).to(bucket_dtype)
+                signs[r, start:end] = (((_mersenne_mod(idx * sa + sb) & 1) * 2) - 1).to(torch.int8)
+
+        plan = (buckets, signs)
+        max_entries = 1 if n * rows > 1_000_000 else 2
+        _HASH_PLAN_CACHE[key] = plan
+        while len(_HASH_PLAN_CACHE) > max_entries:
+            _HASH_PLAN_CACHE.popitem(last=False)
+        return plan
+
+
+@torch.no_grad()
 def compute_countsketch(vec: torch.Tensor, cfg: SketchConfig, round_idx: int) -> torch.Tensor:
     """Project a 1D tensor into a (rows, width) FP32 CountSketch table in chunks.
 
@@ -98,16 +182,24 @@ def compute_countsketch(vec: torch.Tensor, cfg: SketchConfig, round_idx: int) ->
     if n == 0:
         return out
 
-    params = make_round_hash_params(cfg.rows, cfg.seed, round_idx)
-    mask = cfg.width - 1
+    buckets, signs = _get_round_hash_plan(
+        n=n,
+        rows=cfg.rows,
+        width=cfg.width,
+        seed=cfg.seed,
+        round_idx=round_idx,
+        device=flat.device,
+        chunk_size=cfg.chunk_size,
+    )
     for start in range(0, n, cfg.chunk_size):
         end = min(start + cfg.chunk_size, n)
         chunk = flat[start:end].float()
-        idx = torch.arange(start, end, dtype=torch.int64, device=flat.device)
-        for r, (a, b, sa, sb) in enumerate(params):
-            bucket = ((idx * a + b) % MERSENNE_PRIME) & mask
-            sign = ((((idx * sa + sb) % MERSENNE_PRIME) & 1) * 2 - 1).to(torch.float32)
-            out[r].scatter_add_(0, bucket, chunk * sign)
+        for r in range(cfg.rows):
+            out[r].scatter_add_(
+                0,
+                buckets[r, start:end].to(torch.int64),
+                chunk * signs[r, start:end].to(torch.float32),
+            )
     return out
 
 

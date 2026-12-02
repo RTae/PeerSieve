@@ -4,7 +4,10 @@ import pytest
 import torch
 
 from src.sketch import (
+    MERSENNE_PRIME,
     SketchConfig,
+    _mersenne_mod,
+    clear_sketch_cache,
     compute_countsketch,
     estimate_cosine_from_sketches,
     make_round_hash_params,
@@ -14,6 +17,11 @@ from src.sketch import (
 
 
 def test_sketch_config_validation_and_properties() -> None:
+    default_cfg = SketchConfig()
+    assert default_cfg.margin == 0.0
+    assert default_cfg.reciprocal is True
+    assert default_cfg.quarantine_rounds == 10
+
     cfg = SketchConfig(enabled=True, rows=5, width=1024, margin=0.01, verify_tol=0.05)
     cfg.validate()
     assert cfg.sketch_elems == 5120
@@ -29,8 +37,28 @@ def test_sketch_config_validation_and_properties() -> None:
         SketchConfig(margin=-0.1).validate()
     with pytest.raises(ValueError, match="verify_tol"):
         SketchConfig(verify_tol=-0.01).validate()
+    with pytest.raises(ValueError, match="quarantine_rounds"):
+        SketchConfig(quarantine_rounds=-1).validate()
     with pytest.raises(ValueError, match="chunk_size"):
         SketchConfig(chunk_size=0).validate()
+
+
+def test_mersenne_mod_matches_exact_modulo() -> None:
+    vals = torch.tensor(
+        [
+            0,
+            1,
+            MERSENNE_PRIME - 1,
+            MERSENNE_PRIME,
+            MERSENNE_PRIME + 1,
+            2 * MERSENNE_PRIME,
+            2 * MERSENNE_PRIME + 5,
+            11_181_642 * (MERSENNE_PRIME - 1) + 12345,
+            (1 << 61) - 123,
+        ],
+        dtype=torch.int64,
+    )
+    assert torch.equal(_mersenne_mod(vals), vals % MERSENNE_PRIME)
 
 
 def test_countsketch_chunk_invariance_linearity_and_round_salts() -> None:
@@ -55,8 +83,16 @@ def test_countsketch_chunk_invariance_linearity_and_round_salts() -> None:
     s_empty = compute_countsketch(torch.empty(0), cfg_big_chunk, round_idx=0)
     assert torch.equal(s_empty, torch.zeros((5, 1024), dtype=torch.float32))
 
-    # Distinct round indices yield independent hash parameters.
+    # Distinct round indices yield independent hash parameters; cached calls remain exact.
     assert make_round_hash_params(5, 42, 0) != make_round_hash_params(5, 42, 1)
+    clear_sketch_cache()
+    sa_first = compute_countsketch(a, cfg_big_chunk, round_idx=0)
+    sa_cached = compute_countsketch(a, cfg_big_chunk, round_idx=0)
+    assert torch.equal(sa_first, sa_cached)
+    sa_r1 = compute_countsketch(a, cfg_big_chunk, round_idx=1)
+    assert not torch.allclose(sa_first, sa_r1)
+    sa_r0_again = compute_countsketch(a, cfg_big_chunk, round_idx=0)
+    assert torch.allclose(sa_first, sa_r0_again, atol=1e-6)
 
 
 def test_estimate_cosine_verify_and_screen_modes() -> None:
@@ -130,3 +166,11 @@ def test_estimate_cosine_verify_and_screen_modes() -> None:
         self_prev_sketch=s_prev,
     )
     assert bad_rx is False and err_bad_rx > 1.0
+
+    # Zero-cosine random noise passes when margin=0.05 but can be dropped when margin=0.0.
+    cfg_tight = SketchConfig(enabled=True, rows=5, width=4096, margin=0.0, seed=7)
+    s_orth_neg = s_orth if estimate_cosine_from_sketches(s_orth, s_ref) <= 0.003 else -s_orth
+    req_loose, _ = screen_neighbor_sketches([1], {1: s_orth_neg}, s_ref, score_threshold=0.003, cfg=cfg)
+    req_tight, _ = screen_neighbor_sketches([1], {1: s_orth_neg}, s_ref, score_threshold=0.003, cfg=cfg_tight)
+    assert req_loose == {1: True}
+    assert req_tight == {1: False}

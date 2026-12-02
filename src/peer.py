@@ -109,6 +109,8 @@ class PeerNode:
         self.y_val = y_val
         self.device = device
         self._cached_prev_sketch: tuple[int, torch.Tensor] | None = None
+        self._quarantine_until: dict[int, int] = {}
+        self._last_quarantined_ids: tuple[int, set[int]] | None = None
 
     @property
     def param_count(self) -> int:
@@ -351,6 +353,10 @@ class PeerNode:
             cfg=sketch_cfg,
             self_prev_sketch=self_prev_sketch,
         )
+        quarantined = {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
+        for j in quarantined:
+            request_map[j] = False
+        self._last_quarantined_ids = (round_idx, quarantined)
         sync_device(self.device)
         return request_map, est_scores, time.perf_counter() - t0
 
@@ -385,12 +391,19 @@ class PeerNode:
         t0 = time.perf_counter()
         cached_prev_sketch = self._cached_prev_sketch
         self._cached_prev_sketch = None
+        cached_quarantined = self._last_quarantined_ids
+        self._last_quarantined_ids = None
 
         if not self.is_byzantine:
             if step.val_grad is None:
                 raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
             pulled_ids = [j for j in self.neighbors if j in received]
             screened_out_ids = {j for j in self.neighbors if j not in received}
+            quarantined_ids = (
+                set(cached_quarantined[1])
+                if (cached_quarantined is not None and cached_quarantined[0] == round_idx)
+                else set()
+            )
             verify_rejected_ids: set[int] = set()
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.verify and neighbor_sketches is not None:
                 prev_sketch = None
@@ -410,6 +423,8 @@ class PeerNode:
                     )
                     if not ok:
                         verify_rejected_ids.add(j)
+                        if sketch_cfg.quarantine_rounds > 0:
+                            self._quarantine_until[j] = round_idx + sketch_cfg.quarantine_rounds
 
             verified_ids = [j for j in pulled_ids if j not in verify_rejected_ids]
             nbr_posts = {j: received[j].post_model for j in verified_ids}
@@ -440,6 +455,7 @@ class PeerNode:
                 self_fallback=inner_res.self_fallback,
                 screened_out_ids=screened_out_ids,
                 verify_rejected_ids=verify_rejected_ids,
+                quarantined_ids=quarantined_ids,
                 sketch_scores=dict(est_scores or {}),
             )
             self.model_vec = res.new_model

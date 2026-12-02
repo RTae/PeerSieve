@@ -160,14 +160,14 @@ def test_peer_screening_and_commitment_verification() -> None:
     assert req_map == {1: True, 2: False, 3: True}
     assert est_scores[2] < 0.0
 
-    # Only neighbors 1 and 3 were pulled; neighbor 3 fails commitment verification.
+    # Only neighbors 1 and 3 were pulled; neighbor 3 fails commitment verification and enters quarantine.
     pulled = {j: payloads[j] for j, want in req_map.items() if want}
     res, _ = peer.aggregate_received(
         step,
         pulled,
         agg_cfg,
         attack_name="sketch_spoof",
-        sketch_cfg=sketch_cfg,
+        sketch_cfg=SketchConfig(enabled=True, rows=5, width=4096, margin=0.05, verify=True, verify_tol=0.05, quarantine_rounds=2, seed=9),
         neighbor_sketches=nbr_sketches,
         est_scores=est_scores,
         round_idx=0,
@@ -175,7 +175,41 @@ def test_peer_screening_and_commitment_verification() -> None:
     assert res is not None
     assert res.screened_out_ids == {2}
     assert res.verify_rejected_ids == {3}
+    assert res.quarantined_ids == set()
     assert res.neighbor_weights[1] > 0.99
     assert res.neighbor_weights[2] == 0.0
     assert res.neighbor_weights[3] == 0.0
+
+    # Rounds 1 and 2 skip quarantined neighbor 3 automatically before cooldown expires at round 3.
+    q_cfg = SketchConfig(enabled=True, rows=5, width=4096, margin=0.05, verify=True, verify_tol=0.05, quarantine_rounds=2, seed=9)
+    for rnd in (1, 2):
+        sk_1_r, _ = peer.compute_outgoing_sketch(payloads[1], "receiver", q_cfg, round_idx=rnd)
+        sk_2_r, _ = peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=rnd)
+        sk_3_r = compute_countsketch(step.prev_model + aligned_upd, q_cfg, round_idx=rnd)
+        nbr_sketches_r = {1: sk_1_r, 2: sk_2_r, 3: sk_3_r}
+        req_q, scores_q, _ = peer.screen_neighbors(step, nbr_sketches_r, agg_cfg, q_cfg, round_idx=rnd)
+        assert req_q[1] is True and req_q[3] is False
+        pulled_q = {j: payloads[j] for j, want in req_q.items() if want}
+        res_q, _ = peer.aggregate_received(
+            step,
+            pulled_q,
+            agg_cfg,
+            attack_name="sketch_spoof",
+            sketch_cfg=q_cfg,
+            neighbor_sketches=nbr_sketches_r,
+            est_scores=scores_q,
+            round_idx=rnd,
+        )
+        assert res_q is not None
+        assert res_q.quarantined_ids == {3}
+        assert 3 in res_q.screened_out_ids
+        assert res_q.verify_rejected_ids == set()
+
+    sk_reprobe = {
+        1: peer.compute_outgoing_sketch(payloads[1], "receiver", q_cfg, round_idx=3)[0],
+        2: peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=3)[0],
+        3: compute_countsketch(step.prev_model + aligned_upd, q_cfg, round_idx=3),
+    }
+    req_reprobe, _, _ = peer.screen_neighbors(step, sk_reprobe, agg_cfg, q_cfg, round_idx=3)
+    assert req_reprobe[3] is True
 

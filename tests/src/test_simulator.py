@@ -142,9 +142,11 @@ def test_simulator_sketch_screening_and_commitment_verification() -> None:
         sketch_enabled=True,
         sketch_rows=5,
         sketch_width=4096,
-        sketch_margin=0.01,
+        sketch_margin=0.0,
         sketch_verify=True,
         sketch_verify_tol=0.05,
+        sketch_reciprocal=True,
+        sketch_quarantine_rounds=2,
         device="cpu",
         eval_every=6,
         seed=11,
@@ -157,6 +159,7 @@ def test_simulator_sketch_screening_and_commitment_verification() -> None:
     assert float(out_mp["summary"]["byz_accept_cumulative"]) == 0.0
     assert float(sm_mp["byz_screened_out_pct"]) > 50.0
     assert float(sm_mp["bandwidth_saved_pct"]) > 0.0
+    assert sm_mp["reciprocal"] is True
     assert int(sm_mp["verify_rejected_edges"]) == 0
 
     out_sp = run_experiment(ExperimentConfig(attack="sketch_spoof", **base_kwargs))
@@ -164,3 +167,7 @@ def test_simulator_sketch_screening_and_commitment_verification() -> None:
     assert out_sp["summary"]["had_nan"] is False
     assert float(out_sp["summary"]["byz_accept_cumulative"]) == 0.0
     assert int(sm_sp["verify_rejected_edges"]) > 0
+    assert int(sm_sp["quarantined_edges"]) > 0
+    assert float(sm_sp["byz_screened_out_pct"]) > 30.0
+    assert float(sm_sp["bandwidth_saved_pct"]) > 10.0
+    assert int(sm_sp["quarantine_rounds"]) == 2
