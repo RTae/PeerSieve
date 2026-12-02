@@ -13,6 +13,8 @@ __all__ = [
     "app",
     "main",
     "plot_phase2_ethernet_speedup",
+    "plot_phase2_quant_ethernet_speedup",
+    "plot_phase2_quant_wire_savings",
     "plot_phase2_wire_savings",
 ]
 
@@ -473,21 +475,448 @@ def plot_phase2_ethernet_speedup(
     fs.save(fig, out_dir, "fig8-phase2-v100-ethernet-speedup")
 
 
+def _extract_quant_timing_tuple(run: dict[str, object]) -> tuple[float, float, float]:
+    """Extract (compute_sec, overhead_sec, payload_plus_copy_sec) for unscreened, C1, or C2 runs.
+
+    Args:
+        run: Run summary dictionary from Phase 1, Contribution 1, or Contribution 2 JSON.
+
+    Returns:
+        Tuple of median per-peer seconds per round.
+    """
+    sm = run["system_metrics"]
+    mt = sm["measured_transport_sec"]
+    comp = (
+        _median_val(sm, "train_sec_per_peer")
+        + _median_val(sm, "val_grad_sec_per_peer")
+        + _median_val(sm, "agg_sec_per_peer")
+    )
+    copy_sec = _median_val(mt, "d2h_sec_per_peer") + _median_val(mt, "h2d_sec_per_peer")
+    sc = sm.get("screening_metrics", {})
+    cm = sm.get("compression_metrics", {})
+    scr_sec = _median_val(sc, "sketch_sec_per_peer")
+    q_sec = _median_val(cm, "quant_sec_per_peer")
+    sk_net = _median_val(mt, "net_sketch_sec_per_peer")
+    pl_net = (
+        _median_val(mt, "net_payload_sec_per_peer")
+        if "net_payload_sec_per_peer" in mt
+        else _median_val(mt, "net_sec_per_peer")
+    )
+    return comp, scr_sec + q_sec + sk_net, pl_net + copy_sec
+
+
+def _quant_hardware_meta(data: dict[str, object]) -> tuple[str, str, int, int, str]:
+    """Extract hardware and NIC metadata strings from a V100 run summary JSON.
+
+    Args:
+        data: Parsed V100 JSON dataset containing hardware and nodes fields.
+
+    Returns:
+        Tuple of (gpu_name, iface, speed_mbps, mtu, nodes_str).
+    """
+    hw = data.get("hardware", {})
+    gpu_name = str(hw.get("gpu", "Tesla V100-PCIE-16GB"))
+    iface = str(hw.get("interface", "enp68s0f0"))
+    speed = int(hw.get("link_speed_mbps", 1000))
+    mtu = int(hw.get("mtu", 1500))
+    nodes = "+".join(str(n) for n in data.get("nodes", ["ja3", "ja4"]))
+    return gpu_name, iface, speed, mtu, nodes
+
+
+def plot_phase2_quant_wire_savings(
+    p2_data: dict[str, object],
+    q_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot Unscreened FP32 vs. C1 screening vs. C2 sketch+4-bit traffic per round (Figure 9).
+
+    Args:
+        p2_data: Full parsed phase2_v100_screening_2node.json dataset.
+        q_data: Full parsed phase2_v100_quant_2node.json dataset.
+        out_dir: Output directory for PNG and PDF figures.
+
+    Returns:
+        None.
+    """
+    p2_by_label = {str(r["label"]): r for r in p2_data["runs"]}
+    q_by_label = {str(r["label"]): r for r in q_data["runs"]}
+    gpu_name, iface, speed, mtu, nodes = _quant_hardware_meta(q_data)
+
+    fig, (ax_4p, ax_2p) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.6, 1.0]})
+    fs.light_grid(ax_4p, "y")
+    fs.light_grid(ax_2p, "y")
+
+    specs_4p = [
+        ("4p_none_rxdelta_sketch", "4p_none_rxdelta_sketch_q4_ef", "No Attack\n(rxdelta)"),
+        ("4p_none_sender_sketch", "4p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
+        ("4p_label_flip_sender_sketch", "4p_label_flip_sender_sketch_q4_ef", "Label Flip\n(sender)"),
+        ("4p_model_poison_sender_sketch", "4p_model_poison_sender_sketch_q4_ef", "Model Poison\n(sender)"),
+        ("4p_random_noise_sender_sketch", "4p_random_noise_sender_sketch_q4_ef", "Random Noise\n(sender)"),
+        ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+    ]
+    logger.info("Fig. 9(a) Real 4-Peer V100 Received Traffic: Unscreened FP32 vs. C1 Screening vs. C2 Sketch+4-bit EF (MB/peer/round)")
+    u4_l, c1_4_l, c2_4_l, sv4_l = [], [], [], []
+    for c1_lbl, c2_lbl, _ in specs_4p:
+        cm2 = q_by_label[c2_lbl]["system_metrics"]["compression_metrics"]
+        sc1 = p2_by_label[c1_lbl]["system_metrics"]["screening_metrics"]
+        un_mb = float(cm2["wire_mb_per_peer_round_fp32_unscreened"])
+        c1_mb = float(sc1["wire_mb_per_peer_round_screened"])
+        c2_mb = float(cm2["wire_mb_per_peer_round_actual"])
+        sav_pct = float(cm2["total_bandwidth_saved_pct"])
+        u4_l.append(un_mb)
+        c1_4_l.append(c1_mb)
+        c2_4_l.append(c2_mb)
+        sv4_l.append(sav_pct)
+        logger.info(
+            "  {:38s}: unscr={:6.2f} MB | C1={:6.2f} MB | C2={:5.2f} MB | total_saved={:5.2f}%",
+            c2_lbl,
+            un_mb,
+            c1_mb,
+            c2_mb,
+            sav_pct,
+        )
+
+    u4, c1_4, c2_4 = np.array(u4_l), np.array(c1_4_l), np.array(c2_4_l)
+    x4 = np.arange(len(specs_4p), dtype=float)
+    bw = 0.24
+    off = 0.27
+    ax_4p.bar(x4 - off, u4, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Unscreened FP32", zorder=3)
+    ax_4p.bar(x4, c1_4, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label="C1: CountSketch Screen", zorder=3)
+    ax_4p.bar(x4 + off, c2_4, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="C2: Sketch + 4-bit EF", zorder=3)
+    for xi, c2v, sv in zip(x4, c2_4, sv4_l):
+        ax_4p.text(
+            xi + off + 0.04,
+            c2v + 4.5,
+            f"-{sv:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.2,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+    ax_4p.set_xticks(x4)
+    ax_4p.set_xticklabels([lbl for _, _, lbl in specs_4p], fontsize=10.5)
+    ax_4p.set_ylabel("Received traffic / round (MB)")
+    ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
+    ax_4p.set_xlim(-0.52, len(specs_4p) - 0.35)
+    ax_4p.set_ylim(0, max(u4) * 1.28)
+    ax_4p.legend(loc="upper right", ncol=1, fontsize=10.0)
+
+    specs_2p: list[tuple[str | None, str, str]] = [
+        (None, "2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, q4)"),
+        ("2p_none_sender_sketch", "2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
+        ("2p_model_poison_rxdelta_sketch", "2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
+        ("2p_sketch_spoof_rxdelta_sketch", "2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+    ]
+    logger.info("Fig. 9(b) Real 2-Peer V100 Received Traffic: Unscreened FP32 vs. C1 Screening vs. C2 4-bit EF (MB/peer/round)")
+    x2 = np.arange(len(specs_2p), dtype=float)
+    ymax2 = 0.0
+    for idx, (c1_lbl, c2_lbl, _) in enumerate(specs_2p):
+        cm2 = q_by_label[c2_lbl]["system_metrics"]["compression_metrics"]
+        un_mb = float(cm2["wire_mb_per_peer_round_fp32_unscreened"])
+        c2_mb = float(cm2["wire_mb_per_peer_round_actual"])
+        sav_pct = float(cm2["total_bandwidth_saved_pct"])
+        ymax2 = max(ymax2, un_mb)
+        lbl_u = "Unscreened FP32" if idx == 1 else None
+        lbl_c1 = "C1: CountSketch Screen" if idx == 1 else None
+        lbl_c2 = "C2: 4-bit EF (+ Sketch)" if idx == 1 else None
+        if c1_lbl is not None:
+            sc1 = p2_by_label[c1_lbl]["system_metrics"]["screening_metrics"]
+            c1_mb = float(sc1["wire_mb_per_peer_round_screened"])
+            ax_2p.bar(idx - off, un_mb, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label=lbl_u, zorder=3)
+            ax_2p.bar(idx, c1_mb, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label=lbl_c1, zorder=3)
+            ax_2p.bar(idx + off, c2_mb, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label=lbl_c2, zorder=3)
+            c2x = idx + off + 0.05
+            logger.info(
+                "  {:38s}: unscr={:6.2f} MB | C1={:6.2f} MB | C2={:5.2f} MB | total_saved={:5.2f}%",
+                c2_lbl,
+                un_mb,
+                c1_mb,
+                c2_mb,
+                sav_pct,
+            )
+        else:
+            ax_2p.bar(idx - 0.14, un_mb, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, zorder=3)
+            ax_2p.bar(idx + 0.14, c2_mb, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, zorder=3)
+            c2x = idx + 0.16
+            logger.info(
+                "  {:38s}: unscr={:6.2f} MB | C1=  n/a    | C2={:5.2f} MB | total_saved={:5.2f}%",
+                c2_lbl,
+                un_mb,
+                c2_mb,
+                sav_pct,
+            )
+        ax_2p.text(
+            c2x,
+            c2_mb + 1.5,
+            f"-{sav_pct:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.2,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+
+    ax_2p.set_xticks(x2)
+    ax_2p.set_xticklabels([lbl for _, _, lbl in specs_2p], fontsize=10.5)
+    ax_2p.set_ylabel("Received traffic / round (MB)")
+    ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
+    ax_2p.set_xlim(-0.52, len(specs_2p) - 0.30)
+    ax_2p.set_ylim(0, ymax2 * 1.32)
+    ax_2p.legend(loc="upper right", ncol=1, fontsize=10.0)
+
+    top = fs.header(
+        fig,
+        "4-Bit Block Compression + CountSketch Screening Bandwidth Savings on Multi-Node V100",
+        f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, block_size=64, 25 rounds, seed 42)",
+    )
+    bot = fs.footnote(
+        fig,
+        "4-bit block EF + CountSketch cuts total receive traffic by 86.0-93.0% (4p, 12.7-23.2 MB/r) and 85.9-98.1% (2p, 0.83-10.4 MB/r) vs. unscreened FP32.",
+    )
+    fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
+    fs.save(fig, out_dir, "fig9-phase2-v100-quant-wire-savings")
+
+
+def plot_phase2_quant_ethernet_speedup(
+    p1_data: dict[str, object],
+    p2_data: dict[str, object],
+    q_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot Unscreened vs. C1 screening vs. C2 sketch+4-bit EF V100 round time on 1 Gb/s Ethernet (Figure 10).
+
+    Args:
+        p1_data: Full parsed phase1_v100_distributed_2node.json dataset.
+        p2_data: Full parsed phase2_v100_screening_2node.json dataset.
+        q_data: Full parsed phase2_v100_quant_2node.json dataset.
+        out_dir: Output directory for PNG and PDF figures.
+
+    Returns:
+        None.
+    """
+    p1_by_label = {str(r["label"]): r for r in p1_data["runs"]}
+    p2_by_label = {str(r["label"]): r for r in p2_data["runs"]}
+    q_by_label = {str(r["label"]): r for r in q_data["runs"]}
+    gpu_name, iface, speed, mtu, nodes = _quant_hardware_meta(q_data)
+
+    def _resolve(ref: str) -> dict[str, object]:
+        """Resolve a prefixed dataset reference to its run summary dictionary.
+
+        Args:
+            ref: Prefixed run key formatted as 'p1:<label>', 'p2:<label>', or 'q:<label>'.
+
+        Returns:
+            Matching run summary dictionary.
+        """
+        src, lbl = ref.split(":", 1)
+        if src == "p1":
+            return p1_by_label[lbl]
+        if src == "p2":
+            return p2_by_label[lbl]
+        return q_by_label[lbl]
+
+    fig, (ax_4p, ax_2p) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.6, 1.0]})
+    fs.light_grid(ax_4p, "y")
+    fs.light_grid(ax_2p, "y")
+
+    specs_4p = [
+        ("p1:4p_none_sender", "p2:4p_none_sender_sketch", "q:4p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
+        ("p1:4p_label_flip_sender", "p2:4p_label_flip_sender_sketch", "q:4p_label_flip_sender_sketch_q4_ef", "Label Flip\n(sender)"),
+        ("p1:4p_model_poison_sender", "p2:4p_model_poison_sender_sketch", "q:4p_model_poison_sender_sketch_q4_ef", "Model Poison\n(sender)"),
+        ("p1:4p_random_noise_sender", "p2:4p_random_noise_sender_sketch", "q:4p_random_noise_sender_sketch_q4_ef", "Random Noise\n(sender)"),
+        ("p1:4p_model_poison_rxdelta", "p2:4p_model_poison_rxdelta_sketch", "q:4p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
+        ("p2:4p_sketch_spoof_rxdelta_unscreened", "p2:4p_sketch_spoof_rxdelta_sketch", "q:4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+    ]
+    specs_2p: list[tuple[str | None, str | None, str, str]] = [
+        ("p1:2p_none_sender", "p2:2p_none_sender_sketch", "q:2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
+        ("p1:2p_model_poison_rxdelta", "p2:2p_model_poison_rxdelta_sketch", "q:2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
+        (None, "p2:2p_sketch_spoof_rxdelta_sketch", "q:2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+        (None, None, "q:2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, q4)"),
+    ]
+
+    rows_4p: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], str]] = []
+    ov_vals: list[float] = []
+    for un_ref, c1_ref, c2_ref, _ in specs_4p:
+        u_t = _extract_quant_timing_tuple(_resolve(un_ref))
+        c1_t = _extract_quant_timing_tuple(_resolve(c1_ref))
+        c2_t = _extract_quant_timing_tuple(_resolve(c2_ref))
+        rows_4p.append((u_t, c1_t, c2_t, c2_ref.split(":", 1)[1]))
+        ov_vals.extend([c1_t[1], c2_t[1]])
+
+    rows_2p: list[tuple[tuple[float, float, float] | None, tuple[float, float, float] | None, tuple[float, float, float], str]] = []
+    for un_ref, c1_ref, c2_ref, _ in specs_2p:
+        u_t = _extract_quant_timing_tuple(_resolve(un_ref)) if un_ref is not None else None
+        c1_t = _extract_quant_timing_tuple(_resolve(c1_ref)) if c1_ref is not None else None
+        c2_t = _extract_quant_timing_tuple(_resolve(c2_ref))
+        rows_2p.append((u_t, c1_t, c2_t, c2_ref.split(":", 1)[1]))
+        if c1_t is not None and c1_t[1] > 0.0:
+            ov_vals.append(c1_t[1])
+        if c2_t[1] > 0.0:
+            ov_vals.append(c2_t[1])
+
+    ov_min = min(ov_vals)
+    ov_max = max(ov_vals)
+
+    logger.info("Fig. 10(a) Real 4-Peer V100 Round Time: Unscreened vs. C1 Screening vs. C2 Sketch+4-bit EF (seconds)")
+    u4_c, u4_tx = np.array([r[0][0] for r in rows_4p]), np.array([r[0][2] for r in rows_4p])
+    c1_c, c1_ov, c1_pl = np.array([r[1][0] for r in rows_4p]), np.array([r[1][1] for r in rows_4p]), np.array([r[1][2] for r in rows_4p])
+    c2_c, c2_ov, c2_pl = np.array([r[2][0] for r in rows_4p]), np.array([r[2][1] for r in rows_4p]), np.array([r[2][2] for r in rows_4p])
+    x4 = np.arange(len(specs_4p), dtype=float)
+    bw = 0.23
+    off = 0.27
+
+    ax_4p.bar(x4 - off, u4_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="V100 Compute", zorder=3)
+    ax_4p.bar(x4 - off, u4_tx, bottom=u4_c, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Unscreened TCP + PCIe", zorder=3)
+
+    ax_4p.bar(x4, c1_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
+    ax_4p.bar(x4, c1_ov, bottom=c1_c, width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, label=f"Screen + Quant Overhead ({ov_min:.3f}-{ov_max:.2f} s)", zorder=3)
+    ax_4p.bar(x4, c1_pl, bottom=c1_c + c1_ov, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label="C1 Payload TCP + PCIe", zorder=3)
+
+    ax_4p.bar(x4 + off, c2_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
+    ax_4p.bar(x4 + off, c2_ov, bottom=c2_c, width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
+    ax_4p.bar(x4 + off, c2_pl, bottom=c2_c + c2_ov, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="C2 Payload TCP + PCIe", zorder=3)
+
+    u4_tot = u4_c + u4_tx
+    c1_tot = c1_c + c1_ov + c1_pl
+    c2_tot = c2_c + c2_ov + c2_pl
+    for xi, ut, s1t, s2t, (_, _, c2_tuple, lbl) in zip(x4, u4_tot, c1_tot, c2_tot, rows_4p):
+        diff = 100.0 * (s2t - ut) / max(ut, 1e-9)
+        ax_4p.text(xi - off, ut + 0.08, f"{ut:.2f}s", ha="center", va="bottom", fontsize=8.5, color=fs.INK)
+        ax_4p.text(xi + off + 0.07, s2t + 0.08, f"{s2t:.2f}s\n({diff:.1f}%)", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=fs.PALETTE["blue_main"])
+        logger.info(
+            "  {:38s}: unscr={:.3f}s | C1={:.3f}s | C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f}, delta={:+.1f}%)",
+            lbl,
+            ut,
+            s1t,
+            s2t,
+            c2_tuple[0],
+            c2_tuple[1],
+            c2_tuple[2],
+            diff,
+        )
+
+    ax_4p.set_xticks(x4)
+    ax_4p.set_xticklabels([lbl for _, _, _, lbl in specs_4p], fontsize=10.5)
+    ax_4p.set_ylabel("Median Per-Peer Round Time (seconds)")
+    ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
+    ax_4p.set_xlim(-0.52, len(specs_4p) - 0.30)
+    ax_4p.set_ylim(0, max(max(u4_tot), max(c1_tot), max(c2_tot)) * 1.40)
+    ax_4p.legend(loc="upper right", ncol=2, fontsize=9.2, columnspacing=1.0, handletextpad=0.5)
+
+    logger.info("Fig. 10(b) Real 2-Peer V100 Round Time: Unscreened vs. C1 Screening vs. C2 4-bit EF (seconds)")
+    x2 = np.arange(len(specs_2p), dtype=float)
+    ymax2 = 0.0
+    for idx, (u_t, c1_t, c2_t, lbl) in enumerate(rows_2p):
+        s2t = sum(c2_t)
+        ymax2 = max(ymax2, s2t)
+        c2_txt_x_off = 0.0
+        if u_t is not None and c1_t is not None:
+            ut = sum(u_t)
+            s1t = sum(c1_t)
+            ymax2 = max(ymax2, ut, s1t)
+            ux, c1x, c2x = idx - off, float(idx), idx + off
+            c2_txt_x_off = 0.06
+            ax_2p.bar(ux, u_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
+            ax_2p.bar(ux, u_t[2], bottom=u_t[0], width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, zorder=3)
+            ax_2p.text(ux, ut + 0.04, f"{ut:.2f}s", ha="center", va="bottom", fontsize=8.5, color=fs.INK)
+
+            ax_2p.bar(c1x, c1_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
+            ax_2p.bar(c1x, c1_t[1], bottom=c1_t[0], width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
+            if c1_t[2] > 1e-9:
+                ax_2p.bar(c1x, c1_t[2], bottom=c1_t[0] + c1_t[1], width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, zorder=3)
+            diff2 = 100.0 * (s2t - ut) / max(ut, 1e-9)
+            logger.info(
+                "  {:38s}: unscr={:.3f}s | C1={:.3f}s | C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f}, delta={:+.1f}%)",
+                lbl,
+                ut,
+                s1t,
+                s2t,
+                c2_t[0],
+                c2_t[1],
+                c2_t[2],
+                diff2,
+            )
+            c2_lbl_txt = f"{s2t:.2f}s\n({diff2:.1f}%)"
+            c2_col = fs.PALETTE["blue_main"]
+        elif c1_t is not None:
+            s1t = sum(c1_t)
+            ymax2 = max(ymax2, s1t)
+            c1x, c2x = idx - 0.14, idx + 0.14
+            ax_2p.bar(c1x, c1_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
+            ax_2p.bar(c1x, c1_t[1], bottom=c1_t[0], width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
+            if c1_t[2] > 1e-9:
+                ax_2p.bar(c1x, c1_t[2], bottom=c1_t[0] + c1_t[1], width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, zorder=3)
+            ax_2p.text(c1x, s1t + 0.04, f"{s1t:.2f}s", ha="center", va="bottom", fontsize=8.2, color=fs.INK)
+            logger.info(
+                "  {:38s}: C1={:.3f}s | C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f})",
+                lbl,
+                s1t,
+                s2t,
+                c2_t[0],
+                c2_t[1],
+                c2_t[2],
+            )
+            c2_lbl_txt = f"{s2t:.2f}s"
+            c2_col = fs.INK
+        else:
+            c2x = float(idx)
+            logger.info(
+                "  {:38s}: C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f})",
+                lbl,
+                s2t,
+                c2_t[0],
+                c2_t[1],
+                c2_t[2],
+            )
+            c2_lbl_txt = f"{s2t:.2f}s"
+            c2_col = fs.PALETTE["blue_main"]
+
+        ax_2p.bar(c2x, c2_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
+        ax_2p.bar(c2x, c2_t[1], bottom=c2_t[0], width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
+        if c2_t[2] > 1e-9:
+            ax_2p.bar(c2x, c2_t[2], bottom=c2_t[0] + c2_t[1], width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, zorder=3)
+        ax_2p.text(c2x + c2_txt_x_off, s2t + 0.04, c2_lbl_txt, ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=c2_col)
+
+    ax_2p.set_xticks(x2)
+    ax_2p.set_xticklabels([lbl for _, _, _, lbl in specs_2p], fontsize=10.5)
+    ax_2p.set_ylabel("Median Per-Peer Round Time (seconds)")
+    ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
+    ax_2p.set_xlim(-0.52, len(specs_2p) - 0.30)
+    ax_2p.set_ylim(0, ymax2 * 1.32)
+
+    top = fs.header(
+        fig,
+        "Per-Peer Round Time Breakdown Over 1 Gb/s Ethernet (FP32 vs. C1 vs. C2 4-Bit EF)",
+        f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, block_size=64, 25 rounds, seed 42)",
+    )
+    bot = fs.footnote(
+        fig,
+        "4-bit block EF + CountSketch cuts 4p Ethernet TCP time by 85.7-93.0% (0.12-0.34 s) and reduces total 4p round time by 35.8-55.4% (2.24-2.53 s).",
+    )
+    fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
+    fs.save(fig, out_dir, "fig10-phase2-v100-quant-ethernet-speedup")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
     data_phase2: Annotated[Path, typer.Option(help="Committed Phase 2 multi-node V100 screening JSON dataset.")] = Path("report/data/phase2_v100_screening_2node.json"),
+    data_quant: Annotated[Path, typer.Option(help="Committed Phase 2 multi-node V100 4-bit quantization JSON dataset.")] = Path("report/data/phase2_v100_quant_2node.json"),
     out_dir: Annotated[Path, typer.Option(help="Output directory for PNG and header-free PDF figures.")] = Path("report/figures"),
     log_level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], typer.Option(help="Minimum loguru log level.")] = "INFO",
 ) -> None:
-    """Load committed V100 datasets and generate Phase 2 bandwidth-savings and speedup figures."""
+    """Load committed V100 datasets and generate Phase 2 screening and quantization figures."""
     configure_logging(level=log_level)
     p1_data = json.loads(data_phase1.read_text(encoding="utf-8"))
     p2_data = json.loads(data_phase2.read_text(encoding="utf-8"))
+    q_data = json.loads(data_quant.read_text(encoding="utf-8"))
 
     fs.apply("compact")
     plot_phase2_wire_savings(p2_data, out_dir)
     plot_phase2_ethernet_speedup(p1_data, p2_data, out_dir)
+    plot_phase2_quant_wire_savings(p2_data, q_data, out_dir)
+    plot_phase2_quant_ethernet_speedup(p1_data, p2_data, q_data, out_dir)
 
 
 def main() -> None:
