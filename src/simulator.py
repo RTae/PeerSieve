@@ -12,7 +12,13 @@ import torch
 import torch.nn as nn
 
 from src.aggregators import AggregatorConfig
-from src.attacks import AttackConfig, apply_round_attack, label_flip_mode_for_attack
+from src.attacks import (
+    AttackConfig,
+    apply_round_attack,
+    is_sketch_spoof_attack,
+    label_flip_mode_for_attack,
+    spoof_sketch_vector,
+)
 from src.data import (
     PartitionedDataset,
     apply_label_flip,
@@ -24,6 +30,7 @@ from src.logging_utils import get_logger, run_log_sink
 from src.metrics import MetricsTracker
 from src.models import build_model, evaluate_accuracy, model_to_vector, vector_to_model
 from src.peer import LocalStepResult, PeerNode, PeerPayload, sync_device
+from src.sketch import SketchConfig
 from src.topology import build_topology, select_byzantine_nodes, topology_summary
 from src.transport import LocalTransport
 
@@ -63,7 +70,7 @@ class ExperimentConfig:
     ws_p: float = 0.3
     # Byzantine setup
     byzantine_frac: float = 0.3
-    attack: str = "label_flip"  # none, label_flip, label_flip_all, model_poison, or random_noise
+    attack: str = "label_flip"  # none, label_flip, label_flip_all, model_poison, random_noise, or sketch_spoof
     poison_lambda: float = 10.0
     noise_sigma: float = 0.5
     # Aggregator
@@ -77,6 +84,13 @@ class ExperimentConfig:
     trustgraph_clip_mode: str = "update"
     trustgraph_clip_factor: float = 2.0
     trustgraph_delta_mode: str = "sender"
+    # Pre-transfer CountSketch screening
+    sketch_enabled: bool = False
+    sketch_rows: int = 5
+    sketch_width: int = 16384
+    sketch_margin: float = 0.01
+    sketch_verify: bool = True
+    sketch_verify_tol: float = 0.05
     # Execution and logging
     seed: int = 42
     device: str = "auto"  # auto, cpu, cuda, or mps
@@ -118,6 +132,25 @@ class ExperimentConfig:
             noise_sigma=self.noise_sigma,
         )
         cfg.validate()
+        return cfg
+
+    def sketch_config(self) -> SketchConfig:
+        """Build and validate SketchConfig from this experiment configuration.
+
+        Returns:
+            SketchConfig instance validated when screening is enabled.
+        """
+        cfg = SketchConfig(
+            enabled=self.sketch_enabled,
+            rows=self.sketch_rows,
+            width=self.sketch_width,
+            margin=self.sketch_margin,
+            verify=self.sketch_verify,
+            verify_tol=self.sketch_verify_tol,
+            seed=self.seed + 5000,
+        )
+        if cfg.enabled:
+            cfg.validate()
         return cfg
 
 
@@ -282,6 +315,7 @@ def run_experiment(
     """
     agg_cfg = cfg.aggregator_config()
     atk_cfg = cfg.attack_config()
+    sketch_cfg = cfg.sketch_config()
     seed_everything(cfg.seed)
     device = resolve_device(cfg.device)
 
@@ -326,7 +360,16 @@ def run_experiment(
     x_test = data.x_test.to(device)
     y_test = data.y_test.to(device)
     transport = LocalTransport()
-    tracker = MetricsTracker(graph, benign_ids, byzantine_ids, param_count, cfg.rounds)
+    send_both_vectors = cfg.trustgraph_delta_mode != "receiver"
+    tracker = MetricsTracker(
+        graph,
+        benign_ids,
+        byzantine_ids,
+        param_count,
+        cfg.rounds,
+        sketch_cfg=sketch_cfg,
+        send_both_vectors=send_both_vectors,
+    )
 
     train_gen = torch.Generator(device="cpu").manual_seed(cfg.seed + 2000)
     attack_gen = torch.Generator(device="cpu").manual_seed(cfg.seed + 3000)
@@ -380,7 +423,7 @@ def run_experiment(
                 benign_val_sec = 0.0
                 n_benign_seen = 0
                 for i, peer in enumerate(peers):
-                    skip = peer.is_byzantine and cfg.attack in {"model_poison", "random_noise"}
+                    skip = peer.is_byzantine and cfg.attack in {"model_poison", "random_noise", "sketch_spoof"}
                     node_epochs = (
                         cfg.byz_local_epochs if (peer.is_byzantine and cfg.byz_local_epochs > 0) else cfg.local_epochs
                     )
@@ -421,14 +464,70 @@ def run_experiment(
                 }
                 transport.stage_round(outgoing)
 
+                outgoing_sketches: dict[int, torch.Tensor] = {}
+                out_sketch_secs: dict[int, float] = {}
+                if sketch_cfg.enabled:
+                    spoof_vec: torch.Tensor | None = None
+                    if byzantine_ids and is_sketch_spoof_attack(cfg.attack):
+                        benign_prev_mean = torch.stack([prev_models[i] for i in benign_ids], dim=0).mean(dim=0)
+                        benign_update_mean = torch.stack([updates[i] for i in benign_ids], dim=0).mean(dim=0)
+                        spoof_vec = spoof_sketch_vector(
+                            benign_prev_mean,
+                            benign_update_mean,
+                            cfg.trustgraph_delta_mode,
+                        )
+                    for i in range(cfg.n_nodes):
+                        sk_i, sk_t = peers[i].compute_outgoing_sketch(
+                            outgoing[i],
+                            cfg.trustgraph_delta_mode,
+                            sketch_cfg,
+                            r,
+                            spoof_vec=(spoof_vec if i in byzantine_ids else None),
+                        )
+                        outgoing_sketches[i] = sk_i
+                        out_sketch_secs[i] = sk_t
+                    transport.stage_sketches(outgoing_sketches)
+
                 benign_reports: list[dict[str, object]] = []
+                sketch_sec_sum = 0.0
+                agg_sec_sum = 0.0
+                sketch_bytes_sum = 0.0
+                payload_bytes_sum = 0.0
 
                 sync_device(device)
                 t_agg0 = time.perf_counter()
                 for i in benign_ids:
                     peer = peers[i]
-                    received, _ = transport.exchange(i, peer.neighbors, outgoing[i])
-                    res, _ = peer.aggregate_received(steps[i], received, agg_cfg, cfg.attack)
+                    if sketch_cfg.enabled:
+                        nbr_sketches, _, _, _, _ = transport.exchange_sketches(i, peer.neighbors, outgoing_sketches[i])
+                        request_map, est_scores, scr_sec = peer.screen_neighbors(
+                            steps[i], nbr_sketches, agg_cfg, sketch_cfg, r
+                        )
+                        received, tx_stats = transport.pull_payloads(
+                            i,
+                            peer.neighbors,
+                            outgoing[i],
+                            request_map,
+                            send_both_vectors=send_both_vectors,
+                            sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                        )
+                        res, a_sec = peer.aggregate_received(
+                            steps[i],
+                            received,
+                            agg_cfg,
+                            cfg.attack,
+                            sketch_cfg=sketch_cfg,
+                            neighbor_sketches=nbr_sketches,
+                            est_scores=est_scores,
+                            round_idx=r,
+                        )
+                        sketch_sec_sum += out_sketch_secs[i] + scr_sec
+                        agg_sec_sum += a_sec
+                        sketch_bytes_sum += float(tx_stats.sketch_bytes_recv)
+                        payload_bytes_sum += float(tx_stats.payload_bytes_recv)
+                    else:
+                        received, _ = transport.exchange(i, peer.neighbors, outgoing[i])
+                        res, _ = peer.aggregate_received(steps[i], received, agg_cfg, cfg.attack)
                     assert res is not None
                     total_nbr_w = sum(res.neighbor_weights.values())
                     byz_w = sum(res.neighbor_weights[j] for j in peer.neighbors if j in byzantine_ids)
@@ -442,13 +541,16 @@ def run_experiment(
                                     "sender_id": j,
                                     "zero_frac": res.neighbor_zero_weight_frac[j],
                                     "score": res.scores.get(j),
+                                    "screened_out": j in res.screened_out_ids,
+                                    "verify_rejected": j in res.verify_rejected_ids,
                                 }
                                 for j in peer.neighbors
                             ],
                         }
                     )
                 sync_device(device)
-                agg_sec_per_peer = (time.perf_counter() - t_agg0) / max(len(benign_ids), 1)
+                n_ben = max(len(benign_ids), 1)
+                agg_sec_per_peer = (agg_sec_sum / n_ben) if sketch_cfg.enabled else ((time.perf_counter() - t_agg0) / n_ben)
 
                 if byzantine_ids:
                     if cfg.attack in {"label_flip", "label_flip_all"}:
@@ -467,6 +569,9 @@ def run_experiment(
                 agg_stats = tracker.summarize_benign_round(
                     benign_reports=benign_reports,
                     agg_sec_per_peer=agg_sec_per_peer,
+                    sketch_sec_per_peer=(sketch_sec_sum / n_ben) if sketch_cfg.enabled else 0.0,
+                    sketch_bytes_recv_per_peer=(sketch_bytes_sum / n_ben) if sketch_cfg.enabled else 0.0,
+                    payload_bytes_recv_per_peer=(payload_bytes_sum / n_ben) if sketch_cfg.enabled else 0.0,
                 )
 
                 do_eval = should_eval(r, cfg.rounds, cfg.eval_every)
@@ -535,13 +640,20 @@ def run_experiment(
             with open(out_path / "summary.json", "w", encoding="utf-8") as f:
                 json.dump(summary, f, indent=2)
         if cfg.verbose:
+            scr = summary["system_metrics"].get("screening_metrics")
+            extra = (
+                f" bw_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
+                if scr is not None
+                else ""
+            )
             logger.success(
-                "Finished local run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}% nan={}",
+                "Finished local run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}%{} nan={}",
                 float(summary["total_wall_sec"]),
                 100.0 * float(summary["final_benign_test_acc_mean"]),
                 100.0 * float(summary["final_consensus_test_acc"]),
                 100.0 * float(summary["fpr_cumulative"]),
                 100.0 * float(summary["byz_accept_cumulative"]),
+                extra,
                 had_nan,
             )
 

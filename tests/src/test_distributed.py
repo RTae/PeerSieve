@@ -185,3 +185,132 @@ def test_distributed_rxdelta_wire_bytes_and_adjacent_byzantine_stability(tmp_pat
     assert summary["wire_bytes_per_neighbor"] == param_count * 4
     expected_wire_mb = round((2 * param_count * 4) / 1e6, 2)
     assert summary["system_metrics"]["measured_transport_sec"]["wire_mb_per_peer_round"] == expected_wire_mb
+
+
+def _run_socketpair_distributed_case(cfg: ExperimentConfig) -> dict[str, object]:
+    """Run an in-memory multi-thread TcpPeerTransport experiment using Unix socketpairs."""
+    seed_everything(cfg.seed)
+    preloaded = prepare_dataset(cfg)
+    shared_init = model_to_vector(build_model(cfg.model_name))
+    graph = build_topology(cfg.topology, n_nodes=cfg.n_nodes, er_p=cfg.er_p, seed=cfg.seed)
+    param_count = int(shared_init.numel())
+    sketch_cfg = cfg.sketch_config()
+    send_both = cfg.trustgraph_delta_mode != "receiver"
+    transports = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={r: list(graph.neighbors(r)) for r in range(cfg.n_nodes)},
+        param_count=param_count,
+        device=torch.device("cpu"),
+        send_both_vectors=send_both,
+        sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
+    )
+
+    results: list[dict[str, object] | None] = [None] * cfg.n_nodes
+    errors: list[BaseException] = []
+
+    def _peer_worker(r: int) -> None:
+        try:
+            results[r] = run_distributed_peer(
+                cfg=cfg,
+                rank=r,
+                world_size=cfg.n_nodes,
+                local_rank=0,
+                transport=transports[r],
+                preloaded_data=preloaded,
+                init_vec=shared_init,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_peer_worker, args=(r,)) for r in range(cfg.n_nodes)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60.0)
+    finally:
+        for tr in transports:
+            tr.close()
+
+    assert not errors, f"Distributed peer errors: {errors}"
+    assert results[0] is not None
+    assert all(results[r] is None for r in range(1, cfg.n_nodes))
+    return results[0]["summary"]
+
+
+def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> None:
+    """Verify two-stage CountSketch screening and spoof rejection over TcpPeerTransport."""
+    for delta_mode in ("receiver", "sender"):
+        cfg_mp = ExperimentConfig(
+            dataset="synthetic",
+            n_nodes=4,
+            samples_per_node=200,
+            alpha_dir=5.0,
+            val_split="iid",
+            rounds=4,
+            model_name="cnn2x2",
+            topology="random",
+            er_p=1.0,
+            byzantine_frac=0.25,
+            attack="model_poison",
+            aggregator="trustgraph",
+            val_grad_sign="descent",
+            trustgraph_clip_norm=True,
+            trustgraph_clip_mode="model",
+            trustgraph_delta_mode=delta_mode,
+            trustgraph_score_threshold=0.003,
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_margin=0.01,
+            sketch_verify=True,
+            sketch_verify_tol=0.05,
+            device="cpu",
+            eval_every=4,
+            seed=11,
+            output_dir=str(tmp_path / f"dist_mp_{delta_mode}"),
+            verbose=False,
+        )
+        summary = _run_socketpair_distributed_case(cfg_mp)
+        assert summary["had_nan"] is False
+        assert float(summary["byz_accept_cumulative"]) == 0.0
+        sm = summary["system_metrics"]
+        scr = sm["screening_metrics"]
+        assert scr["wire_mb_per_peer_round_screened"] < scr["wire_mb_per_peer_round_unscreened"]
+        assert float(scr["byz_screened_out_pct"]) > 50.0
+        assert "net_sketch_sec_per_peer" in sm["measured_transport_sec"]
+        assert "net_payload_sec_per_peer" in sm["measured_transport_sec"]
+
+    cfg_spoof = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=200,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=4,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.25,
+        attack="sketch_spoof",
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=0.003,
+        sketch_enabled=True,
+        sketch_rows=5,
+        sketch_width=4096,
+        sketch_margin=0.01,
+        sketch_verify=True,
+        sketch_verify_tol=0.05,
+        device="cpu",
+        eval_every=4,
+        seed=11,
+        output_dir=str(tmp_path / "dist_spoof"),
+        verbose=False,
+    )
+    summary_spoof = _run_socketpair_distributed_case(cfg_spoof)
+    assert summary_spoof["had_nan"] is False
+    assert float(summary_spoof["byz_accept_cumulative"]) == 0.0
+    assert int(summary_spoof["system_metrics"]["screening_metrics"]["verify_rejected_edges"]) > 0

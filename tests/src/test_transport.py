@@ -147,3 +147,126 @@ def test_transfer_benchmark_socketpair(tmp_path: Path) -> None:
     assert set(w.keys()) == {"single_update", "round_6_neighbors", "model_poison_useful", "model_poison_wasted"}
     assert w["single_update"]["repeats"] == 3 and w["single_update"]["median_sec"] > 0.0
     assert w["round_6_neighbors"]["bytes"] == 4096 * 6 and w["round_6_neighbors"]["goodput_mbps"] > 0.0
+
+
+def test_local_transport_two_stage_sketch_screening() -> None:
+    tr = LocalTransport()
+    p0 = PeerPayload(sender_id=0, post_model=torch.ones(10), update=torch.ones(10))
+    p1 = PeerPayload(sender_id=1, post_model=torch.full((10,), 2.0), update=torch.ones(10))
+    p2 = PeerPayload(sender_id=2, post_model=torch.full((10,), -5.0), update=-torch.ones(10))
+    tr.stage_round({0: p0, 1: p1, 2: p2})
+    sk0 = torch.ones((5, 16), dtype=torch.float32)
+    sk1 = torch.ones((5, 16), dtype=torch.float32)
+    sk2 = -torch.ones((5, 16), dtype=torch.float32)
+    tr.stage_sketches({0: sk0, 1: sk1, 2: sk2})
+
+    rx_sk, _, _, _, sk_bytes = tr.exchange_sketches(0, [1, 2], sk0)
+    assert torch.equal(rx_sk[1], sk1) and torch.equal(rx_sk[2], sk2)
+    assert sk_bytes == 2 * 5 * 16 * 4
+
+    received, stats = tr.pull_payloads(
+        peer_id=0,
+        neighbors=[1, 2],
+        payload=p0,
+        request_map={1: True, 2: False},
+        send_both_vectors=False,
+        sketch_bytes_per_nbr=5 * 16 * 4,
+    )
+    assert list(received.keys()) == [1]
+    assert stats.payload_bytes_recv == 40
+    assert stats.sketch_bytes_recv == 2 * (5 * 16 * 4 + 1)
+
+
+def test_tcp_peer_transport_asymmetric_pull_and_all_skip_socketpair() -> None:
+    param_count = 16
+    sketch_shape = (5, 16)
+    sketch_elems = sketch_shape[0] * sketch_shape[1]
+    sketch_bytes = sketch_elems * 4
+    transports = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={0: [1, 2], 1: [0, 2], 2: [0, 1]},
+        param_count=param_count,
+        device=torch.device("cpu"),
+        send_both_vectors=False,
+        sketch_elems=sketch_elems,
+    )
+    payloads = {
+        r: PeerPayload(
+            sender_id=r,
+            post_model=torch.full((param_count,), float(r + 1)),
+            update=torch.ones(param_count),
+        )
+        for r in range(3)
+    }
+    sketches = {r: torch.full(sketch_shape, float(r + 1)) for r in range(3)}
+
+    # Case A: Asymmetric pull pattern (0 pulls 1 only, 1 pulls both, 2 skips both).
+    requests_a = {
+        0: {1: True, 2: False},
+        1: {0: True, 2: True},
+        2: {0: False, 1: False},
+    }
+    # Case B: All-skip (0 payload bytes sent or received by every peer).
+    requests_b = {r: {j: False for j in transports[r].neighbors} for r in range(3)}
+
+    results_a: list[tuple[dict[int, PeerPayload], object] | None] = [None] * 3
+    results_b: list[tuple[dict[int, PeerPayload], object] | None] = [None] * 3
+    errors: list[BaseException] = []
+
+    def _worker(r: int) -> None:
+        try:
+            tr = transports[r]
+            rx_sk, d2h, net, h2d, _ = tr.exchange_sketches(r, tr.neighbors, sketches[r])
+            assert all(torch.equal(rx_sk[j], sketches[j]) for j in tr.neighbors)
+            results_a[r] = tr.pull_payloads(
+                r,
+                tr.neighbors,
+                payloads[r],
+                requests_a[r],
+                sketch_d2h_sec=d2h,
+                sketch_net_sec=net,
+                sketch_h2d_sec=h2d,
+                sketch_bytes_per_nbr=sketch_bytes,
+            )
+
+            rx_sk_b, d2h_b, net_b, h2d_b, _ = tr.exchange_sketches(r, tr.neighbors, sketches[r])
+            assert len(rx_sk_b) == 2
+            results_b[r] = tr.pull_payloads(
+                r,
+                tr.neighbors,
+                payloads[r],
+                requests_b[r],
+                sketch_d2h_sec=d2h_b,
+                sketch_net_sec=net_b,
+                sketch_h2d_sec=h2d_b,
+                sketch_bytes_per_nbr=sketch_bytes,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_worker, args=(r,)) for r in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+    finally:
+        for tr in transports:
+            tr.close()
+
+    assert not errors, f"Socketpair screening errors: {errors}"
+    rx0, st0 = results_a[0]  # type: ignore[misc]
+    rx1, st1 = results_a[1]  # type: ignore[misc]
+    rx2, st2 = results_a[2]  # type: ignore[misc]
+    wire_one = param_count * 4
+    assert list(rx0.keys()) == [1] and torch.equal(rx0[1].post_model, payloads[1].post_model)
+    assert set(rx1.keys()) == {0, 2}
+    assert rx2 == {}
+    assert st0.payload_bytes_recv == wire_one and st0.payload_bytes_sent == wire_one
+    assert st1.payload_bytes_recv == 2 * wire_one and st1.payload_bytes_sent == wire_one
+    assert st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == wire_one
+
+    for r in range(3):
+        rx_b, st_b = results_b[r]  # type: ignore[misc]
+        assert rx_b == {}
+        assert st_b.payload_bytes_sent == 0 and st_b.payload_bytes_recv == 0
+        assert st_b.sketch_bytes_recv == 2 * (sketch_bytes + 1)

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import fields, replace
 import json
 from pathlib import Path
@@ -20,7 +21,7 @@ DatasetChoice = Literal["cifar10", "synthetic"]
 ValSplitChoice = Literal["local", "iid"]
 ModelChoice = Literal["cnn2x2", "cnn2x2_gn", "resnet18_pretrained", "resnet18_scratch"]
 TopologyChoice = Literal["ring", "random", "small_world"]
-AttackChoice = Literal["none", "label_flip", "label_flip_all", "model_poison", "random_noise"]
+AttackChoice = Literal["none", "label_flip", "label_flip_all", "model_poison", "random_noise", "sketch_spoof"]
 ValGradSignChoice = Literal["descent", "ascent"]
 DeltaModeChoice = Literal["sender", "receiver"]
 DeviceChoice = Literal["auto", "cpu", "cuda", "mps"]
@@ -166,73 +167,92 @@ def _run_tag(cfg: ExperimentConfig) -> str:
         Filesystem-safe tag string for single and distributed output folders.
     """
     delta_suffix = "_rxdelta" if cfg.trustgraph_delta_mode == "receiver" else ""
+    sketch_suffix = "_sketch" if cfg.sketch_enabled else ""
     return (
         f"{cfg.dataset}_{cfg.model_name}_{cfg.topology}_{cfg.attack}"
-        f"_byz{int(round(cfg.byzantine_frac * 100))}_{cfg.aggregator}_{cfg.val_grad_sign}{delta_suffix}"
+        f"_byz{int(round(cfg.byzantine_frac * 100))}_{cfg.aggregator}_{cfg.val_grad_sign}"
+        f"{delta_suffix}{sketch_suffix}"
     )
 
 
-@app.command("list-suites")
-def list_suites() -> None:
-    """List all registered named experiment suites and their run counts per seed."""
-    configure_logging()
-    base = ExperimentConfig()
-    logger.info("Registered experiment suites ({} total):", len(SUITES))
-    for name in sorted(SUITES):
-        n_runs = len(build_suite_runs(name, base))
-        logger.info("  {:24s} ({:2d} runs / seed)", name, n_runs)
+def _direct_overrides(
+    dataset: DatasetChoice | None,
+    model: ModelChoice | None,
+    n_nodes: int | None,
+    samples_per_node: int | None,
+    rounds: int | None,
+    topology: TopologyChoice | None,
+    attack: AttackChoice | None,
+    byzantine_frac: float | None,
+    val_split: ValSplitChoice | None,
+    val_grad_sign: ValGradSignChoice | None,
+    delta_mode: DeltaModeChoice | None,
+    sketch_enabled: bool | None,
+    sketch_margin: float | None,
+    no_download: bool,
+    device: DeviceChoice | None,
+    eval_every: int | None,
+) -> dict[str, object]:
+    """Assemble the CLI direct override mapping passed into _resolve_config.
+
+    Args:
+        dataset: Optional dataset override.
+        model: Optional model architecture override.
+        n_nodes: Optional peer count override.
+        samples_per_node: Optional sample count per peer override.
+        rounds: Optional communication rounds override.
+        topology: Optional graph topology override.
+        attack: Optional attack mode override.
+        byzantine_frac: Optional Byzantine peer fraction override.
+        val_split: Optional validation split override.
+        val_grad_sign: Optional validation gradient direction override.
+        delta_mode: Optional scoring anchor override.
+        sketch_enabled: Optional CountSketch pre-transfer screening override.
+        sketch_margin: Optional CountSketch screening margin override.
+        no_download: Disable automatic CIFAR-10 download when True.
+        device: Optional compute device override.
+        eval_every: Optional evaluation cadence override.
+
+    Returns:
+        Dictionary of ExperimentConfig field names to override values or None.
+    """
+    return {
+        "dataset": dataset,
+        "model_name": model,
+        "n_nodes": n_nodes,
+        "samples_per_node": samples_per_node,
+        "rounds": rounds,
+        "topology": topology,
+        "attack": attack,
+        "byzantine_frac": byzantine_frac,
+        "val_split": val_split,
+        "val_grad_sign": val_grad_sign,
+        "trustgraph_delta_mode": delta_mode,
+        "sketch_enabled": sketch_enabled,
+        "sketch_margin": sketch_margin,
+        "download_data": False if no_download else None,
+        "device": device,
+        "eval_every": eval_every,
+    }
 
 
-@app.command("single")
-def single_cmd(
-    preset: Annotated[PresetChoice, typer.Option(help="Base hyperparameter preset ('cnn_10k' or 'resnet18_50k').", rich_help_panel="Config & Overrides")] = "resnet18_50k",
-    config: Annotated[Path | None, typer.Option(help="Optional JSON config file (or saved config.json) loaded over the preset.", rich_help_panel="Config & Overrides")] = None,
-    set_override: Annotated[list[str] | None, typer.Option("--set", help="Override any ExperimentConfig field as key=value (repeatable, e.g. --set er_p=1.0).", rich_help_panel="Config & Overrides")] = None,
-    dataset: Annotated[DatasetChoice | None, typer.Option(help="Dataset ('cifar10' or 'synthetic').", rich_help_panel="Core Options")] = None,
-    model: Annotated[ModelChoice | None, typer.Option(help="Model architecture.", rich_help_panel="Core Options")] = None,
-    n_nodes: Annotated[int | None, typer.Option(min=2, help="Number of decentralized peers.", rich_help_panel="Core Options")] = None,
-    samples_per_node: Annotated[int | None, typer.Option(min=10, help="Train + validation samples per peer.", rich_help_panel="Core Options")] = None,
-    rounds: Annotated[int | None, typer.Option(min=1, help="Number of communication rounds.", rich_help_panel="Core Options")] = None,
-    topology: Annotated[TopologyChoice | None, typer.Option(help="Graph topology ('ring', 'random', 'small_world').", rich_help_panel="Core Options")] = None,
-    attack: Annotated[AttackChoice | None, typer.Option(help="Byzantine attack mode.", rich_help_panel="Core Options")] = None,
-    byzantine_frac: Annotated[float | None, typer.Option(min=0.0, max=1.0, help="Fraction of Byzantine peers.", rich_help_panel="Core Options")] = None,
-    val_split: Annotated[ValSplitChoice | None, typer.Option(help="Validation split ('local' or 'iid').", rich_help_panel="Core Options")] = None,
-    val_grad_sign: Annotated[ValGradSignChoice | None, typer.Option(help="Validation direction: 'descent' (-grad) or 'ascent' (+grad).", rich_help_panel="Core Options")] = None,
-    delta_mode: Annotated[DeltaModeChoice | None, typer.Option("--delta-mode", "--trustgraph-delta-mode", help="Scoring anchor: 'sender' (2 vectors) or 'receiver' (rxdelta, 1 vector).", rich_help_panel="Core Options")] = None,
-    no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Execution & Logging")] = False,
-    seeds: Annotated[list[str] | None, typer.Option("--seed", "--seeds", help="Random seed(s); repeat or comma-separate (default: 42).", rich_help_panel="Execution & Logging")] = None,
-    device: Annotated[DeviceChoice | None, typer.Option(help="Compute device ('auto', 'cpu', 'cuda', or 'mps').", rich_help_panel="Execution & Logging")] = None,
-    eval_every: Annotated[int | None, typer.Option(help="Evaluate test accuracy every N rounds (0 = final round only).", rich_help_panel="Execution & Logging")] = None,
-    skip_existing: Annotated[bool, typer.Option("--skip-existing", help="Skip seeds that already have summary.json.", rich_help_panel="Execution & Logging")] = False,
-    output_root: Annotated[Path, typer.Option(help="Root directory for single/<tag>/seed_<id> outputs.", rich_help_panel="Execution & Logging")] = Path("outputs/phase1"),
-    log_level: Annotated[LogLevelChoice, typer.Option(help="Minimum loguru log level.", rich_help_panel="Execution & Logging")] = "INFO",
-    log_file: Annotated[Path | None, typer.Option(help="Optional extra log file capturing all CLI logs.", rich_help_panel="Execution & Logging")] = None,
-    quiet: Annotated[bool, typer.Option("--quiet", help="Suppress INFO logs on stderr (per-run run.log still writes INFO).", rich_help_panel="Execution & Logging")] = False,
+def _execute_single(
+    base_cfg: ExperimentConfig,
+    seeds: list[str] | None,
+    output_root: Path,
+    skip_existing: bool,
 ) -> None:
-    """Run one custom TrustGraph-DFL experiment in a single process across one or more seeds."""
-    configure_logging(level=log_level, log_file=log_file, quiet=quiet)
-    base_cfg = _resolve_config(
-        preset=preset,
-        config_file=config,
-        direct_overrides={
-            "dataset": dataset,
-            "model_name": model,
-            "n_nodes": n_nodes,
-            "samples_per_node": samples_per_node,
-            "rounds": rounds,
-            "topology": topology,
-            "attack": attack,
-            "byzantine_frac": byzantine_frac,
-            "val_split": val_split,
-            "val_grad_sign": val_grad_sign,
-            "trustgraph_delta_mode": delta_mode,
-            "download_data": False if no_download else None,
-            "device": device,
-            "eval_every": eval_every,
-        },
-        set_items=set_override or [],
-        quiet=quiet,
-    )
+    """Execute one ExperimentConfig sequentially across one or more random seeds.
+
+    Args:
+        base_cfg: Resolved ExperimentConfig template.
+        seeds: List of seed specification strings (defaults to ['42']).
+        output_root: Root directory storing single/<tag>/seed_<id> folders.
+        skip_existing: Skip any seed that already has summary.json.
+
+    Returns:
+        None.
+    """
     tag = _run_tag(base_cfg)
     for seed in _parse_seeds(seeds or ["42"]):
         out_dir = output_root / "single" / tag / f"seed_{seed}"
@@ -254,28 +274,47 @@ def single_cmd(
         )
 
 
-@app.command("suite")
-def suite_cmd(
-    suite: Annotated[str, typer.Option(help="Named suite from suites.py (run 'list-suites' to see all names).", rich_help_panel="Suite Selection")] = "smoke",
-    seeds: Annotated[list[str] | None, typer.Option("--seed", "--seeds", help="Random seed(s); repeat or comma-separate (default: 42).", rich_help_panel="Suite Selection")] = None,
-    shard_index: Annotated[int, typer.Option(min=0, help="Zero-based worker shard index for multi-GPU runs.", rich_help_panel="Sharding")] = 0,
-    num_shards: Annotated[int, typer.Option(min=1, help="Total number of parallel worker shards.", rich_help_panel="Sharding")] = 1,
-    skip_existing: Annotated[bool, typer.Option("--skip-existing", help="Skip runs that already have summary.json.", rich_help_panel="Sharding")] = False,
-    dataset: Annotated[DatasetChoice, typer.Option(help="Dataset used by the suite.", rich_help_panel="Base Overrides")] = "cifar10",
-    data_dir: Annotated[str, typer.Option(help="Directory storing or receiving CIFAR-10 batches.", rich_help_panel="Base Overrides")] = "data",
-    no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Base Overrides")] = False,
-    rounds: Annotated[int, typer.Option(min=1, help="Base communication rounds (50k ResNet-18 suites pin 25).", rich_help_panel="Base Overrides")] = 200,
-    eval_every: Annotated[int, typer.Option(help="Evaluate test accuracy every N rounds (0 = final round only).", rich_help_panel="Base Overrides")] = 5,
-    device: Annotated[DeviceChoice, typer.Option(help="Compute device ('auto', 'cpu', 'cuda', or 'mps').", rich_help_panel="Execution & Logging")] = "auto",
-    output_root: Annotated[Path, typer.Option(help="Root directory for <suite>/<run>/seed_<id> outputs.", rich_help_panel="Execution & Logging")] = Path("outputs/phase1"),
-    log_level: Annotated[LogLevelChoice, typer.Option(help="Minimum loguru log level.", rich_help_panel="Execution & Logging")] = "INFO",
-    log_file: Annotated[Path | None, typer.Option(help="Optional extra log file capturing all CLI logs.", rich_help_panel="Execution & Logging")] = None,
-    quiet: Annotated[bool, typer.Option("--quiet", help="Suppress INFO logs on stderr.", rich_help_panel="Execution & Logging")] = False,
+def _execute_suite(
+    suite: str,
+    registry: dict[str, Callable[[ExperimentConfig], list[tuple[str, ExperimentConfig]]]],
+    suite_builder: Callable[[str, ExperimentConfig], list[tuple[str, ExperimentConfig]]],
+    seeds: list[str] | None,
+    shard_index: int,
+    num_shards: int,
+    skip_existing: bool,
+    dataset: DatasetChoice,
+    data_dir: str,
+    no_download: bool,
+    rounds: int,
+    eval_every: int,
+    device: DeviceChoice,
+    output_root: Path,
+    quiet: bool,
 ) -> None:
-    """Run one worker shard of a named benchmark suite across one or more random seeds."""
-    configure_logging(level=log_level, log_file=log_file, quiet=quiet)
-    if suite not in SUITES:
-        raise typer.BadParameter(f"Unknown suite {suite!r}. Choose one of: {', '.join(sorted(SUITES))}")
+    """Execute one shard of a registered suite and save suite summary JSON.
+
+    Args:
+        suite: Suite name to execute.
+        registry: Suite mapping used to validate suite existence.
+        suite_builder: Function expanding (suite, base_cfg) into (run_name, cfg) pairs.
+        seeds: List of seed specification strings (defaults to ['42']).
+        shard_index: Zero-based worker shard index.
+        num_shards: Total number of parallel worker shards.
+        skip_existing: Skip runs that already have summary.json.
+        dataset: Dataset name passed in the base config.
+        data_dir: CIFAR-10 storage directory.
+        no_download: Disable automatic CIFAR-10 download when True.
+        rounds: Default round count in base config.
+        eval_every: Evaluation stride in rounds.
+        device: Compute device string.
+        output_root: Root directory storing <suite>/<run_name>/seed_<id> folders.
+        quiet: Suppress per-round INFO stderr logs when True.
+
+    Returns:
+        None.
+    """
+    if suite not in registry:
+        raise typer.BadParameter(f"Unknown suite {suite!r}. Choose one of: {', '.join(sorted(registry))}")
     if not (0 <= shard_index < num_shards):
         raise typer.BadParameter(f"Invalid shard {shard_index}/{num_shards}: expected 0 <= shard_index < num_shards.")
 
@@ -295,7 +334,7 @@ def suite_cmd(
     skipped = 0
     for seed in _parse_seeds(seeds or ["42"]):
         seed_base = replace(base_cfg, seed=seed)
-        for run_name, cfg in build_suite_runs(suite, seed_base):
+        for run_name, cfg in suite_builder(suite, seed_base):
             out_dir = suite_root / run_name / f"seed_{seed}"
             if skip_existing and (out_dir / "summary.json").exists():
                 skipped += 1
@@ -349,6 +388,165 @@ def suite_cmd(
         )
 
 
+def _execute_distributed(
+    base_cfg: ExperimentConfig,
+    seed: int,
+    output_root: Path,
+    dist_iface: str | None,
+    dist_port: int,
+) -> None:
+    """Launch this process's peer rank in a distributed TCP DFL experiment.
+
+    Args:
+        base_cfg: Resolved ExperimentConfig template.
+        seed: Random seed shared across all ranks.
+        output_root: Root directory where rank 0 stores distributed/<tag>/seed_<id>.
+        dist_iface: Optional Linux NIC name for inter-node TCP sockets.
+        dist_port: Base TCP port; rank r listens on dist_port + r.
+
+    Returns:
+        None.
+    """
+    tag = _run_tag(base_cfg)
+    out_dir = output_root / "distributed" / tag / f"seed_{seed}"
+    cfg = replace(base_cfg, seed=seed, output_dir=str(out_dir))
+    res = run_distributed_experiment(cfg, iface=dist_iface, base_port=dist_port)
+    if res is not None:
+        s = res["summary"]
+        logger.success(
+            "DONE distributed {} seed={}: final_acc={:.2f}% cons_acc={:.2f}% fpr_cum={:.2f}% wall={:.1f}s",
+            tag,
+            seed,
+            100.0 * float(s["final_benign_test_acc_mean"]),
+            100.0 * float(s["final_consensus_test_acc"]),
+            100.0 * float(s["fpr_cumulative"]),
+            float(s["total_wall_sec"]),
+        )
+
+
+def _log_suites(
+    registry: dict[str, Callable[[ExperimentConfig], list[tuple[str, ExperimentConfig]]]],
+    suite_builder: Callable[[str, ExperimentConfig], list[tuple[str, ExperimentConfig]]],
+) -> None:
+    """Log every registered suite name and per-seed run count.
+
+    Args:
+        registry: Suite mapping to inspect.
+        suite_builder: Function returning (run_name, cfg) pairs for each suite.
+
+    Returns:
+        None.
+    """
+    base = ExperimentConfig()
+    logger.info("Registered experiment suites ({} total):", len(registry))
+    for name in sorted(registry):
+        n_runs = len(suite_builder(name, base))
+        logger.info("  {:24s} ({:2d} runs / seed)", name, n_runs)
+
+
+@app.command("list-suites")
+def list_suites() -> None:
+    """List all registered named experiment suites and their run counts per seed."""
+    configure_logging()
+    _log_suites(SUITES, build_suite_runs)
+
+
+@app.command("single")
+def single_cmd(
+    preset: Annotated[PresetChoice, typer.Option(help="Base hyperparameter preset ('cnn_10k' or 'resnet18_50k').", rich_help_panel="Config & Overrides")] = "resnet18_50k",
+    config: Annotated[Path | None, typer.Option(help="Optional JSON config file (or saved config.json) loaded over the preset.", rich_help_panel="Config & Overrides")] = None,
+    set_override: Annotated[list[str] | None, typer.Option("--set", help="Override any ExperimentConfig field as key=value (repeatable, e.g. --set er_p=1.0).", rich_help_panel="Config & Overrides")] = None,
+    dataset: Annotated[DatasetChoice | None, typer.Option(help="Dataset ('cifar10' or 'synthetic').", rich_help_panel="Core Options")] = None,
+    model: Annotated[ModelChoice | None, typer.Option(help="Model architecture.", rich_help_panel="Core Options")] = None,
+    n_nodes: Annotated[int | None, typer.Option(min=2, help="Number of decentralized peers.", rich_help_panel="Core Options")] = None,
+    samples_per_node: Annotated[int | None, typer.Option(min=10, help="Train + validation samples per peer.", rich_help_panel="Core Options")] = None,
+    rounds: Annotated[int | None, typer.Option(min=1, help="Number of communication rounds.", rich_help_panel="Core Options")] = None,
+    topology: Annotated[TopologyChoice | None, typer.Option(help="Graph topology ('ring', 'random', 'small_world').", rich_help_panel="Core Options")] = None,
+    attack: Annotated[AttackChoice | None, typer.Option(help="Byzantine attack mode.", rich_help_panel="Core Options")] = None,
+    byzantine_frac: Annotated[float | None, typer.Option(min=0.0, max=1.0, help="Fraction of Byzantine peers.", rich_help_panel="Core Options")] = None,
+    val_split: Annotated[ValSplitChoice | None, typer.Option(help="Validation split ('local' or 'iid').", rich_help_panel="Core Options")] = None,
+    val_grad_sign: Annotated[ValGradSignChoice | None, typer.Option(help="Validation direction: 'descent' (-grad) or 'ascent' (+grad).", rich_help_panel="Core Options")] = None,
+    delta_mode: Annotated[DeltaModeChoice | None, typer.Option("--delta-mode", "--trustgraph-delta-mode", help="Scoring anchor: 'sender' (2 vectors) or 'receiver' (rxdelta, 1 vector).", rich_help_panel="Core Options")] = None,
+    sketch_enabled: Annotated[bool | None, typer.Option("--sketch/--no-sketch", help="Enable or disable CountSketch pre-transfer screening.", rich_help_panel="Core Options")] = None,
+    sketch_margin: Annotated[float | None, typer.Option("--sketch-margin", min=0.0, help="Margin subtracted from tau during CountSketch screening.", rich_help_panel="Core Options")] = None,
+    no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Execution & Logging")] = False,
+    seeds: Annotated[list[str] | None, typer.Option("--seed", "--seeds", help="Random seed(s); repeat or comma-separate (default: 42).", rich_help_panel="Execution & Logging")] = None,
+    device: Annotated[DeviceChoice | None, typer.Option(help="Compute device ('auto', 'cpu', 'cuda', or 'mps').", rich_help_panel="Execution & Logging")] = None,
+    eval_every: Annotated[int | None, typer.Option(help="Evaluate test accuracy every N rounds (0 = final round only).", rich_help_panel="Execution & Logging")] = None,
+    skip_existing: Annotated[bool, typer.Option("--skip-existing", help="Skip seeds that already have summary.json.", rich_help_panel="Execution & Logging")] = False,
+    output_root: Annotated[Path, typer.Option(help="Root directory for single/<tag>/seed_<id> outputs.", rich_help_panel="Execution & Logging")] = Path("outputs/phase1"),
+    log_level: Annotated[LogLevelChoice, typer.Option(help="Minimum loguru log level.", rich_help_panel="Execution & Logging")] = "INFO",
+    log_file: Annotated[Path | None, typer.Option(help="Optional extra log file capturing all CLI logs.", rich_help_panel="Execution & Logging")] = None,
+    quiet: Annotated[bool, typer.Option("--quiet", help="Suppress INFO logs on stderr (per-run run.log still writes INFO).", rich_help_panel="Execution & Logging")] = False,
+) -> None:
+    """Run one custom TrustGraph-DFL experiment in a single process across one or more seeds."""
+    configure_logging(level=log_level, log_file=log_file, quiet=quiet)
+    base_cfg = _resolve_config(
+        preset=preset,
+        config_file=config,
+        direct_overrides=_direct_overrides(
+            dataset=dataset,
+            model=model,
+            n_nodes=n_nodes,
+            samples_per_node=samples_per_node,
+            rounds=rounds,
+            topology=topology,
+            attack=attack,
+            byzantine_frac=byzantine_frac,
+            val_split=val_split,
+            val_grad_sign=val_grad_sign,
+            delta_mode=delta_mode,
+            sketch_enabled=sketch_enabled,
+            sketch_margin=sketch_margin,
+            no_download=no_download,
+            device=device,
+            eval_every=eval_every,
+        ),
+        set_items=set_override or [],
+        quiet=quiet,
+    )
+    _execute_single(base_cfg, seeds=seeds, output_root=output_root, skip_existing=skip_existing)
+
+
+@app.command("suite")
+def suite_cmd(
+    suite: Annotated[str, typer.Option(help="Named suite from suites.py (run 'list-suites' to see all names).", rich_help_panel="Suite Selection")] = "smoke",
+    seeds: Annotated[list[str] | None, typer.Option("--seed", "--seeds", help="Random seed(s); repeat or comma-separate (default: 42).", rich_help_panel="Suite Selection")] = None,
+    shard_index: Annotated[int, typer.Option(min=0, help="Zero-based worker shard index for multi-GPU runs.", rich_help_panel="Sharding")] = 0,
+    num_shards: Annotated[int, typer.Option(min=1, help="Total number of parallel worker shards.", rich_help_panel="Sharding")] = 1,
+    skip_existing: Annotated[bool, typer.Option("--skip-existing", help="Skip runs that already have summary.json.", rich_help_panel="Sharding")] = False,
+    dataset: Annotated[DatasetChoice, typer.Option(help="Dataset used by the suite.", rich_help_panel="Base Overrides")] = "cifar10",
+    data_dir: Annotated[str, typer.Option(help="Directory storing or receiving CIFAR-10 batches.", rich_help_panel="Base Overrides")] = "data",
+    no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Base Overrides")] = False,
+    rounds: Annotated[int, typer.Option(min=1, help="Base communication rounds (50k ResNet-18 suites pin 25).", rich_help_panel="Base Overrides")] = 200,
+    eval_every: Annotated[int, typer.Option(help="Evaluate test accuracy every N rounds (0 = final round only).", rich_help_panel="Base Overrides")] = 5,
+    device: Annotated[DeviceChoice, typer.Option(help="Compute device ('auto', 'cpu', 'cuda', or 'mps').", rich_help_panel="Execution & Logging")] = "auto",
+    output_root: Annotated[Path, typer.Option(help="Root directory for <suite>/<run>/seed_<id> outputs.", rich_help_panel="Execution & Logging")] = Path("outputs/phase1"),
+    log_level: Annotated[LogLevelChoice, typer.Option(help="Minimum loguru log level.", rich_help_panel="Execution & Logging")] = "INFO",
+    log_file: Annotated[Path | None, typer.Option(help="Optional extra log file capturing all CLI logs.", rich_help_panel="Execution & Logging")] = None,
+    quiet: Annotated[bool, typer.Option("--quiet", help="Suppress INFO logs on stderr.", rich_help_panel="Execution & Logging")] = False,
+) -> None:
+    """Run one worker shard of a named benchmark suite across one or more random seeds."""
+    configure_logging(level=log_level, log_file=log_file, quiet=quiet)
+    _execute_suite(
+        suite=suite,
+        registry=SUITES,
+        suite_builder=build_suite_runs,
+        seeds=seeds,
+        shard_index=shard_index,
+        num_shards=num_shards,
+        skip_existing=skip_existing,
+        dataset=dataset,
+        data_dir=data_dir,
+        no_download=no_download,
+        rounds=rounds,
+        eval_every=eval_every,
+        device=device,
+        output_root=output_root,
+        quiet=quiet,
+    )
+
+
 @app.command("distributed")
 def distributed_cmd(
     preset: Annotated[PresetChoice, typer.Option(help="Base hyperparameter preset ('cnn_10k' or 'resnet18_50k').", rich_help_panel="Config & Overrides")] = "resnet18_50k",
@@ -365,6 +563,8 @@ def distributed_cmd(
     val_split: Annotated[ValSplitChoice | None, typer.Option(help="Validation split ('local' or 'iid').", rich_help_panel="Core Options")] = None,
     val_grad_sign: Annotated[ValGradSignChoice | None, typer.Option(help="Validation direction: 'descent' (-grad) or 'ascent' (+grad).", rich_help_panel="Core Options")] = None,
     delta_mode: Annotated[DeltaModeChoice | None, typer.Option("--delta-mode", "--trustgraph-delta-mode", help="Wire/scoring anchor: 'sender' (89.45 MB/nbr) or 'receiver' (44.73 MB/nbr).", rich_help_panel="Core Options")] = None,
+    sketch_enabled: Annotated[bool | None, typer.Option("--sketch/--no-sketch", help="Enable or disable CountSketch pre-transfer screening.", rich_help_panel="Core Options")] = None,
+    sketch_margin: Annotated[float | None, typer.Option("--sketch-margin", min=0.0, help="Margin subtracted from tau during CountSketch screening.", rich_help_panel="Core Options")] = None,
     dist_iface: Annotated[str | None, typer.Option(help="Linux NIC name for inter-node TCP (e.g. 'enp68s0f0'; default loopback).", rich_help_panel="Distributed TCP")] = None,
     dist_port: Annotated[int, typer.Option(min=1024, max=65535, help="Base TCP port; rank r listens on dist_port + r.", rich_help_panel="Distributed TCP")] = 29600,
     no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Execution & Logging")] = False,
@@ -381,40 +581,28 @@ def distributed_cmd(
     base_cfg = _resolve_config(
         preset=preset,
         config_file=config,
-        direct_overrides={
-            "dataset": dataset,
-            "model_name": model,
-            "n_nodes": n_nodes,
-            "samples_per_node": samples_per_node,
-            "rounds": rounds,
-            "topology": topology,
-            "attack": attack,
-            "byzantine_frac": byzantine_frac,
-            "val_split": val_split,
-            "val_grad_sign": val_grad_sign,
-            "trustgraph_delta_mode": delta_mode,
-            "download_data": False if no_download else None,
-            "device": device,
-            "eval_every": eval_every,
-        },
+        direct_overrides=_direct_overrides(
+            dataset=dataset,
+            model=model,
+            n_nodes=n_nodes,
+            samples_per_node=samples_per_node,
+            rounds=rounds,
+            topology=topology,
+            attack=attack,
+            byzantine_frac=byzantine_frac,
+            val_split=val_split,
+            val_grad_sign=val_grad_sign,
+            delta_mode=delta_mode,
+            sketch_enabled=sketch_enabled,
+            sketch_margin=sketch_margin,
+            no_download=no_download,
+            device=device,
+            eval_every=eval_every,
+        ),
         set_items=set_override or [],
         quiet=quiet,
     )
-    tag = _run_tag(base_cfg)
-    out_dir = output_root / "distributed" / tag / f"seed_{seed}"
-    cfg = replace(base_cfg, seed=seed, output_dir=str(out_dir))
-    res = run_distributed_experiment(cfg, iface=dist_iface, base_port=dist_port)
-    if res is not None:
-        s = res["summary"]
-        logger.success(
-            "DONE distributed {} seed={}: final_acc={:.2f}% cons_acc={:.2f}% fpr_cum={:.2f}% wall={:.1f}s",
-            tag,
-            seed,
-            100.0 * float(s["final_benign_test_acc_mean"]),
-            100.0 * float(s["final_consensus_test_acc"]),
-            100.0 * float(s["fpr_cumulative"]),
-            float(s["total_wall_sec"]),
-        )
+    _execute_distributed(base_cfg, seed=seed, output_root=output_root, dist_iface=dist_iface, dist_port=dist_port)
 
 
 @app.command("transfer-bench")

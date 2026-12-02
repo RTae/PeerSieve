@@ -6,6 +6,7 @@ from src.aggregators import AggregatorConfig
 from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
+from src.sketch import SketchConfig, compute_countsketch
 
 
 def _make_peer(peer_id: int, neighbors: list[int], is_byzantine: bool) -> PeerNode:
@@ -120,3 +121,61 @@ def test_byzantine_peer_aggregation_drops_extreme_outliers() -> None:
     assert res is None
     assert elapsed >= 0.0
     assert torch.allclose(byz.model_vec, 0.5 * (step.post_model + near_model), atol=1e-5)
+
+
+def test_peer_screening_and_commitment_verification() -> None:
+    peer = _make_peer(0, [1, 2, 3], is_byzantine=False)
+    gen = torch.Generator().manual_seed(5)
+    step = peer.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+    sketch_cfg = SketchConfig(enabled=True, rows=5, width=4096, margin=0.05, verify=True, verify_tol=0.05, seed=9)
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.0)
+
+    # Neighbor 1 aligns with -val_grad; neighbor 2 opposes it; neighbor 3 advertises a benign sketch but sends poison.
+    aligned_upd = -0.2 * step.val_grad
+    opposed_upd = 0.2 * step.val_grad
+    payloads = {
+        1: PeerPayload(sender_id=1, post_model=step.prev_model + aligned_upd, update=aligned_upd),
+        2: PeerPayload(sender_id=2, post_model=step.prev_model + opposed_upd, update=opposed_upd),
+        3: PeerPayload(sender_id=3, post_model=step.prev_model + opposed_upd, update=opposed_upd),
+    }
+    sk_1, sk_t = peer.compute_outgoing_sketch(payloads[1], "receiver", sketch_cfg, round_idx=0)
+    sk_2, _ = peer.compute_outgoing_sketch(payloads[2], "receiver", sketch_cfg, round_idx=0)
+    sk_3_spoof = compute_countsketch(step.prev_model + aligned_upd, sketch_cfg, round_idx=0)
+    assert sk_t >= 0.0
+    nbr_sketches = {1: sk_1, 2: sk_2, 3: sk_3_spoof}
+
+    req_map, est_scores, scr_sec = peer.screen_neighbors(step, nbr_sketches, agg_cfg, sketch_cfg, round_idx=0)
+    assert scr_sec >= 0.0
+    assert req_map == {1: True, 2: False, 3: True}
+    assert est_scores[2] < 0.0
+
+    # Only neighbors 1 and 3 were pulled; neighbor 3 fails commitment verification.
+    pulled = {j: payloads[j] for j, want in req_map.items() if want}
+    res, _ = peer.aggregate_received(
+        step,
+        pulled,
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=sketch_cfg,
+        neighbor_sketches=nbr_sketches,
+        est_scores=est_scores,
+        round_idx=0,
+    )
+    assert res is not None
+    assert res.screened_out_ids == {2}
+    assert res.verify_rejected_ids == {3}
+    assert res.neighbor_weights[1] > 0.99
+    assert res.neighbor_weights[2] == 0.0
+    assert res.neighbor_weights[3] == 0.0
+
