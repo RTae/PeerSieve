@@ -171,3 +171,92 @@ def test_simulator_sketch_screening_and_commitment_verification() -> None:
     assert float(sm_sp["byz_screened_out_pct"]) > 30.0
     assert float(sm_sp["bandwidth_saved_pct"]) > 10.0
     assert int(sm_sp["quarantine_rounds"]) == 2
+
+
+def test_simulator_quant_and_combined_sketch_compression() -> None:
+    base_kwargs = dict(
+        dataset="synthetic",
+        n_nodes=8,
+        samples_per_node=160,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=5,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=0.5,
+        byzantine_frac=0.25,
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_score_threshold=0.003,
+        quant_enabled=True,
+        quant_block_size=64,
+        quant_verify_tol_floor=0.25,
+        device="cpu",
+        eval_every=5,
+        seed=11,
+        verbose=False,
+    )
+
+    for delta_mode in ("receiver", "sender"):
+        for ef in (True, False):
+            out = run_experiment(
+                ExperimentConfig(
+                    attack="model_poison",
+                    trustgraph_delta_mode=delta_mode,
+                    sketch_enabled=False,
+                    quant_error_feedback=ef,
+                    **base_kwargs,
+                )
+            )
+            assert out["summary"]["had_nan"] is False
+            assert float(out["summary"]["byz_accept_cumulative"]) == 0.0
+            cm = out["summary"]["system_metrics"]["compression_metrics"]
+            assert float(cm["compression_ratio"]) > 6.5
+            assert float(cm["total_bandwidth_saved_pct"]) > 80.0
+            assert "screening_metrics" not in out["summary"]["system_metrics"]
+
+    # Combined screening + 4-bit compression under model_poison (no false verify rej) and sketch_spoof.
+    for delta_mode in ("receiver", "sender"):
+        out_mp = run_experiment(
+            ExperimentConfig(
+                attack="model_poison",
+                trustgraph_delta_mode=delta_mode,
+                sketch_enabled=True,
+                sketch_rows=5,
+                sketch_width=4096,
+                sketch_margin=0.0,
+                sketch_verify=True,
+                sketch_verify_tol=0.05,
+                quant_error_feedback=True,
+                **base_kwargs,
+            )
+        )
+        assert out_mp["summary"]["had_nan"] is False
+        assert float(out_mp["summary"]["byz_accept_cumulative"]) == 0.0
+        sm_mp = out_mp["summary"]["system_metrics"]
+        assert int(sm_mp["screening_metrics"]["verify_rejected_edges"]) == 0
+        assert float(sm_mp["compression_metrics"]["total_bandwidth_saved_pct"]) > 75.0
+
+    out_sp = run_experiment(
+        ExperimentConfig(
+            attack="sketch_spoof",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_margin=0.0,
+            sketch_verify=True,
+            sketch_verify_tol=0.05,
+            sketch_quarantine_rounds=2,
+            quant_error_feedback=True,
+            **base_kwargs,
+        )
+    )
+    assert out_sp["summary"]["had_nan"] is False
+    assert float(out_sp["summary"]["byz_accept_cumulative"]) == 0.0
+    sm_sp = out_sp["summary"]["system_metrics"]
+    assert int(sm_sp["screening_metrics"]["verify_rejected_edges"]) > 0
+    assert int(sm_sp["screening_metrics"]["quarantined_edges"]) > 0
+    assert float(sm_sp["compression_metrics"]["total_bandwidth_saved_pct"]) > 75.0

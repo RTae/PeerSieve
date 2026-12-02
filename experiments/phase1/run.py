@@ -168,10 +168,11 @@ def _run_tag(cfg: ExperimentConfig) -> str:
     """
     delta_suffix = "_rxdelta" if cfg.trustgraph_delta_mode == "receiver" else ""
     sketch_suffix = "_sketch" if cfg.sketch_enabled else ""
+    quant_suffix = (f"_q{cfg.quant_bits}" + ("" if cfg.quant_error_feedback else "_noef")) if cfg.quant_enabled else ""
     return (
         f"{cfg.dataset}_{cfg.model_name}_{cfg.topology}_{cfg.attack}"
         f"_byz{int(round(cfg.byzantine_frac * 100))}_{cfg.aggregator}_{cfg.val_grad_sign}"
-        f"{delta_suffix}{sketch_suffix}"
+        f"{delta_suffix}{sketch_suffix}{quant_suffix}"
     )
 
 
@@ -192,6 +193,9 @@ def _direct_overrides(
     no_download: bool,
     device: DeviceChoice | None,
     eval_every: int | None,
+    quant_enabled: bool | None = None,
+    quant_block_size: int | None = None,
+    quant_error_feedback: bool | None = None,
 ) -> dict[str, object]:
     """Assemble the CLI direct override mapping passed into _resolve_config.
 
@@ -212,6 +216,9 @@ def _direct_overrides(
         no_download: Disable automatic CIFAR-10 download when True.
         device: Optional compute device override.
         eval_every: Optional evaluation cadence override.
+        quant_enabled: Optional 4-bit block quantization enable override.
+        quant_block_size: Optional 4-bit quantization block size override.
+        quant_error_feedback: Optional residual error-feedback override.
 
     Returns:
         Dictionary of ExperimentConfig field names to override values or None.
@@ -230,6 +237,9 @@ def _direct_overrides(
         "trustgraph_delta_mode": delta_mode,
         "sketch_enabled": sketch_enabled,
         "sketch_margin": sketch_margin,
+        "quant_enabled": quant_enabled,
+        "quant_block_size": quant_block_size,
+        "quant_error_feedback": quant_error_feedback,
         "download_data": False if no_download else None,
         "device": device,
         "eval_every": eval_every,

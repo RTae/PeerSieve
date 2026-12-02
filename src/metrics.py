@@ -6,6 +6,7 @@ import math
 import networkx as nx
 import numpy as np
 
+from src.quant import QuantConfig
 from src.sketch import SketchConfig
 
 
@@ -36,6 +37,7 @@ class RoundAggregationStats:
     net_payload_sec_per_peer: float = 0.0
     sketch_bytes_recv_per_peer: float = 0.0
     payload_bytes_recv_per_peer: float = 0.0
+    quant_sec_per_peer: float = 0.0
 
 
 def compute_rejection_streaks(seq: list[bool]) -> tuple[int, int, int, int]:
@@ -97,6 +99,7 @@ class MetricsTracker:
         rounds: int,
         sketch_cfg: SketchConfig | None = None,
         send_both_vectors: bool = False,
+        quant_cfg: QuantConfig | None = None,
     ) -> None:
         """Initialize per-edge rejection histories, timing lists, and cumulative counters.
 
@@ -108,6 +111,7 @@ class MetricsTracker:
             rounds: Total number of communication rounds in the run.
             sketch_cfg: Optional CountSketch screening config.
             send_both_vectors: True when full transfers send both post_model and update.
+            quant_cfg: Optional 4-bit block quantization config.
 
         Returns:
             None.
@@ -119,6 +123,7 @@ class MetricsTracker:
         self.rounds = rounds
         self.sketch_cfg = sketch_cfg
         self.send_both_vectors = send_both_vectors
+        self.quant_cfg = quant_cfg
 
         self.edge_rejected: dict[tuple[int, int], list[bool]] = {
             (i, j): [] for i in benign_ids for j in graph.neighbors(i)
@@ -135,6 +140,7 @@ class MetricsTracker:
         self.net_payload_sec_list: list[float] = []
         self.sketch_bytes_recv_list: list[float] = []
         self.payload_bytes_recv_list: list[float] = []
+        self.quant_sec_list: list[float] = []
 
         self.cum_benign_zero = 0.0
         self.cum_benign_pairs = 0
@@ -175,6 +181,7 @@ class MetricsTracker:
         net_payload_sec_per_peer: float = 0.0,
         sketch_bytes_recv_per_peer: float = 0.0,
         payload_bytes_recv_per_peer: float = 0.0,
+        quant_sec_per_peer: float = 0.0,
     ) -> RoundAggregationStats:
         """Record per-edge outcomes from benign peer reports and compute round statistics.
 
@@ -191,6 +198,7 @@ class MetricsTracker:
             net_payload_sec_per_peer: Mean TCP time for Stage 3 selective full payloads.
             sketch_bytes_recv_per_peer: Mean Stage 1 plus Stage 2 wire bytes received per benign peer.
             payload_bytes_recv_per_peer: Mean Stage 3 payload wire bytes received per benign peer.
+            quant_sec_per_peer: Mean 4-bit encode plus decode compute time per benign peer.
 
         Returns:
             RoundAggregationStats summarizing trust scores, rejections, and timings for the round.
@@ -271,6 +279,7 @@ class MetricsTracker:
             net_payload_sec_per_peer=net_payload_sec_per_peer,
             sketch_bytes_recv_per_peer=sketch_bytes_recv_per_peer,
             payload_bytes_recv_per_peer=payload_bytes_recv_per_peer,
+            quant_sec_per_peer=quant_sec_per_peer,
         )
 
     def record_round(
@@ -315,6 +324,7 @@ class MetricsTracker:
         self.cum_quarantined_edges += agg_stats.quarantined_edges
 
         sketch_active = self.sketch_cfg is not None and self.sketch_cfg.enabled
+        quant_active = self.quant_cfg is not None and self.quant_cfg.enabled
         if sketch_active:
             self.sketch_sec_list.append(agg_stats.sketch_sec_per_peer)
             self.sketch_bytes_recv_list.append(agg_stats.sketch_bytes_recv_per_peer)
@@ -322,6 +332,10 @@ class MetricsTracker:
             if agg_stats.net_sec_per_peer > 0.0:
                 self.net_sketch_sec_list.append(agg_stats.net_sketch_sec_per_peer)
                 self.net_payload_sec_list.append(agg_stats.net_payload_sec_per_peer)
+        elif quant_active:
+            self.payload_bytes_recv_list.append(agg_stats.payload_bytes_recv_per_peer)
+        if quant_active:
+            self.quant_sec_list.append(agg_stats.quant_sec_per_peer)
 
         round_total_pairs = agg_stats.benign_pairs + agg_stats.byz_pairs
         round_rej_pairs = agg_stats.benign_zero + (agg_stats.byz_pairs - agg_stats.byz_accept)
@@ -348,12 +362,15 @@ class MetricsTracker:
             record["screened_out_rate"] = (screened_out_round / round_total_pairs) if round_total_pairs > 0 else 0.0
             record["verify_rejected_count"] = agg_stats.verify_rejected
             record["sketch_sec_per_peer"] = round(agg_stats.sketch_sec_per_peer, 6)
-            record["wire_mb_recv_per_peer"] = round(
-                (agg_stats.sketch_bytes_recv_per_peer + agg_stats.payload_bytes_recv_per_peer) / 1e6, 4
-            )
             if agg_stats.net_sec_per_peer > 0.0:
                 record["net_sketch_sec_per_peer"] = round(agg_stats.net_sketch_sec_per_peer, 6)
                 record["net_payload_sec_per_peer"] = round(agg_stats.net_payload_sec_per_peer, 6)
+        if quant_active:
+            record["quant_sec_per_peer"] = round(agg_stats.quant_sec_per_peer, 6)
+        if sketch_active or quant_active:
+            record["wire_mb_recv_per_peer"] = round(
+                (agg_stats.sketch_bytes_recv_per_peer + agg_stats.payload_bytes_recv_per_peer) / 1e6, 4
+            )
         if eval_metrics:
             record.update(eval_metrics)
         record["round_wall_sec"] = round_wall_sec
@@ -489,19 +506,28 @@ class MetricsTracker:
                 transport_sec["net_payload_sec_per_peer"] = summarize_timings(self.net_payload_sec_list)
             metrics["measured_transport_sec"] = transport_sec
 
-        if self.sketch_cfg is not None and self.sketch_cfg.enabled:
-            vec_mult = 2 if self.send_both_vectors else 1
-            full_wire_bytes_per_edge = self.param_count * 4 * vec_mult
-            sketch_wire_bytes_per_edge = self.sketch_cfg.sketch_bytes + 1
-            total_edges = int(total_rx)
-            screened_out_edges = self.cum_screened_out_benign + self.cum_screened_out_byz
-            pulled_edges = max(total_edges - screened_out_edges, 0)
+        vec_mult = 2 if self.send_both_vectors else 1
+        fp32_wire_bytes_per_edge = self.param_count * 4 * vec_mult
+        quant_active = self.quant_cfg is not None and self.quant_cfg.enabled
+        sketch_active = self.sketch_cfg is not None and self.sketch_cfg.enabled
+        actual_payload_bytes_per_edge = (
+            self.quant_cfg.wire_bytes(self.param_count) * vec_mult
+            if (quant_active and self.quant_cfg is not None)
+            else fp32_wire_bytes_per_edge
+        )
+        total_edges = int(total_rx)
+        screened_out_edges = (self.cum_screened_out_benign + self.cum_screened_out_byz) if sketch_active else 0
+        pulled_edges = max(total_edges - screened_out_edges, 0)
+        sketch_bytes_total = (
+            total_edges * (self.sketch_cfg.sketch_bytes + 1)
+            if (sketch_active and self.sketch_cfg is not None)
+            else 0
+        )
+        pulled_bytes_total = pulled_edges * actual_payload_bytes_per_edge
+        wire_unscreened = total_edges * fp32_wire_bytes_per_edge
+        wire_screened = sketch_bytes_total + pulled_bytes_total
 
-            wire_unscreened = total_edges * full_wire_bytes_per_edge
-            sketch_bytes_total = total_edges * sketch_wire_bytes_per_edge
-            pulled_bytes_total = pulled_edges * full_wire_bytes_per_edge
-            wire_screened = sketch_bytes_total + pulled_bytes_total
-
+        if sketch_active and self.sketch_cfg is not None:
             metrics["screening_metrics"] = {
                 "rows": self.sketch_cfg.rows,
                 "width": self.sketch_cfg.width,
@@ -531,6 +557,21 @@ class MetricsTracker:
                 "pulled_payload_mb_per_peer_round": round((pulled_bytes_total / n_ben_rounds) / 1e6, 4),
                 "bandwidth_saved_pct": round(100.0 * (1.0 - wire_screened / max(wire_unscreened, 1)), 2),
                 "sketch_sec_per_peer": summarize_timings(self.sketch_sec_list),
+            }
+
+        if quant_active and self.quant_cfg is not None:
+            metrics["compression_metrics"] = {
+                "bits": self.quant_cfg.bits,
+                "block_size": self.quant_cfg.block_size,
+                "error_feedback": self.quant_cfg.error_feedback,
+                "verify_tol_floor": self.quant_cfg.verify_tol_floor,
+                "fp32_payload_mb_per_edge": round(fp32_wire_bytes_per_edge / 1e6, 4),
+                "compressed_payload_mb_per_edge": round(actual_payload_bytes_per_edge / 1e6, 4),
+                "compression_ratio": round(self.quant_cfg.compression_ratio(self.param_count), 3),
+                "wire_mb_per_peer_round_fp32_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
+                "wire_mb_per_peer_round_actual": round((wire_screened / n_ben_rounds) / 1e6, 4),
+                "total_bandwidth_saved_pct": round(100.0 * (1.0 - wire_screened / max(wire_unscreened, 1)), 2),
+                "quant_sec_per_peer": summarize_timings(self.quant_sec_list),
             }
         return metrics
 
