@@ -111,6 +111,9 @@ class PeerNode:
         self._cached_prev_sketch: tuple[int, torch.Tensor] | None = None
         self._quarantine_until: dict[int, int] = {}
         self._last_quarantined_ids: tuple[int, set[int]] | None = None
+        self._reject_streak: dict[int, int] = {}
+        self._quarantine_offenses: dict[int, int] = {}
+        self._probation_left: dict[int, int] = {}
 
     @property
     def param_count(self) -> int:
@@ -360,6 +363,38 @@ class PeerNode:
         sync_device(self.device)
         return request_map, est_scores, time.perf_counter() - t0
 
+    def _enter_quarantine(self, neighbor_id: int, round_idx: int, quarantine_rounds: int) -> None:
+        """Place neighbor_id into OPEN quarantine with exponential cooldown backoff and probation.
+
+        Args:
+            neighbor_id: Neighbor peer rank entering quarantine.
+            round_idx: Current zero-based round index.
+            quarantine_rounds: Base cooldown duration in rounds before exponential scaling.
+
+        Returns:
+            None.
+        """
+        offenses = self._quarantine_offenses.get(neighbor_id, 0) + 1
+        self._quarantine_offenses[neighbor_id] = offenses
+        cooldown = quarantine_rounds * (1 << (offenses - 1))
+        self._quarantine_until[neighbor_id] = round_idx + cooldown
+        self._reject_streak[neighbor_id] = 0
+        self._probation_left[neighbor_id] = 2
+
+    def build_serve_map(self, sketch_cfg: SketchConfig, round_idx: int) -> dict[int, bool]:
+        """Return per-neighbor upload permissions, refusing only quarantined peers.
+
+        Args:
+            sketch_cfg: CountSketch screening configuration controlling reciprocal blocking.
+            round_idx: Zero-based round index.
+
+        Returns:
+            Map from neighbor ID to True if uploads are allowed, False if quarantined.
+        """
+        if self.is_byzantine or not sketch_cfg.reciprocal:
+            return {j: True for j in self.neighbors}
+        return {j: (self._quarantine_until.get(j, -1) < round_idx) for j in self.neighbors}
+
     @torch.no_grad()
     def aggregate_received(
         self,
@@ -423,8 +458,6 @@ class PeerNode:
                     )
                     if not ok:
                         verify_rejected_ids.add(j)
-                        if sketch_cfg.quarantine_rounds > 0:
-                            self._quarantine_until[j] = round_idx + sketch_cfg.quarantine_rounds
 
             verified_ids = [j for j in pulled_ids if j not in verify_rejected_ids]
             nbr_posts = {j: received[j].post_model for j in verified_ids}
@@ -441,6 +474,28 @@ class PeerNode:
             )
             weights = {j: inner_res.neighbor_weights.get(j, 0.0) for j in self.neighbors}
             zero_frac = {j: inner_res.neighbor_zero_weight_frac.get(j, 1.0) for j in self.neighbors}
+            if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.quarantine_rounds > 0:
+                for j in self.neighbors:
+                    if j in quarantined_ids:
+                        continue
+                    if j in verify_rejected_ids:
+                        self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
+                    elif zero_frac[j] >= 0.5:
+                        if self._probation_left.get(j, 0) > 0:
+                            self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
+                        else:
+                            streak = self._reject_streak.get(j, 0) + 1
+                            self._reject_streak[j] = streak
+                            if sketch_cfg.quarantine_streak > 0 and streak >= sketch_cfg.quarantine_streak:
+                                self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
+                    else:
+                        self._reject_streak[j] = 0
+                        prob_left = self._probation_left.get(j, 0)
+                        if prob_left > 0:
+                            prob_left -= 1
+                            self._probation_left[j] = prob_left
+                            if prob_left == 0:
+                                self._quarantine_offenses[j] = 0
             scores: dict[int, float] = {}
             for j in self.neighbors:
                 if j in inner_res.scores:

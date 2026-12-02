@@ -93,6 +93,7 @@ class ExperimentConfig:
     sketch_verify_tol: float = 0.05
     sketch_reciprocal: bool = True
     sketch_quarantine_rounds: int = 10
+    sketch_quarantine_streak: int = 4
     # Execution and logging
     seed: int = 42
     device: str = "auto"  # auto, cpu, cuda, or mps
@@ -151,6 +152,7 @@ class ExperimentConfig:
             verify_tol=self.sketch_verify_tol,
             reciprocal=self.sketch_reciprocal,
             quarantine_rounds=self.sketch_quarantine_rounds,
+            quarantine_streak=self.sketch_quarantine_streak,
             seed=self.seed + 5000,
         )
         if cfg.enabled:
@@ -516,9 +518,7 @@ def run_experiment(
                         )
                         benign_screen_results[i] = (request_map, est_scores, scr_sec, nbr_sketches)
                         all_requests[i] = request_map
-                        serve_maps[i] = (
-                            dict(request_map) if sketch_cfg.reciprocal else {j: True for j in peer.neighbors}
-                        )
+                        serve_maps[i] = peer.build_serve_map(sketch_cfg, r)
 
                 sync_device(device)
                 t_agg0 = time.perf_counter()

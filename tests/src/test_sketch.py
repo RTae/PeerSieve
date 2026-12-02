@@ -21,6 +21,7 @@ def test_sketch_config_validation_and_properties() -> None:
     assert default_cfg.margin == 0.0
     assert default_cfg.reciprocal is True
     assert default_cfg.quarantine_rounds == 10
+    assert default_cfg.quarantine_streak == 4
 
     cfg = SketchConfig(enabled=True, rows=5, width=1024, margin=0.01, verify_tol=0.05)
     cfg.validate()
@@ -39,6 +40,8 @@ def test_sketch_config_validation_and_properties() -> None:
         SketchConfig(verify_tol=-0.01).validate()
     with pytest.raises(ValueError, match="quarantine_rounds"):
         SketchConfig(quarantine_rounds=-1).validate()
+    with pytest.raises(ValueError, match="quarantine_streak"):
+        SketchConfig(quarantine_streak=-1).validate()
     with pytest.raises(ValueError, match="chunk_size"):
         SketchConfig(chunk_size=0).validate()
 

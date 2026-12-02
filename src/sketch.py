@@ -25,6 +25,7 @@ class SketchConfig:
     verify_tol: float = 0.05
     reciprocal: bool = True
     quarantine_rounds: int = 10
+    quarantine_streak: int = 4
     seed: int = 0
     chunk_size: int = 2_097_152
 
@@ -44,6 +45,8 @@ class SketchConfig:
             raise ValueError(f"sketch verify_tol must be >= 0.0, got {self.verify_tol}.")
         if self.quarantine_rounds < 0:
             raise ValueError(f"sketch quarantine_rounds must be >= 0, got {self.quarantine_rounds}.")
+        if self.quarantine_streak < 0:
+            raise ValueError(f"sketch quarantine_streak must be >= 0, got {self.quarantine_streak}.")
         if self.chunk_size < 1:
             raise ValueError(f"sketch chunk_size must be >= 1, got {self.chunk_size}.")
 

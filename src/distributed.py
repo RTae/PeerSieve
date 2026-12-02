@@ -315,7 +315,7 @@ def run_distributed_peer(
                     request_map, est_scores, scr_sec = peer.screen_neighbors(
                         step, nbr_sketches, agg_cfg, sketch_cfg, r
                     )
-                    serve_map = dict(request_map) if (sketch_cfg.reciprocal and not is_byz) else None
+                    serve_map = peer.build_serve_map(sketch_cfg, r) if (sketch_cfg.reciprocal and not is_byz) else None
                     received, tx_stats = transport.pull_payloads(
                         rank,
                         neighbors,

@@ -511,6 +511,7 @@ class MetricsTracker:
                 "verify_tol": self.sketch_cfg.verify_tol,
                 "reciprocal": self.sketch_cfg.reciprocal,
                 "quarantine_rounds": self.sketch_cfg.quarantine_rounds,
+                "quarantine_streak": self.sketch_cfg.quarantine_streak,
                 "total_edges_screened": total_edges,
                 "screened_out_edges": screened_out_edges,
                 "screened_out_pct": round(100.0 * screened_out_edges / max(total_edges, 1), 2),
