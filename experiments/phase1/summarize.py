@@ -73,6 +73,13 @@ def method_label(cfg: dict[str, object]) -> str:
     spn = int(cfg.get("samples_per_node", 500))
     if spn != 500:
         extra.append(f"spn={spn}")
+    n_nodes = int(cfg.get("n_nodes", 20))
+    if n_nodes != 20:
+        extra.append(f"n={n_nodes}")
+    if str(cfg.get("topology", "random")) == "random":
+        er_p = float(cfg.get("er_p", 0.3))
+        if abs(er_p - 0.3) > 1e-9:
+            extra.append(f"p={er_p:g}")
     suffix = f"[{','.join(extra)}]" if extra else ""
     if agg == "trustgraph":
         parts = [str(cfg.get("val_grad_sign", "descent"))]
@@ -87,11 +94,23 @@ def method_label(cfg: dict[str, object]) -> str:
             parts.append("rxdelta")
         if cfg.get("sketch_enabled", False):
             parts.append("sketch")
-            margin = float(cfg.get("sketch_margin", 0.01))
-            if abs(margin - 0.01) > 1e-9:
+            margin = float(cfg.get("sketch_margin", 0.0))
+            if abs(margin) > 1e-9:
                 parts.append(f"m={margin:g}")
             if not cfg.get("sketch_verify", True):
                 parts.append("noverify")
+            qr = int(cfg.get("sketch_quarantine_rounds", 10))
+            if qr != 10:
+                parts.append(f"q={qr}")
+            qs = int(cfg.get("sketch_quarantine_streak", 4))
+            if qs != 4:
+                parts.append(f"qs={qs}")
+            if not cfg.get("sketch_reciprocal", True):
+                parts.append("norecip")
+            rows = int(cfg.get("sketch_rows", 5))
+            width = int(cfg.get("sketch_width", 16384))
+            if (rows, width) != (5, 16384):
+                parts.append(f"sk={rows}x{width}")
         thresh = float(cfg.get("trustgraph_score_threshold", 0.0))
         if abs(thresh) > 1e-9:
             parts.append(f"t={thresh:g}")
@@ -118,15 +137,12 @@ def _has_nan_result(summary: dict[str, object]) -> bool:
     return ben is not None and math.isnan(float(ben))
 
 
-def summarize_directory(root: str | Path) -> list[SummaryRow]:
-    """Load and aggregate all summary.json files under root, deduplicating (config, seed).
-
-    Args:
-        root: Directory tree searched recursively for summary.json files.
-
-    Returns:
-        Sorted list of SummaryRow objects aggregated across unique seeds per configuration.
-    """
+def _load_deduped_summaries(
+    root: str | Path,
+    *,
+    require_system_metrics: bool = False,
+) -> dict[tuple[str, float, str, str, int, str], list[dict[str, object]]]:
+    """Load summary.json files under root grouped by canonical config key and deduplicated per seed."""
     files = sorted(Path(root).rglob("summary.json"))
     grouped: dict[tuple[str, float, str, str, int, str], list[dict[str, object]]] = defaultdict(list)
     seen_seed: set[tuple[str, float, str, str, int, str, int]] = set()
@@ -134,6 +150,8 @@ def summarize_directory(root: str | Path) -> list[SummaryRow]:
     for path in files:
         with open(path, encoding="utf-8") as f:
             s = json.load(f)
+        if require_system_metrics and "system_metrics" not in s:
+            continue
         cfg = s["config"]
         key = (
             str(cfg.get("model_name", "cnn2x2")),
@@ -148,6 +166,19 @@ def summarize_directory(root: str | Path) -> list[SummaryRow]:
             continue
         seen_seed.add(dedup_key)
         grouped[key].append(s)
+    return grouped
+
+
+def summarize_directory(root: str | Path) -> list[SummaryRow]:
+    """Load and aggregate all summary.json files under root, deduplicating (config, seed).
+
+    Args:
+        root: Directory tree searched recursively for summary.json files.
+
+    Returns:
+        Sorted list of SummaryRow objects aggregated across unique seeds per configuration.
+    """
+    grouped = _load_deduped_summaries(root)
 
     rows_out: list[SummaryRow] = []
     for (model, alpha_dir, topo, atk, byz_pct, method), items in sorted(grouped.items()):
@@ -240,47 +271,12 @@ def summarize_system_directory(root: str | Path) -> list[SystemSummaryRow]:
     Returns:
         Sorted list of SystemSummaryRow objects grouped by model, Dirichlet alpha, topology, attack, and method.
     """
-    files = sorted(Path(root).rglob("summary.json"))
-    grouped: dict[tuple[str, float, str, str, int, str], list[dict[str, object]]] = defaultdict(list)
-    seen_seed: set[tuple[str, float, str, str, int, str, int]] = set()
-
-    for path in files:
-        with open(path, encoding="utf-8") as f:
-            s = json.load(f)
-        if "system_metrics" not in s:
-            continue
-        cfg = s["config"]
-        key = (
-            str(cfg.get("model_name", "cnn2x2")),
-            float(cfg.get("alpha_dir", 0.5)),
-            str(cfg["topology"]),
-            str(cfg["attack"]),
-            int(round(float(cfg["byzantine_frac"]) * 100)),
-            method_label(cfg),
-        )
-        dedup_key = (*key, int(cfg["seed"]))
-        if dedup_key in seen_seed:
-            continue
-        seen_seed.add(dedup_key)
-        grouped[key].append(s)
+    grouped = _load_deduped_summaries(root, require_system_metrics=True)
 
     rows_out: list[SystemSummaryRow] = []
     for (model, alpha_dir, topo, atk, byz_pct, method), items in sorted(grouped.items()):
         sms = [r["system_metrics"] for r in items]
         gpu_peaks = [float(sm["peak_gpu_alloc_mib"]) for sm in sms if sm.get("peak_gpu_alloc_mib") is not None]
-
-        def _benign_streak(sm: dict[str, object], field: str) -> float:
-            """Read a benign rejection-streak metric from system_metrics.
-
-            Args:
-                sm: system_metrics dictionary from summary.json.
-                field: Streak metric key inside the rejection-streaks sub-dictionary.
-
-            Returns:
-                Float value of the requested streak metric.
-            """
-            block = sm.get("benign_rejection_streaks") or sm["honest_rejection_streaks"]
-            return float(block[field])
 
         rows_out.append(
             SystemSummaryRow(
@@ -297,14 +293,7 @@ def summarize_system_directory(root: str | Path) -> list[SystemSummaryRow]:
                 useful_mb=float(np.mean([float(sm["useful_mb_per_peer_round"]) for sm in sms])),
                 wasted_mb=float(np.mean([float(sm["wasted_mb_per_peer_round"]) for sm in sms])),
                 wasted_byz_mb=float(np.mean([float(sm["wasted_byz_mb_per_peer_round"]) for sm in sms])),
-                wasted_benign_mb=float(
-                    np.mean(
-                        [
-                            float(sm.get("wasted_benign_mb_per_peer_round", sm["wasted_honest_mb_per_peer_round"]))
-                            for sm in sms
-                        ]
-                    )
-                ),
+                wasted_benign_mb=float(np.mean([float(sm["wasted_honest_mb_per_peer_round"]) for sm in sms])),
                 wasted_pct=float(np.mean([float(sm["wasted_transfer_pct"]) for sm in sms])),
                 recv_buf_mean_mib=float(np.mean([float(sm["batched_recv_buf_mean_mib"]) for sm in sms])),
                 recv_buf_max_mib=float(np.mean([float(sm["batched_recv_buf_max_mib"]) for sm in sms])),
@@ -317,8 +306,8 @@ def summarize_system_directory(root: str | Path) -> list[SystemSummaryRow]:
                 byz_mean_rej_rounds=float(np.mean([float(sm["byz_repeat_rejections"]["mean_rejected_rounds"]) for sm in sms])),
                 byz_repeat_gb=float(np.mean([float(sm["byz_repeat_rejections"]["repeat_wasted_gb_after_first_rej"]) for sm in sms])),
                 byz_streak_ge3_pct=float(np.mean([float(sm["byz_repeat_rejections"]["frac_edges_with_streak_ge3_pct"]) for sm in sms])),
-                benign_ge1_pct=float(np.mean([_benign_streak(sm, "frac_edges_with_ge1_rej_pct") for sm in sms])),
-                benign_streak_ge3_pct=float(np.mean([_benign_streak(sm, "frac_edges_with_streak_ge3_pct") for sm in sms])),
+                benign_ge1_pct=float(np.mean([float(sm["honest_rejection_streaks"]["frac_edges_with_ge1_rej_pct"]) for sm in sms])),
+                benign_streak_ge3_pct=float(np.mean([float(sm["honest_rejection_streaks"]["frac_edges_with_streak_ge3_pct"]) for sm in sms])),
             )
         )
     return rows_out

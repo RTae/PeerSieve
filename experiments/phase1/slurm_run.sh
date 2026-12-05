@@ -73,6 +73,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 if [[ "$SUBCMD" == "distributed" ]]; then
+  mkdir -p logs
   DIST_WORLD_SIZE=""
   PREV_ARG=""
   for arg in "$@"; do
@@ -117,6 +118,7 @@ if [[ "$SUBCMD" == "distributed" ]]; then
 fi
 
 if [[ "$SUBCMD" == "suite" && "$NUM_GPUS" -gt 1 ]]; then
+  mkdir -p logs
   echo "--- Launching ${NUM_GPUS} parallel suite shard workers on GPUs: ${GPU_IDS[*]} ---"
   PIDS=()
   for idx in "${!GPU_IDS[@]}"; do
@@ -150,5 +152,11 @@ if [[ "$SUBCMD" == "suite" && "$NUM_GPUS" -gt 1 ]]; then
   exit 0
 fi
 
+EXTRA_ARGS=()
+case "$SUBCMD" in
+  suite|single|distributed)
+    EXTRA_ARGS=(--device cuda --no-download)
+    ;;
+esac
 echo "--- Launching single command '${SUBCMD}' on GPU(s): ${GPU_IDS[*]} ---"
-exec "${PY_CMD[@]}" -m experiments.phase1.run "$SUBCMD" --device cuda --no-download "$@"
+exec "${PY_CMD[@]}" -m experiments.phase1.run "$SUBCMD" "${EXTRA_ARGS[@]}" "$@"
