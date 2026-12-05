@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
+import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import time
 
 import numpy as np
@@ -61,6 +65,20 @@ def _resolve_rank_device(requested: str, local_rank: int) -> torch.device:
         torch.cuda.set_device(gpu_idx)
         return torch.device(f"cuda:{gpu_idx}")
     return base
+
+
+@contextmanager
+def _serialized_download_lock(data_dir: str | Path) -> Iterator[None]:
+    """Serialize dataset and pretrained-weight downloads across concurrent local ranks."""
+    lock_dir = Path(data_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / ".download.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
 def _register_and_discover_peers(
@@ -152,7 +170,18 @@ def run_distributed_peer(
         seed_everything(run_cfg.seed)
     device = _resolve_rank_device(run_cfg.device, local_rank)
 
-    data = preloaded_data if preloaded_data is not None else prepare_dataset(run_cfg)
+    needs_download_lock = (
+        preloaded_data is None
+        and world_size > 1
+        and run_cfg.download_data
+        and (run_cfg.dataset == "cifar10" or run_cfg.model_name == "resnet18_pretrained")
+    )
+    lock_ctx = _serialized_download_lock(run_cfg.data_dir) if needs_download_lock else nullcontext()
+    with lock_ctx:
+        data = preloaded_data if preloaded_data is not None else prepare_dataset(run_cfg, only_rank=rank)
+        num_classes = data.num_classes
+        model = build_model(run_cfg.model_name, num_classes=num_classes).to(device)
+
     graph = build_topology(
         name=run_cfg.topology,
         n_nodes=world_size,
@@ -171,8 +200,15 @@ def run_distributed_peer(
     shard = data.nodes[rank]
     flip_mode = label_flip_mode_for_attack(run_cfg.attack)
     y_train_local = apply_label_flip(shard.y_train, mode=flip_mode) if (flip_mode and is_byz) else shard.y_train
+    x_tr_dev = shard.x_train.to(device)
+    y_tr_dev = y_train_local.to(device)
+    x_va_dev = shard.x_val.to(device)
+    y_va_dev = shard.y_val.to(device)
+    x_test = data.x_test.to(device)
+    y_test = data.y_test.to(device)
+    if preloaded_data is None:
+        del data, shard, y_train_local
 
-    model = build_model(run_cfg.model_name, num_classes=data.num_classes).to(device)
     peer_init_vec = init_vec.clone().to(device) if init_vec is not None else model_to_vector(model)
     param_count = int(peer_init_vec.numel())
 
@@ -182,48 +218,55 @@ def run_distributed_peer(
         is_byzantine=is_byz,
         model=model,
         init_vec=peer_init_vec,
-        x_train=shard.x_train.to(device),
-        y_train=y_train_local.to(device),
-        x_val=shard.x_val.to(device),
-        y_val=shard.y_val.to(device),
+        x_train=x_tr_dev,
+        y_train=y_tr_dev,
+        x_val=x_va_dev,
+        y_val=y_va_dev,
         device=device,
     )
-    x_test = data.x_test.to(device)
-    y_test = data.y_test.to(device)
 
     owns_transport = transport is None
+    owns_coord_dir = coord_dir is None and owns_transport
+    cdir: Path | None = None
     peer_endpoints: list[dict[str, object]] = []
     if transport is None:
         out_base = Path(run_cfg.output_dir) if run_cfg.output_dir else Path("outputs/distributed_tmp")
+        slurm_job = os.environ.get("SLURM_JOB_ID")
+        slurm_step = os.environ.get("SLURM_STEP_ID")
+        slurm_nonce = f"{slurm_job}_s{slurm_step}" if (slurm_job and slurm_step) else slurm_job
         run_nonce = (
             os.environ.get("DIST_RUN_ID")
-            or os.environ.get("SLURM_JOB_ID")
+            or slurm_nonce
             or os.environ.get("TORCHELASTIC_RUN_ID")
             or f"port{base_port}"
         )
         cdir = coord_dir if coord_dir is not None else out_base / f"coord_{run_nonce}"
-        peer_endpoints = _register_and_discover_peers(
-            rank=rank,
-            world_size=world_size,
-            coord_dir=cdir,
-            iface=iface,
-            base_port=base_port,
-            device=device,
-        )
-        send_both = run_cfg.trustgraph_delta_mode != "receiver"
-        transport = TcpPeerTransport.connect_tcp(
-            rank=rank,
-            world_size=world_size,
-            neighbors=neighbors,
-            param_count=param_count,
-            device=device,
-            peers=peer_endpoints,
-            send_both_vectors=send_both,
-            sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
-        )
+        try:
+            peer_endpoints = _register_and_discover_peers(
+                rank=rank,
+                world_size=world_size,
+                coord_dir=cdir,
+                iface=iface,
+                base_port=base_port,
+                device=device,
+            )
+            send_both = run_cfg.trustgraph_delta_mode != "receiver"
+            transport = TcpPeerTransport.connect_tcp(
+                rank=rank,
+                world_size=world_size,
+                neighbors=neighbors,
+                param_count=param_count,
+                device=device,
+                peers=peer_endpoints,
+                send_both_vectors=send_both,
+                sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
+            )
+        except BaseException:
+            if owns_coord_dir and rank == 0:
+                shutil.rmtree(cdir, ignore_errors=True)
+            raise
 
     out_path = Path(run_cfg.output_dir) if (rank == 0 and run_cfg.output_dir) else None
-    history_file = None
     tracker = (
         MetricsTracker(
             graph,
@@ -253,7 +296,6 @@ def run_distributed_peer(
                 f,
                 indent=2,
             )
-        history_file = open(out_path / "history.jsonl", "w", encoding="utf-8")
 
     train_gen = torch.Generator(device="cpu").manual_seed(run_cfg.seed + 2000 + rank)
     attack_gen = torch.Generator(device="cpu").manual_seed(run_cfg.seed + 3000 + rank)
@@ -263,9 +305,11 @@ def run_distributed_peer(
     had_nan = False
     t_run_start = time.perf_counter()
     log_file = (out_path / "run.log") if (rank == 0 and out_path is not None) else None
+    history_file = None
 
     with run_log_sink(log_file):
         try:
+            history_file = open(out_path / "history.jsonl", "w", encoding="utf-8") if out_path is not None else None
             if rank == 0 and run_cfg.verbose:
                 log.info(
                     "Start distributed run: world={} model={} topo={} attack={} byz={:.0%} delta={} wire={:.2f}MB/nbr rounds={} seed={} device={}",
@@ -281,6 +325,8 @@ def run_distributed_peer(
                     device,
                 )
             transport.barrier()
+            if owns_coord_dir and rank == 0 and cdir is not None:
+                shutil.rmtree(cdir, ignore_errors=True)
             for r in range(run_cfg.rounds):
                 t_round_start = time.perf_counter()
                 lr_now = learning_rate_for_round(run_cfg, r)
@@ -336,6 +382,7 @@ def run_distributed_peer(
                         neighbor_sketches=nbr_sketches,
                         est_scores=est_scores,
                         round_idx=r,
+                        peer_refused_ids=tx_stats.peer_refused_ids,
                     )
                     sketch_sec = out_sk_sec + scr_sec
                 else:
@@ -366,6 +413,7 @@ def run_distributed_peer(
                                 "screened_out": j in agg_res.screened_out_ids,
                                 "verify_rejected": j in agg_res.verify_rejected_ids,
                                 "quarantined": j in agg_res.quarantined_ids,
+                                "peer_refused": j in agg_res.peer_refused_ids,
                             }
                         )
 
@@ -490,8 +538,10 @@ def run_distributed_peer(
                 summary["wire_bytes_per_neighbor"] = int(param_count * 4 * (2 if transport.send_both_vectors else 1))
                 summary["peers"] = peer_endpoints
                 if out_path is not None:
-                    with open(out_path / "summary.json", "w", encoding="utf-8") as f:
+                    tmp_summary = out_path / "summary.json.tmp"
+                    with open(tmp_summary, "w", encoding="utf-8") as f:
                         json.dump(summary, f, indent=2)
+                    tmp_summary.replace(out_path / "summary.json")
                 if run_cfg.verbose:
                     scr = summary["system_metrics"].get("screening_metrics")
                     extra = (
@@ -517,6 +567,8 @@ def run_distributed_peer(
                 history_file.close()
             if owns_transport and transport is not None:
                 transport.close()
+            if owns_coord_dir and rank == 0 and cdir is not None:
+                shutil.rmtree(cdir, ignore_errors=True)
 
 
 def run_distributed_experiment(

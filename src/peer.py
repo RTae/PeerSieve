@@ -406,6 +406,7 @@ class PeerNode:
         neighbor_sketches: dict[int, torch.Tensor] | None = None,
         est_scores: dict[int, float] | None = None,
         round_idx: int = 0,
+        peer_refused_ids: set[int] | frozenset[int] | None = None,
     ) -> tuple[AggregationResult | None, float]:
         """Verify and aggregate received neighbor payloads and update model_vec in-place.
 
@@ -418,6 +419,7 @@ class PeerNode:
             neighbor_sketches: Optional map of advertised neighbor CountSketches for verification.
             est_scores: Optional map of Stage 1 estimated cosine scores for all neighbors.
             round_idx: Zero-based round index for CountSketch verification.
+            peer_refused_ids: Optional set of neighbor IDs that refused upload due to their own quarantine.
 
         Returns:
             Tuple of (AggregationResult for benign peers or None for Byzantine peers, elapsed seconds).
@@ -474,9 +476,10 @@ class PeerNode:
             )
             weights = {j: inner_res.neighbor_weights.get(j, 0.0) for j in self.neighbors}
             zero_frac = {j: inner_res.neighbor_zero_weight_frac.get(j, 1.0) for j in self.neighbors}
+            refused_ids = set(peer_refused_ids or ())
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.quarantine_rounds > 0:
                 for j in self.neighbors:
-                    if j in quarantined_ids:
+                    if j in quarantined_ids or j in refused_ids:
                         continue
                     if j in verify_rejected_ids:
                         self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
@@ -511,6 +514,7 @@ class PeerNode:
                 screened_out_ids=screened_out_ids,
                 verify_rejected_ids=verify_rejected_ids,
                 quarantined_ids=quarantined_ids,
+                peer_refused_ids=refused_ids,
                 sketch_scores=dict(est_scores or {}),
             )
             self.model_vec = res.new_model

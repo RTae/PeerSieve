@@ -157,6 +157,8 @@ class ExperimentConfig:
         )
         if cfg.enabled:
             cfg.validate()
+            if self.trustgraph_metric != "cosine" or not self.trustgraph_use_relu:
+                raise ValueError("CountSketch screening requires trustgraph_metric='cosine' and trustgraph_use_relu=True.")
         return cfg
 
 
@@ -194,11 +196,12 @@ def seed_everything(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-def prepare_dataset(cfg: ExperimentConfig) -> PartitionedDataset:
+def prepare_dataset(cfg: ExperimentConfig, only_rank: int | None = None) -> PartitionedDataset:
     """Load CIFAR-10 or synthetic tensors and split them across peers with balanced Dirichlet partitioning.
 
     Args:
         cfg: Experiment configuration specifying dataset, node count, shard size, and split mode.
+        only_rank: Optional peer rank to materialize tensors for; other ranks receive empty shards.
 
     Returns:
         PartitionedDataset ready for peer training and evaluation.
@@ -226,6 +229,7 @@ def prepare_dataset(cfg: ExperimentConfig) -> PartitionedDataset:
         val_frac=cfg.val_frac,
         val_split=cfg.val_split,
         seed=cfg.seed,
+        only_rank=only_rank,
     )
 
 
@@ -381,7 +385,6 @@ def run_experiment(
     attack_gen = torch.Generator(device="cpu").manual_seed(cfg.seed + 3000)
 
     out_path = Path(cfg.output_dir) if cfg.output_dir else None
-    history_file = None
     if out_path is not None:
         out_path.mkdir(parents=True, exist_ok=True)
         with open(out_path / "config.json", "w", encoding="utf-8") as f:
@@ -396,13 +399,13 @@ def run_experiment(
                 f,
                 indent=2,
             )
-        history_file = open(out_path / "history.jsonl", "w", encoding="utf-8")
 
     had_nan = False
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     t_run_start = time.perf_counter()
     log_file = (out_path / "run.log") if out_path is not None else None
+    history_file = None
 
     with run_log_sink(log_file):
         if cfg.verbose:
@@ -420,6 +423,7 @@ def run_experiment(
                 device,
             )
         try:
+            history_file = open(out_path / "history.jsonl", "w", encoding="utf-8") if out_path is not None else None
             for r in range(cfg.rounds):
                 t_round_start = time.perf_counter()
                 lr_now = learning_rate_for_round(cfg, r)
@@ -546,13 +550,16 @@ def run_experiment(
                             neighbor_sketches=nbr_sketches,
                             est_scores=est_scores,
                             round_idx=r,
+                            peer_refused_ids=tx_stats.peer_refused_ids,
                         )
                         sketch_sec_sum += out_sketch_secs[i] + scr_sec
                         agg_sec_sum += a_sec
                         sketch_bytes_sum += float(tx_stats.sketch_bytes_recv)
                         payload_bytes_sum += float(tx_stats.payload_bytes_recv)
                     else:
-                        received, _ = transport.exchange(i, peer.neighbors, outgoing[i])
+                        received, _ = transport.exchange(
+                            i, peer.neighbors, outgoing[i], send_both_vectors=send_both_vectors
+                        )
                         res, _ = peer.aggregate_received(steps[i], received, agg_cfg, cfg.attack)
                     assert res is not None
                     total_nbr_w = sum(res.neighbor_weights.values())
@@ -570,6 +577,7 @@ def run_experiment(
                                     "screened_out": j in res.screened_out_ids,
                                     "verify_rejected": j in res.verify_rejected_ids,
                                     "quarantined": j in res.quarantined_ids,
+                                    "peer_refused": j in res.peer_refused_ids,
                                 }
                                 for j in peer.neighbors
                             ],
@@ -582,7 +590,22 @@ def run_experiment(
                 if byzantine_ids:
                     if cfg.attack in {"label_flip", "label_flip_all"}:
                         for m in byzantine_ids:
-                            received, _ = transport.exchange(m, peers[m].neighbors, outgoing[m])
+                            if sketch_cfg.enabled:
+                                received, _ = transport.pull_payloads(
+                                    m,
+                                    peers[m].neighbors,
+                                    outgoing[m],
+                                    all_requests[m],
+                                    send_both_vectors=send_both_vectors,
+                                    sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                                    peer_allow_send={j: serve_maps[j].get(m, True) for j in peers[m].neighbors},
+                                    serve_map=serve_maps[m],
+                                    peer_wants={j: all_requests[j].get(m, False) for j in peers[m].neighbors},
+                                )
+                            else:
+                                received, _ = transport.exchange(
+                                    m, peers[m].neighbors, outgoing[m], send_both_vectors=send_both_vectors
+                                )
                             peers[m].aggregate_received(steps[m], received, agg_cfg, cfg.attack)
                     else:
                         benign_next_mean = torch.stack([peers[i].model_vec for i in benign_ids], dim=0).mean(dim=0)
@@ -641,7 +664,6 @@ def run_experiment(
         finally:
             if history_file is not None:
                 history_file.close()
-            transport.close()
 
         peak_alloc = (
             round(float(torch.cuda.max_memory_allocated(device)) / float(1024 ** 2), 2)
@@ -664,8 +686,10 @@ def run_experiment(
         )
         summary["execution_mode"] = "local"
         if out_path is not None:
-            with open(out_path / "summary.json", "w", encoding="utf-8") as f:
+            tmp_summary = out_path / "summary.json.tmp"
+            with open(tmp_summary, "w", encoding="utf-8") as f:
                 json.dump(summary, f, indent=2)
+            tmp_summary.replace(out_path / "summary.json")
         if cfg.verbose:
             scr = summary["system_metrics"].get("screening_metrics")
             extra = (

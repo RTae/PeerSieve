@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import json
 import os
@@ -35,45 +34,10 @@ class TransportStats:
     payload_bytes_recv: int = 0
     net_sketch_sec: float = 0.0
     net_payload_sec: float = 0.0
+    peer_refused_ids: frozenset[int] = frozenset()
 
 
-class PeerTransport(ABC):
-    """Abstract peer-to-peer transport interface shared by local and distributed DFL drivers."""
-
-    @abstractmethod
-    def exchange(
-        self,
-        peer_id: int,
-        neighbors: list[int],
-        payload: PeerPayload,
-    ) -> tuple[dict[int, PeerPayload], TransportStats]:
-        """Send payload to neighbors and receive each neighbor's payload for this round.
-
-        Args:
-            peer_id: Sending peer ID.
-            neighbors: List of adjacent peer IDs to exchange with.
-            payload: Outgoing PeerPayload for peer_id.
-
-        Returns:
-            Tuple of (map from neighbor ID to PeerPayload, TransportStats for this round).
-        """
-
-    def barrier(self) -> None:
-        """Optional synchronization barrier across peers.
-
-        Returns:
-            None.
-        """
-
-    def close(self) -> None:
-        """Release any sockets or staging buffers held by the transport.
-
-        Returns:
-            None.
-        """
-
-
-class LocalTransport(PeerTransport):
+class LocalTransport:
     """In-process transport for single-GPU multi-peer sweeps with byte accounting."""
 
     def __init__(self) -> None:
@@ -161,6 +125,13 @@ class LocalTransport(PeerTransport):
             if request_map.get(j, False)
             and (True if peer_allow_send is None else bool(peer_allow_send.get(j, True)))
         }
+        refused = frozenset(
+            j
+            for j in neighbors
+            if request_map.get(j, False)
+            and peer_allow_send is not None
+            and not bool(peer_allow_send.get(j, True))
+        )
         vec_mult = 2 if send_both_vectors else 1
         sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
         pl_recv = sum(p.payload_bytes() * vec_mult for p in received.values())
@@ -178,6 +149,7 @@ class LocalTransport(PeerTransport):
             sketch_bytes_recv=sk_bytes,
             payload_bytes_sent=pl_sent,
             payload_bytes_recv=pl_recv,
+            peer_refused_ids=refused,
         )
 
     def exchange(
@@ -185,6 +157,7 @@ class LocalTransport(PeerTransport):
         peer_id: int,
         neighbors: list[int],
         payload: PeerPayload,
+        send_both_vectors: bool = False,
     ) -> tuple[dict[int, PeerPayload], TransportStats]:
         """Look up neighbor payloads staged for this round and count logical byte volume.
 
@@ -192,13 +165,15 @@ class LocalTransport(PeerTransport):
             peer_id: Local peer ID.
             neighbors: Adjacent neighbor IDs to fetch.
             payload: Outgoing PeerPayload for peer_id.
+            send_both_vectors: True for sender mode (2 vectors), False for receiver mode (1 vector).
 
         Returns:
             Tuple of (received neighbor payloads dict, TransportStats with byte counts).
         """
         received = {j: self._round_payloads[j] for j in neighbors}
-        out_bytes = payload.payload_bytes() * len(neighbors)
-        in_bytes = sum(p.payload_bytes() for p in received.values())
+        vec_mult = 2 if send_both_vectors else 1
+        out_bytes = payload.payload_bytes() * vec_mult * len(neighbors)
+        in_bytes = sum(p.payload_bytes() * vec_mult for p in received.values())
         return received, TransportStats(bytes_sent=out_bytes, bytes_recv=in_bytes)
 
 
@@ -355,7 +330,7 @@ def recv_tensor_frame(conn: socket.socket) -> torch.Tensor:
     return out
 
 
-class TcpPeerTransport(PeerTransport):
+class TcpPeerTransport:
     """Multi-process, multi-GPU, and multi-node TCP peer transport."""
 
     def __init__(
@@ -485,9 +460,11 @@ class TcpPeerTransport(PeerTransport):
 
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.settimeout(timeout_sec)
+        srv.settimeout(0.5)
         srv.bind((my_ip, my_port))
         srv.listen(max(total_expected * 2, 8))
+        stop_accept = threading.Event()
+        deadline = time.monotonic() + timeout_sec
 
         def _accept_loop() -> None:
             """Accept incoming neighbor data sockets and rank-0 control sockets.
@@ -495,9 +472,15 @@ class TcpPeerTransport(PeerTransport):
             Returns:
                 None.
             """
+            accepted = 0
             try:
-                for _ in range(total_expected):
-                    conn, _ = srv.accept()
+                while accepted < total_expected and not stop_accept.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except (TimeoutError, socket.timeout):
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"Rank {rank} timed out waiting for peer connections.")
+                        continue
                     conn.settimeout(timeout_sec)
                     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     hdr = bytearray(5)
@@ -507,10 +490,15 @@ class TcpPeerTransport(PeerTransport):
                         recv_conns[src_rank] = conn
                     else:
                         ctrl_recv[src_rank] = conn
+                    accepted += 1
             except BaseException as exc:
-                accept_errors.append(exc)
+                if not stop_accept.is_set():
+                    accept_errors.append(exc)
             finally:
-                srv.close()
+                try:
+                    srv.close()
+                except OSError:
+                    pass
 
         acc_thread = threading.Thread(target=_accept_loop, daemon=True)
         acc_thread.start()
@@ -561,8 +549,14 @@ class TcpPeerTransport(PeerTransport):
                     f"Rank {rank} incomplete mesh: data={sorted(recv_conns)}, ctrl={sorted(ctrl_recv)}"
                 )
         except BaseException:
+            stop_accept.set()
+            try:
+                srv.close()
+            except OSError:
+                pass
+            acc_thread.join(timeout=2.0)
             for sock_map in (send_conns, recv_conns, ctrl_send, ctrl_recv):
-                for s in sock_map.values():
+                for s in list(sock_map.values()):
                     try:
                         s.close()
                     except OSError:
@@ -885,6 +879,7 @@ class TcpPeerTransport(PeerTransport):
         # Stage 3: transfer full payloads strictly along mutually enabled directed edges.
         send_targets = [j for j in neighbors if peer_wants_mine[j] and will_send_map[j]]
         recv_sources = [j for j in neighbors if request_map.get(j, False) and peer_will_send[j]]
+        refused = frozenset(j for j in neighbors if request_map.get(j, False) and not peer_will_send[j])
         payload_d2h_sec = self._stage_payload_to_host(payload) if send_targets else 0.0
 
         self.barrier()
@@ -916,6 +911,7 @@ class TcpPeerTransport(PeerTransport):
             payload_bytes_recv=pl_recv,
             net_sketch_sec=net_sketch_sec,
             net_payload_sec=net_payload_sec,
+            peer_refused_ids=refused,
         )
 
     def exchange(
