@@ -18,6 +18,7 @@ from src.simulator import (
     run_experiment,
     should_eval,
 )
+from src.transport import LocalTransport
 
 
 def test_learning_rate_schedule_and_eval_cadence() -> None:
@@ -171,3 +172,57 @@ def test_simulator_sketch_screening_and_commitment_verification() -> None:
     assert float(sm_sp["byz_screened_out_pct"]) > 30.0
     assert float(sm_sp["bandwidth_saved_pct"]) > 10.0
     assert int(sm_sp["quarantine_rounds"]) == 2
+
+
+def test_sketch_rejects_euclidean_or_no_relu() -> None:
+    with pytest.raises(ValueError, match="cosine"):
+        ExperimentConfig(sketch_enabled=True, trustgraph_metric="euclidean").sketch_config()
+    with pytest.raises(ValueError, match="trustgraph_use_relu"):
+        ExperimentConfig(sketch_enabled=True, trustgraph_use_relu=False).sketch_config()
+
+
+def test_simulator_quarantined_label_flip_attacker_stops_receiving(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int, dict[int, bool] | None]] = []
+    orig_pull = LocalTransport.pull_payloads
+
+    def _spy_pull(self, peer_id, neighbors, payload, request_map, **kwargs):
+        calls.append((peer_id, kwargs.get("peer_allow_send")))
+        return orig_pull(self, peer_id, neighbors, payload, request_map, **kwargs)
+
+    monkeypatch.setattr(LocalTransport, "pull_payloads", _spy_pull)
+
+    out = run_experiment(
+        ExperimentConfig(
+            dataset="synthetic",
+            n_nodes=4,
+            samples_per_node=80,
+            alpha_dir=0.5,
+            val_split="iid",
+            rounds=3,
+            model_name="cnn2x2",
+            topology="random",
+            er_p=1.0,
+            byzantine_frac=0.25,
+            attack="label_flip_all",
+            byz_local_epochs=2,
+            aggregator="trustgraph",
+            val_grad_sign="descent",
+            trustgraph_clip_norm=True,
+            trustgraph_clip_mode="model",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_reciprocal=True,
+            sketch_quarantine_rounds=5,
+            sketch_quarantine_streak=1,
+            device="cpu",
+            eval_every=3,
+            seed=11,
+            verbose=False,
+        )
+    )
+    byz_ids = set(out["summary"]["topology"]["byzantine_ids"])
+    byz_calls = [allow for pid, allow in calls if pid in byz_ids]
+    assert len(byz_calls) == 3
+    assert any(allow is not None and not all(allow.values()) for allow in byz_calls)

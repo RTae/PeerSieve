@@ -6,7 +6,12 @@ import threading
 import pytest
 import torch
 
-from src.distributed import _resolve_distributed_rank, run_distributed_peer
+from src.distributed import (
+    _register_and_discover_peers,
+    _resolve_distributed_rank,
+    _serialized_download_lock,
+    run_distributed_peer,
+)
 from src.models import build_model, model_to_vector
 from src.simulator import ExperimentConfig, prepare_dataset, seed_everything
 from src.topology import build_topology, select_byzantine_nodes
@@ -320,3 +325,91 @@ def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> 
     assert int(scr_spoof["quarantined_edges"]) > 0
     assert float(scr_spoof["byz_screened_out_pct"]) > 30.0
     assert float(scr_spoof["bandwidth_saved_pct"]) > 10.0
+
+
+def test_register_and_discover_peers_coord_cleanup_and_download_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    def _locked_worker(tag: str) -> None:
+        with _serialized_download_lock(tmp_path / "dl"):
+            events.append(f"enter_{tag}")
+            events.append(f"exit_{tag}")
+
+    t_dl0 = threading.Thread(target=_locked_worker, args=("a",))
+    t_dl1 = threading.Thread(target=_locked_worker, args=("b",))
+    t_dl0.start()
+    t_dl1.start()
+    t_dl0.join(timeout=5.0)
+    t_dl1.join(timeout=5.0)
+    assert events[:2] in (["enter_a", "exit_a"], ["enter_b", "exit_b"])
+    assert (tmp_path / "dl" / ".download.lock").exists()
+
+    coord = tmp_path / "coord"
+    disc: list[list[dict[str, object]] | None] = [None, None]
+    threads = [
+        threading.Thread(
+            target=lambda r=r: disc.__setitem__(
+                r, _register_and_discover_peers(r, 2, coord, None, 29800, torch.device("cpu"), timeout_sec=2.0)
+            )
+        )
+        for r in (0, 1)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert disc[0] is not None and disc[1] is not None
+    assert [ep["port"] for ep in disc[0]] == [29800, 29801]
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        _register_and_discover_peers(0, 2, tmp_path / "coord_timeout", None, 29800, torch.device("cpu"), timeout_sec=0.1)
+
+    # Owned coord_<nonce> directory is cleaned up after connect_tcp and on connect_tcp failure.
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=2,
+        samples_per_node=40,
+        rounds=1,
+        model_name="cnn2x2",
+        topology="ring",
+        byzantine_frac=0.0,
+        attack="none",
+        val_split="iid",
+        device="cpu",
+        eval_every=1,
+        seed=5,
+        output_dir=str(tmp_path / "owned_ok"),
+        verbose=False,
+    )
+    seed_everything(cfg.seed)
+    shared_init = model_to_vector(build_model(cfg.model_name))
+    group = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={0: [1], 1: [0]},
+        param_count=int(shared_init.numel()),
+        device=torch.device("cpu"),
+        send_both_vectors=True,
+    )
+    monkeypatch.setattr(TcpPeerTransport, "connect_tcp", classmethod(lambda cls, rank, **kwargs: group[rank]))
+    res_ok: list[object] = [None, None]
+    t0 = threading.Thread(
+        target=lambda: res_ok.__setitem__(0, run_distributed_peer(cfg, 0, 2, 0, init_vec=shared_init, base_port=29810))
+    )
+    t1 = threading.Thread(
+        target=lambda: res_ok.__setitem__(1, run_distributed_peer(cfg, 1, 2, 0, init_vec=shared_init, base_port=29810))
+    )
+    t0.start()
+    t1.start()
+    t0.join(timeout=30.0)
+    t1.join(timeout=30.0)
+    assert res_ok[0] is not None
+    assert not list((tmp_path / "owned_ok").glob("coord_*"))
+
+    monkeypatch.setattr(
+        TcpPeerTransport, "connect_tcp", classmethod(lambda cls, rank, **kwargs: (_ for _ in ()).throw(OSError("dial fail")))
+    )
+    cfg_fail = ExperimentConfig(**{**cfg.__dict__, "output_dir": str(tmp_path / "owned_fail")})
+    with pytest.raises(OSError, match="dial fail"):
+        run_distributed_peer(cfg_fail, 0, 1, 0, init_vec=shared_init, base_port=29820)
+    assert not list((tmp_path / "owned_fail").glob("coord_*"))

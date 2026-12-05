@@ -6,7 +6,6 @@ import torch
 from src.attacks import (
     AttackConfig,
     apply_round_attack,
-    is_data_poisoning_attack,
     is_sketch_spoof_attack,
     label_flip_mode_for_attack,
     spoof_sketch_vector,
@@ -19,11 +18,6 @@ def test_attack_config_validation_and_helpers() -> None:
 
     with pytest.raises(ValueError, match="Unknown attack"):
         AttackConfig(name="backdoor").validate()
-
-    assert is_data_poisoning_attack("label_flip") is True
-    assert is_data_poisoning_attack("label_flip_all") is True
-    assert is_data_poisoning_attack("model_poison") is False
-    assert is_data_poisoning_attack("none") is False
 
     assert is_sketch_spoof_attack("sketch_spoof") is True
     assert is_sketch_spoof_attack("model_poison") is False

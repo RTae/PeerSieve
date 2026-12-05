@@ -7,6 +7,7 @@ from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
 from src.sketch import SketchConfig, compute_countsketch
+from src.transport import LocalTransport
 
 
 def _make_peer(peer_id: int, neighbors: list[int], is_byzantine: bool) -> PeerNode:
@@ -299,4 +300,50 @@ def test_peer_circuit_breaker_streak_quarantine_and_probation() -> None:
         assert req_ok[2] is True and res_ok.neighbor_weights[2] > 0.0
     _run_round(14, opposed)
     assert peer.build_serve_map(cfg, 15)[2] is True
+
+
+def test_mutual_quarantine_does_not_lock_out_honest_peers() -> None:
+    p0 = _make_peer(0, [1], is_byzantine=False)
+    p1 = _make_peer(1, [0], is_byzantine=False)
+    gen = torch.Generator().manual_seed(0)
+    step0 = p0.local_step(0.01, 0.0, 0.0, 8, 1, False, 0.0, False, gen)
+    step1 = p1.local_step(0.01, 0.0, 0.0, 8, 1, False, 0.0, False, gen)
+    aligned = -0.2 * step0.val_grad
+    step1.val_grad = step0.val_grad.clone()
+    payload0 = PeerPayload(sender_id=0, post_model=step0.prev_model + aligned, update=aligned)
+    payload1 = PeerPayload(sender_id=1, post_model=step1.prev_model + aligned, update=aligned)
+
+    # Peer 0 enters temporary quarantine against aligned peer 1 on round 0.
+    p0._enter_quarantine(1, round_idx=0, quarantine_rounds=3)
+    cfg = SketchConfig(
+        enabled=True, rows=5, width=4096, margin=0.0, reciprocal=True, quarantine_rounds=3, quarantine_streak=2
+    )
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.003)
+    tr = LocalTransport()
+    tr.stage_round({0: payload0, 1: payload1})
+
+    for rnd in range(1, 7):
+        sk0, _ = p0.compute_outgoing_sketch(payload0, "receiver", cfg, rnd)
+        sk1, _ = p1.compute_outgoing_sketch(payload1, "receiver", cfg, rnd)
+        tr.stage_sketches({0: sk0, 1: sk1})
+        req0, est0, _ = p0.screen_neighbors(step0, {1: sk1}, agg_cfg, cfg, rnd)
+        req1, est1, _ = p1.screen_neighbors(step1, {0: sk0}, agg_cfg, cfg, rnd)
+        sm0 = p0.build_serve_map(cfg, rnd)
+        sm1 = p1.build_serve_map(cfg, rnd)
+        rx0, tx0 = tr.pull_payloads(0, [1], payload0, req0, False, cfg.sketch_bytes, {1: sm1[0]}, sm0, {1: req1[0]})
+        rx1, tx1 = tr.pull_payloads(1, [0], payload1, req1, False, cfg.sketch_bytes, {0: sm0[1]}, sm1, {0: req0[1]})
+        res0, _ = p0.aggregate_received(
+            step0, rx0, agg_cfg, "none", cfg, {1: sk1}, est0, rnd, peer_refused_ids=tx0.peer_refused_ids
+        )
+        res1, _ = p1.aggregate_received(
+            step1, rx1, agg_cfg, "none", cfg, {0: sk0}, est1, rnd, peer_refused_ids=tx1.peer_refused_ids
+        )
+        assert res0 is not None and res1 is not None
+        assert p1.build_serve_map(cfg, rnd + 1)[0] is True
+        if rnd <= 3:
+            assert tx1.peer_refused_ids == frozenset({0})
+            assert res1.peer_refused_ids == {0}
+        else:
+            assert rx0 and rx1
+            assert res0.neighbor_weights[1] > 0.0 and res1.neighbor_weights[0] > 0.0
 
