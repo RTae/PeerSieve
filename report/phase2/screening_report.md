@@ -4,8 +4,6 @@ This report evaluates pre-transfer CountSketch screening, commitment verificatio
 
 ## Hardware, software, and protocol setup
 
-All 13 runs ran on branch `feature/pre-transfer-screening` at commit `ae9246fa3e22f7ac3829276489ead492a6e90ba5` across four chained Slurm jobs, `329156` to `329159`, in partition `open` and account `a100`. Zero jobs failed and zero runs produced non-finite weights. Each round launches separate `PeerNode` processes from [src/distributed.py](../../src/distributed.py) over interface `enp68s0f0`, a 1 Gb/s Ethernet link with an MTU of 1500.
-
 | Component | Configuration |
 |---|---|
 | Cluster nodes and Slurm jobs | `ja3` at `172.23.15.13` and `ja4` at `172.23.15.14`, Slurm jobs `329156`, `329157`, `329158`, `329159` |
