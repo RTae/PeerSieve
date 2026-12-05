@@ -62,3 +62,42 @@ def test_phase2_typer_cli_subcommands_and_single_run(tmp_path: Path) -> None:
     summary = json.loads(matches[0].read_text(encoding="utf-8"))
     assert summary["config"]["sketch_enabled"] is True
     assert "screening_metrics" in summary["system_metrics"]
+
+    # Passing --config with sketch_enabled=false must preserve False unless --sketch is given.
+    cfg_no_sk = tmp_path / "no_sketch.json"
+    cfg_no_sk.write_text(
+        json.dumps(
+            {
+                "dataset": "synthetic",
+                "model_name": "cnn2x2",
+                "n_nodes": 4,
+                "samples_per_node": 20,
+                "rounds": 1,
+                "sketch_enabled": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_nosk = runner.invoke(
+        run_cli.app,
+        [
+            "single",
+            "--config",
+            str(cfg_no_sk),
+            "--eval-every",
+            "1",
+            "--device",
+            "cpu",
+            "--seed",
+            "42",
+            "--quiet",
+            "--output-root",
+            str(tmp_path / "from_nosk"),
+        ],
+    )
+    assert res_nosk.exit_code == 0, res_nosk.output
+    nosk_matches = list((tmp_path / "from_nosk" / "single").glob("*/seed_42/summary.json"))
+    assert len(nosk_matches) == 1
+    nosk_summary = json.loads(nosk_matches[0].read_text(encoding="utf-8"))
+    assert nosk_summary["config"]["sketch_enabled"] is False
+    assert "screening_metrics" not in nosk_summary["system_metrics"]

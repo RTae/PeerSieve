@@ -97,3 +97,41 @@ def test_summarize_system_directory_separates_models(tmp_path: Path) -> None:
     sys_rows = summarize_system_directory(tmp_path)
     assert len(sys_rows) == 2
     assert {r.model for r in sys_rows} == {"cnn2x2", "cnn2x2_gn"}
+
+
+def test_summarize_separates_nodes_erp_and_quarantine(tmp_path: Path) -> None:
+    configs = [
+        ("r_2p", {"n_nodes": 2, "er_p": 0.3, "sketch_enabled": True, "sketch_quarantine_rounds": 10}),
+        ("r_4p", {"n_nodes": 4, "er_p": 0.3, "sketch_enabled": True, "sketch_quarantine_rounds": 10}),
+        ("r_p10", {"n_nodes": 4, "er_p": 1.0, "sketch_enabled": True, "sketch_quarantine_rounds": 10}),
+        ("r_q0", {"n_nodes": 4, "er_p": 1.0, "sketch_enabled": True, "sketch_quarantine_rounds": 0}),
+    ]
+    for name, extra in configs:
+        p = tmp_path / name / "summary.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            json.dumps(
+                {
+                    "config": {
+                        "model_name": "cnn2x2",
+                        "topology": "random",
+                        "attack": "model_poison",
+                        "byzantine_frac": 0.5,
+                        "aggregator": "trustgraph",
+                        "val_grad_sign": "descent",
+                        "seed": 42,
+                        **extra,
+                    },
+                    "final_benign_test_acc_mean": 0.85,
+                    "final_consensus_test_acc": 0.86,
+                    "fpr_cumulative": 0.1,
+                    "byz_accept_cumulative": 0.0,
+                    "mean_benign_score": 0.2,
+                    "mean_byz_score": -0.3,
+                    "had_nan": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+    rows = summarize_directory(tmp_path)
+    assert len(rows) == 4

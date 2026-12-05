@@ -8,6 +8,7 @@ import typer
 from typer.testing import CliRunner
 
 from experiments.phase1 import plot_figures, run as run_cli, summarize
+from src.simulator import ExperimentConfig
 
 
 def test_parse_seeds_coerce_value_and_config_layering(tmp_path: Path) -> None:
@@ -47,8 +48,24 @@ def test_parse_seeds_coerce_value_and_config_layering(tmp_path: Path) -> None:
     with pytest.raises(typer.BadParameter, match="Unknown config field"):
         run_cli._resolve_config("cnn_10k", None, {}, ["not_a_field=1"], quiet=False)
 
+    bad_list = tmp_path / "list.json"
+    bad_list.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(typer.BadParameter, match="JSON object"):
+        run_cli._resolve_config("cnn_10k", bad_list, {}, [], quiet=False)
+
+    bad_key = tmp_path / "bad_key.json"
+    bad_key.write_text(json.dumps({"typo_field": 1}), encoding="utf-8")
+    with pytest.raises(typer.BadParameter, match="Unknown config field"):
+        run_cli._resolve_config("cnn_10k", bad_key, {}, [], quiet=False)
+
     tag_rx = run_cli._run_tag(run_cli._resolve_config("cnn_10k", None, {"trustgraph_delta_mode": "receiver"}, [], quiet=False))
     assert tag_rx.endswith("_descent_rxdelta")
+
+    t_2p = run_cli._run_tag(ExperimentConfig(n_nodes=2, sketch_enabled=True, sketch_margin=0.0, val_split="local"))
+    t_4p = run_cli._run_tag(ExperimentConfig(n_nodes=4, sketch_enabled=True, sketch_margin=0.0, val_split="local"))
+    t_margin = run_cli._run_tag(ExperimentConfig(n_nodes=4, sketch_enabled=True, sketch_margin=0.02, val_split="local"))
+    t_val = run_cli._run_tag(ExperimentConfig(n_nodes=4, sketch_enabled=True, sketch_margin=0.02, val_split="iid"))
+    assert len({t_2p, t_4p, t_margin, t_val}) == 4
 
 
 def test_typer_cli_subcommands_and_single_run(tmp_path: Path) -> None:
@@ -139,3 +156,54 @@ def test_typer_cli_subcommands_and_single_run(tmp_path: Path) -> None:
     assert replay_cfg["rounds"] == 1
     assert replay_cfg["er_p"] == 0.5
     assert replay_cfg["grad_clip_norm"] == 5.0
+
+
+def test_execute_suite_static_sharding_with_skip_existing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+    toy_registry = {
+        "toy": lambda base: [(f"j{k}", base) for k in range(4)],
+    }
+    monkeypatch.setattr(run_cli, "prepare_dataset", lambda cfg: object())
+
+    def _fake_run(cfg: ExperimentConfig, preloaded_data=None):
+        ran.append(Path(cfg.output_dir).parent.name)
+        return {
+            "summary": {
+                "config": {"seed": cfg.seed},
+                "final_benign_test_acc_mean": 0.9,
+                "final_consensus_test_acc": 0.9,
+                "fpr_cumulative": 0.0,
+                "byz_accept_cumulative": 0.0,
+                "mean_benign_score": 0.5,
+                "mean_byz_score": None,
+            }
+        }
+
+    monkeypatch.setattr(run_cli, "run_experiment", _fake_run)
+
+    # Mark shard 0's j0 complete; shard 1 must still own indices 1 (j1) and 3 (j3).
+    done_file = tmp_path / "toy" / "j0" / "seed_42" / "summary.json"
+    done_file.parent.mkdir(parents=True, exist_ok=True)
+    done_file.write_text("{}", encoding="utf-8")
+
+    run_cli._execute_suite(
+        suite="toy",
+        registry=toy_registry,
+        suite_builder=lambda name, base: toy_registry[name](base),
+        seeds=["42"],
+        shard_index=1,
+        num_shards=2,
+        skip_existing=True,
+        dataset="synthetic",
+        data_dir="data",
+        no_download=True,
+        rounds=1,
+        eval_every=1,
+        device="cpu",
+        output_root=tmp_path,
+        quiet=True,
+    )
+    assert ran == ["j1", "j3"]
+    assert (tmp_path / "toy" / "suite_summaries_shard1.json").exists()
