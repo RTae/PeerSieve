@@ -338,6 +338,15 @@ class PeerNode:
         if step.val_grad is None:
             raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
 
+        quarantined = {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
+        active_neighbors = [j for j in self.neighbors if j not in quarantined]
+        request_map = {j: False for j in self.neighbors}
+        est_scores: dict[int, float] = {}
+        self._cached_prev_sketch = None
+        self._last_quarantined_ids = (round_idx, quarantined)
+        if not active_neighbors:
+            return request_map, est_scores, 0.0
+
         sync_device(self.device)
         t0 = time.perf_counter()
         ref_vec = -step.val_grad if agg_cfg.val_grad_sign == "descent" else step.val_grad
@@ -348,35 +357,43 @@ class PeerNode:
             else None
         )
         self._cached_prev_sketch = (round_idx, self_prev_sketch) if self_prev_sketch is not None else None
-        request_map, est_scores = screen_neighbor_sketches(
-            neighbor_ids=self.neighbors,
+        active_req, est_scores = screen_neighbor_sketches(
+            neighbor_ids=active_neighbors,
             neighbor_sketches=neighbor_sketches,
             ref_sketch=ref_sketch,
             score_threshold=agg_cfg.trustgraph_score_threshold,
             cfg=sketch_cfg,
             self_prev_sketch=self_prev_sketch,
         )
-        quarantined = {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
-        for j in quarantined:
-            request_map[j] = False
-        self._last_quarantined_ids = (round_idx, quarantined)
+        request_map.update(active_req)
         sync_device(self.device)
         return request_map, est_scores, time.perf_counter() - t0
 
-    def _enter_quarantine(self, neighbor_id: int, round_idx: int, quarantine_rounds: int) -> None:
-        """Place neighbor_id into OPEN quarantine with exponential cooldown backoff and probation.
+    def _enter_quarantine(
+        self,
+        neighbor_id: int,
+        round_idx: int,
+        quarantine_rounds: int,
+        *,
+        escalate: bool = True,
+    ) -> None:
+        """Place neighbor_id into OPEN quarantine with backoff (exponential on verify failures, capped on cosine streaks).
 
         Args:
             neighbor_id: Neighbor peer rank entering quarantine.
             round_idx: Current zero-based round index.
-            quarantine_rounds: Base cooldown duration in rounds before exponential scaling.
+            quarantine_rounds: Base cooldown duration in rounds.
+            escalate: Whether to double cooldown on repeat offenses.
 
         Returns:
             None.
         """
-        offenses = self._quarantine_offenses.get(neighbor_id, 0) + 1
-        self._quarantine_offenses[neighbor_id] = offenses
-        cooldown = quarantine_rounds * (1 << (offenses - 1))
+        if escalate:
+            offenses = self._quarantine_offenses.get(neighbor_id, 0) + 1
+            self._quarantine_offenses[neighbor_id] = offenses
+            cooldown = quarantine_rounds * (1 << (offenses - 1))
+        else:
+            cooldown = quarantine_rounds
         self._quarantine_until[neighbor_id] = round_idx + cooldown
         self._reject_streak[neighbor_id] = 0
         self._probation_left[neighbor_id] = 2
@@ -482,15 +499,15 @@ class PeerNode:
                     if j in quarantined_ids or j in refused_ids:
                         continue
                     if j in verify_rejected_ids:
-                        self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
+                        self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=True)
                     elif zero_frac[j] >= 0.5:
                         if self._probation_left.get(j, 0) > 0:
-                            self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
+                            self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=False)
                         else:
                             streak = self._reject_streak.get(j, 0) + 1
                             self._reject_streak[j] = streak
                             if sketch_cfg.quarantine_streak > 0 and streak >= sketch_cfg.quarantine_streak:
-                                self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds)
+                                self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=False)
                     else:
                         self._reject_streak[j] = 0
                         prob_left = self._probation_left.get(j, 0)
@@ -499,12 +516,7 @@ class PeerNode:
                             self._probation_left[j] = prob_left
                             if prob_left == 0:
                                 self._quarantine_offenses[j] = 0
-            scores: dict[int, float] = {}
-            for j in self.neighbors:
-                if j in inner_res.scores:
-                    scores[j] = inner_res.scores[j]
-                elif est_scores is not None and j in est_scores:
-                    scores[j] = est_scores[j]
+            scores = dict(inner_res.scores)
             res = AggregationResult(
                 new_model=inner_res.new_model,
                 neighbor_weights=weights,

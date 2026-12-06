@@ -260,11 +260,11 @@ def test_metrics_tracker_sender_mode_scales_wire_and_link_metrics() -> None:
 
 
 def test_metrics_tracker_excludes_peer_refused_from_fpr() -> None:
-    graph = nx.complete_graph(2)
+    graph = nx.complete_graph(3)
     sk_cfg = SketchConfig(enabled=True, rows=5, width=1024, margin=0.0)
     tracker = MetricsTracker(
         graph=graph,
-        benign_ids=[0, 1],
+        benign_ids=[0, 1, 2],
         byzantine_ids=set(),
         param_count=1000,
         rounds=1,
@@ -276,13 +276,18 @@ def test_metrics_tracker_excludes_peer_refused_from_fpr() -> None:
             "rank": 0,
             "self_fallback": False,
             "byz_weight_share": 0.0,
-            "edges": [{"sender_id": 1, "zero_frac": 0.0, "score": 0.5, "screened_out": False, "peer_refused": False}],
+            "edges": [
+                {"sender_id": 1, "zero_frac": 0.0, "score": 0.5, "screened_out": False, "peer_refused": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.1, "screened_out": False, "peer_refused": False},
+            ],
         },
         {
             "rank": 1,
             "self_fallback": True,
             "byz_weight_share": 0.0,
-            "edges": [{"sender_id": 0, "zero_frac": 1.0, "score": None, "screened_out": True, "peer_refused": True}],
+            "edges": [
+                {"sender_id": 0, "zero_frac": 1.0, "score": None, "screened_out": True, "peer_refused": True},
+            ],
         },
     ]
     st = tracker.summarize_benign_round(benign_reports=reports, agg_sec_per_peer=0.01)
@@ -294,7 +299,8 @@ def test_metrics_tracker_excludes_peer_refused_from_fpr() -> None:
         eval_metrics={"benign_test_acc_mean": 0.9, "benign_test_acc_std": 0.0, "consensus_test_acc": 0.9},
     )
     summary = tracker.finalize_summary({}, "cpu", {}, 0.2, False)
-    assert rec["fpr_round"] == 0.0
-    assert summary["fpr_cumulative"] == 0.0
-    assert summary["system_metrics"]["honest_rejection_streaks"]["isolated_single_rejections"] == 0
+    assert math.isclose(float(rec["fpr_round"]), 0.5)
+    assert math.isclose(float(summary["fpr_cumulative"]), 0.5)
+    assert summary["system_metrics"]["honest_rejection_streaks"]["isolated_single_rejections"] == 1
+    assert summary["system_metrics"]["screening_metrics"]["peer_refused_edges"] == 1
     assert summary["system_metrics"]["screening_metrics"]["screened_out_edges"] == 1

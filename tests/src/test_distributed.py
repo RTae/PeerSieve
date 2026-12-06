@@ -66,6 +66,15 @@ def test_distributed_peers_end_to_end_socketpair(tmp_path: Path) -> None:
         device=torch.device("cpu"),
         send_both_vectors=True,
     )
+    barrier_counts = [0] * world_size
+    for idx, tr in enumerate(transports):
+        orig_barrier = tr.barrier
+
+        def _counting_barrier(orig=orig_barrier, i=idx) -> None:
+            barrier_counts[i] += 1
+            orig()
+
+        tr.barrier = _counting_barrier  # type: ignore[method-assign]
 
     results: list[dict[str, object] | None] = [None] * world_size
     errors: list[BaseException] = []
@@ -95,6 +104,7 @@ def test_distributed_peers_end_to_end_socketpair(tmp_path: Path) -> None:
             tr.close()
 
     assert not errors, f"Distributed peer errors: {errors}"
+    assert barrier_counts == [1 + 2 * cfg.rounds] * world_size
     assert results[0] is not None
     assert all(results[r] is None for r in range(1, world_size))
     summary = results[0]["summary"]

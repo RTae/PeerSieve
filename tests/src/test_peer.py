@@ -177,6 +177,8 @@ def test_peer_screening_and_commitment_verification() -> None:
     assert res.screened_out_ids == {2}
     assert res.verify_rejected_ids == {3}
     assert res.quarantined_ids == set()
+    assert 1 in res.scores and 2 not in res.scores and 3 not in res.scores
+    assert {1, 2, 3}.issubset(res.sketch_scores)
     assert res.neighbor_weights[1] > 0.99
     assert res.neighbor_weights[2] == 0.0
     assert res.neighbor_weights[3] == 0.0
@@ -190,6 +192,7 @@ def test_peer_screening_and_commitment_verification() -> None:
         nbr_sketches_r = {1: sk_1_r, 2: sk_2_r, 3: sk_3_r}
         req_q, scores_q, _ = peer.screen_neighbors(step, nbr_sketches_r, agg_cfg, q_cfg, round_idx=rnd)
         assert req_q[1] is True and req_q[3] is False
+        assert 3 not in scores_q
         pulled_q = {j: payloads[j] for j, want in req_q.items() if want}
         res_q, _ = peer.aggregate_received(
             step,
@@ -205,14 +208,29 @@ def test_peer_screening_and_commitment_verification() -> None:
         assert res_q.quarantined_ids == {3}
         assert 3 in res_q.screened_out_ids
         assert res_q.verify_rejected_ids == set()
+        assert 3 not in res_q.scores
 
     sk_reprobe = {
         1: peer.compute_outgoing_sketch(payloads[1], "receiver", q_cfg, round_idx=3)[0],
         2: peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=3)[0],
         3: compute_countsketch(step.prev_model + aligned_upd, q_cfg, round_idx=3),
     }
-    req_reprobe, _, _ = peer.screen_neighbors(step, sk_reprobe, agg_cfg, q_cfg, round_idx=3)
+    req_reprobe, est_reprobe, _ = peer.screen_neighbors(step, sk_reprobe, agg_cfg, q_cfg, round_idx=3)
     assert req_reprobe[3] is True
+    res_r3, _ = peer.aggregate_received(
+        step,
+        {j: payloads[j] for j, want in req_reprobe.items() if want},
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=q_cfg,
+        neighbor_sketches=sk_reprobe,
+        est_scores=est_reprobe,
+        round_idx=3,
+    )
+    assert res_r3 is not None and res_r3.verify_rejected_ids == {3}
+    for q_rnd in (4, 5, 6, 7):
+        assert peer.build_serve_map(q_cfg, q_rnd)[3] is False
+    assert peer.build_serve_map(q_cfg, 8)[3] is True
 
 
 def test_peer_circuit_breaker_streak_quarantine_and_probation() -> None:
@@ -285,21 +303,21 @@ def test_peer_circuit_breaker_streak_quarantine_and_probation() -> None:
         assert sm_q[2] is False and req_q[2] is False
         assert 2 in res_q.quarantined_ids
 
-    # (c) Failure during HALF-OPEN probation immediately doubles cooldown (2 -> 4).
+    # (c) Cosine rejection during HALF-OPEN probation stays capped at quarantine_rounds=2 (no exponential escalation).
     assert peer.build_serve_map(cfg, 7)[2] is True
     _run_round(7, opposed)
-    for rnd in (8, 9, 10, 11):
+    for rnd in (8, 9):
         assert peer.build_serve_map(cfg, rnd)[2] is False
         _, req_bo, res_bo = _run_round(rnd, aligned)
         assert req_bo[2] is False and 2 in res_bo.quarantined_ids
 
-    # (d) 2 consecutive accepts clear probation and offense history; 1 rejection stays unquarantined.
-    for rnd in (12, 13):
+    # (d) 2 consecutive accepts clear probation; 1 rejection afterwards stays unquarantined.
+    for rnd in (10, 11):
         assert peer.build_serve_map(cfg, rnd)[2] is True
         _, req_ok, res_ok = _run_round(rnd, aligned)
         assert req_ok[2] is True and res_ok.neighbor_weights[2] > 0.0
-    _run_round(14, opposed)
-    assert peer.build_serve_map(cfg, 15)[2] is True
+    _run_round(12, opposed)
+    assert peer.build_serve_map(cfg, 13)[2] is True
 
 
 def test_mutual_quarantine_does_not_lock_out_honest_peers() -> None:

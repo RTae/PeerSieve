@@ -505,6 +505,7 @@ def run_distributed_peer(
                             float(rec.get("net_sec_per_peer", 0.0)),
                             float(rec["round_wall_sec"]),
                         )
+                transport.barrier()
 
             local_peak_alloc = (
                 round(float(torch.cuda.max_memory_allocated(device)) / float(1024 ** 2), 2)
