@@ -502,7 +502,10 @@ class PeerNode:
                         self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=True)
                     elif zero_frac[j] >= 0.5:
                         if self._probation_left.get(j, 0) > 0:
-                            self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=False)
+                            has_verify_offense = self._quarantine_offenses.get(j, 0) > 0
+                            self._enter_quarantine(
+                                j, round_idx, sketch_cfg.quarantine_rounds, escalate=has_verify_offense
+                            )
                         else:
                             streak = self._reject_streak.get(j, 0) + 1
                             self._reject_streak[j] = streak

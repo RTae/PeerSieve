@@ -15,7 +15,7 @@ This report evaluates pre-transfer CountSketch screening, sketch-consistency ver
 | TrustGraph settings | Validation `descent`, $-\nabla F_i$, `grad_clip_norm=10.0`, receiver-bounded norm clipping (`mclip 2 r_i`), threshold $\tau = 0.003$, `alpha=0.5` |
 | Scoring anchors | Sender-anchored local updates (`sender`) at 89.45 MB per neighbor for two FP32 tensors, and receiver-anchored parameter displacements (`rxdelta`) at 44.73 MB per neighbor for one FP32 tensor |
 | CountSketch Stage 1 | 5 rows by 16,384 columns, 81,920 FP32 entries or 327.68 KB per neighbor, cached per-round 2-universal (Carter-Wegman) hash tables (modulo $2^{31}-1$), `sketch_margin=0.0` giving $\tau - \text{margin} = 0.003$ |
-| Sketch-consistency verification | Enabled with `verify=True`, `verify_tol=0.05`, and subtraction of the receiver's cached round-start sketch in `rxdelta` mode |
+| Sketch-consistency verification | Enabled with `verify=True`, receiver's cached round-start sketch subtraction in `rxdelta` mode, and `verify_tol=1e-3` in updated FP32 code (Dec 2 dataset used `verify_tol=0.05`) |
 | Exponential-backoff quarantine | Circuit-breaker state machine entering `OPEN` cooldown for `quarantine_rounds=10` after 1 verification failure or `quarantine_streak=4` consecutive rejections; bidirectional transfer suppression (reciprocal choking) during quarantine via 2-bit Stage 2 control; 2-round `HALF-OPEN` probation with exponential backoff (`10`, `20`, `40` rounds) on verification failures and capped `10`-round cooldown on cosine-streak rejections in updated code (the Dec 2 dataset applied uncapped backoff to both) |
 | Committed datasets | [phase2_v100_screening_2node.json](../data/phase2_v100_screening_2node.json), baseline [phase1_v100_distributed_2node.json](../data/phase1_v100_distributed_2node.json) |
 
@@ -29,7 +29,7 @@ We keep all five methodological distinctions from Phase 1 in [reproduce_report.m
 
 ### Threat model and experimental scope
 
-- **Non-adaptive sketch forgery:** Because [src/sketch.py](../../src/sketch.py) derives CountSketch hashes deterministically from public `(seed, round_idx)`, Stage 3 verification stops non-adaptive bait-and-switch forgery (`sketch_spoof`) rather than an adaptive adversary solving for a nullspace collision ($S_t x = S_t \delta_{\text{benign}}$); stopping adaptive collisions requires commit-then-reveal round seeds. Setting `verify_tol = 0.05` leaves headroom for 4-bit block quantization in the next stage (uncompressed FP32 summation drift alone is below $10^{-4}$).
+- **Non-adaptive sketch forgery:** Because [src/sketch.py](../../src/sketch.py) derives CountSketch hashes deterministically from public `(seed, round_idx)`, Stage 3 verification stops non-adaptive bait-and-switch forgery (`sketch_spoof`) rather than an adaptive adversary solving for a nullspace collision ($S_t x = S_t \delta_{\text{benign}}$); stopping adaptive collisions requires commit-then-reveal round seeds. In updated code, uncompressed FP32 runs use `verify_tol = 1e-3` (catching small-LR spoofs hidden behind cross-peer drift under the Dec 2 `0.05` setting, while reserving `0.05` headroom for 4-bit block quantization in the next stage).
 - **Single-tensor binding in `rxdelta`:** In `sender` mode, Stage 1/3 sketches, verification, and cosine scoring inspect only `update`, while aggregation averages `post_model` without an independent check that $\theta_j^{t+1/2} - \theta_j^t = \Delta_j^t$. Receiver-anchored `rxdelta` closes this two-vector split because one tensor (`post_model`) is sketched, verified, scored against $\theta_i^t$, and averaged.
 - **Local vs. omniscient attackers:** Multi-node V100 runs ([src/distributed.py](../../src/distributed.py)) use decentralized local attackers that drift on local data while quarantined, including 10-class `label_flip_all` at $E_b = 2$ for `4p_label_flip_sender_sketch`. By contrast, 20-peer 50k simulator suites ([src/simulator.py](../../src/simulator.py), [experiments/phase2/suites.py](../../experiments/phase2/suites.py)) keep Phase 1's stronger omniscient attacker anchored to the benign mean each round.
 
@@ -51,7 +51,7 @@ Lower post-screening byte counts mean peers stop more rejected updates before TC
 
 ### Verification rejections and quarantined checks
 
-`Verify rejected` counts Stage 3 payloads that sketch-consistency verification rejects inside [src/peer.py](../../src/peer.py) when a downloaded tensor's CountSketch disagrees with the sender's Stage 1 sketch by more than `verify_tol = 0.05` in relative $L_2$ error. `Quarantined` counts directed neighbor checks that a peer skips during an active `OPEN` cooldown window without pulling or serving full tensors.
+`Verify rejected` counts Stage 3 payloads that sketch-consistency verification rejects inside [src/peer.py](../../src/peer.py) when a downloaded tensor's CountSketch disagrees with the sender's Stage 1 sketch by more than `verify_tol` (`1e-3` in updated FP32 code; `0.05` in the Dec 2 dataset) in relative $L_2$ error. `Quarantined` counts directed neighbor checks that a peer skips during an active `OPEN` cooldown window without pulling or serving full tensors.
 
 ### Measured per-peer round time
 

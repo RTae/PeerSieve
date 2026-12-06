@@ -232,6 +232,29 @@ def test_peer_screening_and_commitment_verification() -> None:
         assert peer.build_serve_map(q_cfg, q_rnd)[3] is False
     assert peer.build_serve_map(q_cfg, 8)[3] is True
 
+    # If a verification forger skips Stage 1 via negative cosine on probation (round 8), cooldown still doubles (4 -> 8).
+    sk_r8_neg = {
+        1: peer.compute_outgoing_sketch(payloads[1], "receiver", q_cfg, round_idx=8)[0],
+        2: peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=8)[0],
+        3: peer.compute_outgoing_sketch(payloads[2], "receiver", q_cfg, round_idx=8)[0],
+    }
+    req_r8, est_r8, _ = peer.screen_neighbors(step, sk_r8_neg, agg_cfg, q_cfg, round_idx=8)
+    assert req_r8[3] is False
+    res_r8, _ = peer.aggregate_received(
+        step,
+        {j: payloads[j] for j, want in req_r8.items() if want},
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=q_cfg,
+        neighbor_sketches=sk_r8_neg,
+        est_scores=est_r8,
+        round_idx=8,
+    )
+    assert res_r8 is not None
+    for q_rnd in range(9, 17):
+        assert peer.build_serve_map(q_cfg, q_rnd)[3] is False
+    assert peer.build_serve_map(q_cfg, 17)[3] is True
+
 
 def test_peer_circuit_breaker_streak_quarantine_and_probation() -> None:
     peer = _make_peer(0, [1, 2], is_byzantine=False)

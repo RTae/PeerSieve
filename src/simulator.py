@@ -90,7 +90,7 @@ class ExperimentConfig:
     sketch_width: int = 16384
     sketch_margin: float = 0.0
     sketch_verify: bool = True
-    sketch_verify_tol: float = 0.05
+    sketch_verify_tol: float = 1e-3
     sketch_reciprocal: bool = True
     sketch_quarantine_rounds: int = 10
     sketch_quarantine_streak: int = 4

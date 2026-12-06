@@ -19,6 +19,7 @@ from src.sketch import (
 def test_sketch_config_validation_and_properties() -> None:
     default_cfg = SketchConfig()
     assert default_cfg.margin == 0.0
+    assert default_cfg.verify_tol == 1e-3
     assert default_cfg.reciprocal is True
     assert default_cfg.quarantine_rounds == 10
     assert default_cfg.quarantine_streak == 4
@@ -169,6 +170,19 @@ def test_estimate_cosine_verify_and_screen_modes() -> None:
         self_prev_sketch=s_prev,
     )
     assert bad_rx is False and err_bad_rx > 1.0
+
+    # Default FP32 tolerance (1e-3) catches small-LR spoofs masked by cross-peer drift that 0.05 would pass.
+    cfg_default_tol = SketchConfig(enabled=True, rows=5, width=4096, verify=True, seed=7)
+    drift = 0.2 * ortho
+    small_step = 0.0005 * pos
+    spoof_drift = compute_countsketch(self_prev + drift + small_step, cfg_default_tol, round_idx=2)
+    mal_drift = self_prev + drift - 10.0 * small_step
+    ok_loose_drift, _ = verify_sketch_match(mal_drift, spoof_drift, cfg, round_idx=2, self_prev_sketch=s_prev)
+    ok_strict_drift, err_strict_drift = verify_sketch_match(
+        mal_drift, spoof_drift, cfg_default_tol, round_idx=2, self_prev_sketch=s_prev
+    )
+    assert ok_loose_drift is True
+    assert ok_strict_drift is False and 0.001 < err_strict_drift < 0.05
 
     # Zero-cosine random noise passes when margin=0.05 but can be dropped when margin=0.0.
     cfg_tight = SketchConfig(enabled=True, rows=5, width=4096, margin=0.0, seed=7)
