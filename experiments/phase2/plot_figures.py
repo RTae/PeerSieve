@@ -244,7 +244,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
     )
     bot = fs.footnote(
         fig,
-        "CountSketch screening + circuit-breaker quarantine cuts 4p bandwidth by 36.2-51.2% under attacks and 2p rxdelta by 91.3-95.3% (0.0% Byz accept on sketch_spoof).",
+        "CountSketch screening + circuit-breaker quarantine cuts 4p bandwidth by 30.4-52.1% under attacks and 2p bandwidth by 91.3-99.6% (0.0% Byz accept on sketch_spoof).",
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig7-phase2-v100-wire-savings")
@@ -467,7 +467,7 @@ def plot_phase2_ethernet_speedup(
     )
     bot = fs.footnote(
         fig,
-        "CountSketch (0.04-0.09 s GPU compute) + quarantine cuts 4p attack round time by 27.3-35.9% (-49% to -51% TCP) and 2p rxdelta model_poison by 25.8% (0.005 s TCP).",
+        "CountSketch (0.04-0.10 s GPU compute) + quarantine cuts 4p quarantined-attack round time by 17.8-27.8% (-49% to -50% TCP) and 2p attack round time by 27.4-43.9% (0.005 s TCP).",
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig8-phase2-v100-ethernet-speedup")
