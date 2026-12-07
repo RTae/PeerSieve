@@ -67,6 +67,7 @@ else
 fi
 
 NUM_GPUS="${#GPU_IDS[@]}"
+RUN_MODULE="${RUN_MODULE:-experiments.phase1.run}"
 SUBCMD="${1:-suite}"
 if [[ $# -gt 0 ]]; then
   shift
@@ -96,7 +97,7 @@ if [[ "$SUBCMD" == "distributed" ]]; then
     peer_log="logs/phase1-${SLURM_JOB_ID:-local}-peer${idx}.log"
     echo "Starting peer rank ${idx}/${DIST_WORLD_SIZE} on visible GPU ${gpu} -> ${peer_log}"
     RANK="$idx" WORLD_SIZE="$DIST_WORLD_SIZE" LOCAL_RANK=0 CUDA_VISIBLE_DEVICES="$gpu" \
-      "${PY_CMD[@]}" -m experiments.phase1.run distributed --device cuda --no-download "$@" \
+      "${PY_CMD[@]}" -m "${RUN_MODULE}" distributed --device cuda --no-download "$@" \
       > "$peer_log" 2>&1 &
     PIDS+=("$!")
   done
@@ -125,7 +126,7 @@ if [[ "$SUBCMD" == "suite" && "$NUM_GPUS" -gt 1 ]]; then
     gpu="${GPU_IDS[$idx]}"
     shard_log="logs/phase1-${SLURM_JOB_ID:-local}-shard${idx}.log"
     echo "Starting shard ${idx}/${NUM_GPUS} on visible GPU ${gpu} -> ${shard_log}"
-    CUDA_VISIBLE_DEVICES="$gpu" "${PY_CMD[@]}" -m experiments.phase1.run suite \
+    CUDA_VISIBLE_DEVICES="$gpu" "${PY_CMD[@]}" -m "${RUN_MODULE}" suite \
       --device cuda --no-download \
       --shard-index "$idx" --num-shards "$NUM_GPUS" "$@" \
       > "$shard_log" 2>&1 &
@@ -159,4 +160,4 @@ case "$SUBCMD" in
     ;;
 esac
 echo "--- Launching single command '${SUBCMD}' on GPU(s): ${GPU_IDS[*]} ---"
-exec "${PY_CMD[@]}" -m experiments.phase1.run "$SUBCMD" "${EXTRA_ARGS[@]}" "$@"
+exec "${PY_CMD[@]}" -m "${RUN_MODULE}" "$SUBCMD" "${EXTRA_ARGS[@]}" "$@"
