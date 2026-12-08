@@ -13,6 +13,7 @@ __all__ = [
     "app",
     "main",
     "plot_phase2_ethernet_speedup",
+    "plot_phase2_octave_50k",
     "plot_phase2_wire_savings",
 ]
 
@@ -473,21 +474,194 @@ def plot_phase2_ethernet_speedup(
     fs.save(fig, out_dir, "fig8-phase2-v100-ethernet-speedup")
 
 
+def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> None:
+    """Plot 20-peer 3-seed 50k CountSketch wire savings and margin sensitivity (Figure 9).
+
+    Args:
+        octave_data: Full parsed phase2_octave_50k_3seed.json dataset.
+        out_dir: Output directory for PNG and PDF figures.
+
+    Returns:
+        None.
+    """
+    hw = octave_data.get("hardware", {})
+    gpu_name = str(hw.get("gpu", "NVIDIA A100-PCIE-40GB"))
+    gpus_per_job = int(hw.get("gpus_per_job", 4))
+    node = str(octave_data.get("node", "octave"))
+    total_runs = int(octave_data.get("total_runs", 84))
+
+    suites = octave_data["suites"]
+    rx_agg = {(str(r["attack"]), bool(r["sketch_enabled"])): r for r in suites["screening_50k"]["aggregated"]}
+    tx_agg = {(str(r["attack"]), bool(r["sketch_enabled"])): r for r in suites["screening_50k_sender"]["aggregated"]}
+    mg_agg = {(str(r["attack"]), float(r["sketch_margin"])): r for r in suites["screening_margin_sweep"]["aggregated"]}
+
+    fig, (ax_wire, ax_margin) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.45, 1.0]})
+    fs.light_grid(ax_wire, "y")
+    fs.light_grid(ax_margin, "y")
+
+    specs_50k = [
+        ("none", "No Attack"),
+        ("label_flip_all", "Label Flip"),
+        ("model_poison", "Model Poison"),
+        ("random_noise", "Random Noise"),
+        ("sketch_spoof", "Sketch Spoof"),
+    ]
+    tx_unscr, tx_scr, rx_unscr, rx_scr, rx_sav = [], [], [], [], []
+    logger.info("Fig. 9(a) 20-Peer 50k Wire Traffic: sender vs. rxdelta (MB/peer/round, 3 seeds)")
+    for atk, _ in specs_50k:
+        tx_u = tx_agg[(atk, False)]
+        tx_s = tx_agg[(atk, True)]
+        rx_u = rx_agg[(atk, False)]
+        rx_s = rx_agg[(atk, True)]
+        tx_u_mb = float(tx_u["wire_unscreened_mb"])
+        tx_s_mb = float(tx_s["wire_screened_mb"])
+        rx_u_mb = float(rx_u["wire_unscreened_mb"])
+        rx_s_mb = float(rx_s["wire_screened_mb"])
+        sav_pct = float(rx_s["bandwidth_saved_pct_mean"])
+        tx_unscr.append(tx_u_mb)
+        tx_scr.append(tx_s_mb)
+        rx_unscr.append(rx_u_mb)
+        rx_scr.append(rx_s_mb)
+        rx_sav.append(sav_pct)
+        logger.info(
+            "  {:15s}: sender {:.2f} -> {:.2f} MB ({:.1f}% saved, acc={:.2f}%) | rxdelta {:.2f} -> {:.2f} MB ({:.1f}% saved, acc={:.2f}%)",
+            atk,
+            tx_u_mb,
+            tx_s_mb,
+            float(tx_s["bandwidth_saved_pct_mean"]),
+            float(tx_s["acc_mean"]),
+            rx_u_mb,
+            rx_s_mb,
+            sav_pct,
+            float(rx_s["acc_mean"]),
+        )
+
+    x5 = np.arange(len(specs_50k), dtype=float)
+    bw = 0.19
+    series_bars = [
+        (-0.31, np.array(tx_unscr), fs.PALETTE["red_2"], "sender Unscreened"),
+        (-0.11, np.array(tx_scr), fs.PALETTE["green_3"], "sender Screened"),
+        (+0.10, np.array(rx_unscr), fs.PALETTE["neutral"], "rxdelta Unscreened"),
+        (+0.33, np.array(rx_scr), fs.PALETTE["blue_main"], "rxdelta Screened (PeerSieve)"),
+    ]
+    for offset, vals, col, lbl in series_bars:
+        ax_wire.bar(x5 + offset, vals, width=bw, color=col, edgecolor="black", linewidth=1.5, label=lbl, zorder=3)
+
+    for xi, rx_s_v, sv in zip(x5, rx_scr, rx_sav):
+        ax_wire.text(
+            xi + 0.34,
+            rx_s_v + 8.0,
+            f"-{sv:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.6,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+
+    ax_wire.set_xticks(x5)
+    ax_wire.set_xticklabels([lbl for _, lbl in specs_50k], fontsize=11.0)
+    ax_wire.set_ylabel("Received traffic / round (MB)")
+    ax_wire.set_title("(a) 20-Peer Wire Traffic: sender vs. rxdelta (5 Attacks)", pad=10, fontweight="bold")
+    ax_wire.set_ylim(0, max(tx_unscr) * 1.24)
+    ax_wire.legend(loc="upper right", ncol=2, fontsize=9.8, columnspacing=1.1, handletextpad=0.5)
+
+    margins = [0.0, 0.005, 0.01, 0.02]
+    x_m = np.arange(len(margins), dtype=float)
+    bw_m, bw_s, bz_m, bz_s, fp_m, fp_s = [], [], [], [], [], []
+    logger.info("Fig. 9(b) rxdelta Screening Margin Sweep under Model Poisoning (3 seeds)")
+    for m in margins:
+        row = mg_agg[("model_poison", m)]
+        bw_m.append(float(row["bandwidth_saved_pct_mean"]))
+        bw_s.append(float(row["bandwidth_saved_pct_std"]))
+        bz_m.append(float(row["byz_accept_mean"]))
+        bz_s.append(float(row["byz_accept_std"]))
+        fp_m.append(float(row["fpr_mean"]))
+        fp_s.append(float(row["fpr_std"]))
+        logger.info(
+            "  m={:.3f}: bw_saved={:.2f}±{:.2f}% | byz_accept={:.2f}±{:.2f}% | fpr={:.2f}±{:.2f}% | acc={:.2f}%",
+            m,
+            bw_m[-1],
+            bw_s[-1],
+            bz_m[-1],
+            bz_s[-1],
+            fp_m[-1],
+            fp_s[-1],
+            float(row["acc_mean"]),
+        )
+
+    bw_ma, bw_sa = np.array(bw_m), np.array(bw_s)
+    bz_ma, bz_sa = np.array(bz_m), np.array(bz_s)
+    fp_ma, fp_sa = np.array(fp_m), np.array(fp_s)
+    unscr_fpr = float(rx_agg[("model_poison", False)]["fpr_mean"])
+
+    curve_specs = [
+        (bw_ma, bw_sa, fs.PALETTE["blue_main"], "o", "-", "BW Saved (%)"),
+        (bz_ma, bz_sa, fs.PALETTE["teal"], "D", "-.", "Byzantine Accept (%)"),
+        (fp_ma, fp_sa, fs.PALETTE["red_strong"], "^", "--", "Cumulative FPR (%)"),
+    ]
+    for vals, errs, col, marker, ls, lbl in curve_specs:
+        ax_margin.fill_between(x_m, vals - errs, vals + errs, color=col, alpha=0.14, zorder=2)
+        ax_margin.plot(x_m, vals, color=col, marker=marker, linestyle=ls, linewidth=2.5, markersize=8.5, label=lbl, zorder=4)
+
+    ax_margin.axhline(
+        unscr_fpr,
+        color=fs.PALETTE["gray"],
+        linestyle=":",
+        linewidth=1.8,
+        label=f"Unscreened FPR ({unscr_fpr:.1f}%)",
+        zorder=2,
+    )
+
+    # Place endpoint value labels cleanly outside points without touching adjacent lines.
+    ax_margin.text(x_m[0], bw_ma[0] + 2.2, f"{bw_ma[0]:.1f}%", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.PALETTE["blue_main"])
+    ax_margin.text(x_m[-1], bw_ma[-1] + 2.4, f"{bw_ma[-1]:.1f}%", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.PALETTE["blue_main"])
+    ax_margin.text(x_m[0], bz_ma[0] + 2.0, f"{bz_ma[0]:.1f}%", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.PALETTE["teal"])
+    ax_margin.text(x_m[-1], bz_ma[-1] - 2.3, f"{bz_ma[-1]:.1f}%", ha="center", va="top", fontsize=9.2, fontweight="bold", color=fs.PALETTE["teal"])
+    ax_margin.text(x_m[0], fp_ma[0] + 1.8, f"{fp_ma[0]:.1f}%", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.PALETTE["red_strong"])
+    ax_margin.text(x_m[-1], fp_ma[-1] + 1.8, f"{fp_ma[-1]:.1f}%", ha="center", va="bottom", fontsize=9.2, fontweight="bold", color=fs.PALETTE["red_strong"])
+
+    ax_margin.set_xticks(x_m)
+    ax_margin.set_xticklabels([f"{m:.3f}" for m in margins], fontsize=11.0)
+    ax_margin.set_xlabel("CountSketch screening margin $m$")
+    ax_margin.set_ylabel("Share across 25 rounds (%)")
+    ax_margin.set_title("(b) rxdelta Screening Margin Sweep (Model Poison)", pad=10, fontweight="bold")
+    ax_margin.set_xlim(-0.34, 3.34)
+    ax_margin.set_ylim(0, 56)
+    ax_margin.legend(loc="upper center", ncol=2, fontsize=9.2, columnspacing=1.0, handletextpad=0.5)
+
+    top = fs.header(
+        fig,
+        "Full 20-Peer 50k CountSketch Screening and Margin Sensitivity",
+        f"{gpus_per_job}x {gpu_name} ({node}, {total_runs} LocalTransport runs, ResNet-18, 2,500 images/peer, 25 rounds, 3 seeds)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Panel (a): rxdelta + screening cuts attack wire by 20.2-42.6% (0.0% Byz accept on sketch_spoof) with +1.4 to +4.5 pp higher Final Acc than sender screened.",
+        "Panel (b): widening margin m to 0.020 restores cumulative FPR to unscreened 9.1% while Final Acc stays 90.6-90.9%.",
+    )
+    fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
+    fs.save(fig, out_dir, "fig9-phase2-octave-50k-screening")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
     data_phase2: Annotated[Path, typer.Option(help="Committed Phase 2 multi-node V100 screening JSON dataset.")] = Path("report/data/phase2_v100_screening_2node.json"),
+    data_octave: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave JSON dataset.")] = Path("report/data/phase2_octave_50k_3seed.json"),
     out_dir: Annotated[Path, typer.Option(help="Output directory for PNG and header-free PDF figures.")] = Path("report/figures"),
     log_level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], typer.Option(help="Minimum loguru log level.")] = "INFO",
 ) -> None:
-    """Load committed V100 datasets and generate Phase 2 bandwidth-savings and speedup figures."""
+    """Load committed V100 and octave datasets and generate Phase 2 screening figures."""
     configure_logging(level=log_level)
     p1_data = json.loads(data_phase1.read_text(encoding="utf-8"))
     p2_data = json.loads(data_phase2.read_text(encoding="utf-8"))
+    octave_data = json.loads(data_octave.read_text(encoding="utf-8"))
 
     fs.apply("compact")
     plot_phase2_wire_savings(p2_data, out_dir)
     plot_phase2_ethernet_speedup(p1_data, p2_data, out_dir)
+    plot_phase2_octave_50k(octave_data, out_dir)
 
 
 def main() -> None:

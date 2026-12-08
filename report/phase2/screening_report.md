@@ -156,7 +156,9 @@ To measure convergence accuracy, receiver-anchored (`rxdelta`) vs. strict `sende
 | Software stack | Driver `610.57.04`, CUDA `13.2`, Python `3.12.13`, PyTorch `2.15.0+cu132`, `torchvision 0.29.2+cu132`, `networkx 3.7`, `typer 0.29.3`, `loguru 0.8.0` |
 | Topology and workload | 20 peers on Erdős–Rényi random graph (`er_p=0.3`), 2,500 images/peer, `val=iid`, `descent` ($-\nabla F_i$), `grad_clip_norm=10.0`, `mclip 2 r_i`, $\tau=0.003$, 25 rounds, `verify_tol=1e-3`, `30%` omniscient Byzantine peers (`6` of `20` on attacks; `0` on `none`), run times `203.81`–`509.98 s` (median `282.63 s`) |
 
-### 4.1 Receiver-anchored `rxdelta` screening across 5 attacks (Table 4)
+![Fig. 9 Full 20-peer 3-seed 50k CountSketch screening and margin sweep on octave](../figures/fig9-phase2-octave-50k-screening.png)
+
+### 4.1 Receiver-anchored `rxdelta` screening across 5 attacks (Figure 9a, Table 4)
 
 | `screening_50k` (`rxdelta`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz Accept (%) | Wire (MB/round, unscr -> scr) | BW Saved (%) | Screened Out (ben / byz %) | Pulled / Quar / VerifyRej | `NaN` |
 |---|---:|---:|---:|---:|---|---:|---:|---:|---:|
@@ -173,7 +175,7 @@ To measure convergence accuracy, receiver-anchored (`rxdelta`) vs. strict `sende
 
 Under `rxdelta`, CountSketch screening and quarantine preserve benign `Final Acc` (`91.93%` vs. `91.95%` on `none`, `92.99%` vs. `93.04%` `Cons Acc`) while cutting wire traffic by `20.22%` to `42.58%` across attacks (`157.62`–`218.96` MB/round). Against persistent omniscient `model_poison`, quarantine cuts Byzantine acceptance more than in half (`46.11%` -> `20.49%`) and **raises** both `Final Acc` (`90.37%` -> `90.87%`) and `Cons Acc` (`91.75%` -> `92.29%`). Against `sketch_spoof` with receiver round-start sketch subtraction and `verify_tol=1e-3`, Stage 3 verification rejects forged payloads (`65.3` mean rejections), drives exponential quarantine (`764.3` skipped checks, `92.00%` Byzantine screened out), eliminates Byzantine acceptance (`46.11%` -> `0.00%`), lifts `Cons Acc` (`91.75%` -> `92.44%`), and saves `41.17%` wire (`161.54` MB/round). *(Benign `none` has `20` benign nodes vs. `14` on `30%`-Byzantine runs, explaining `289.23` vs. `274.75` MB/round unscreened traffic across benign incoming edges.)*
 
-### 4.2 Strict `sender` screening vs. `rxdelta` (Table 5)
+### 4.2 Strict `sender` screening vs. `rxdelta` (Figure 9a, Table 5)
 
 | `screening_50k_sender` (`sender`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz Accept (%) | Wire (MB/round, unscr -> scr) | BW Saved (%) | Screened Out (ben / byz %) | Pulled / Quar / VerifyRej | `NaN` |
 |---|---:|---:|---:|---:|---|---:|---:|---:|---:|
@@ -190,7 +192,7 @@ Under `rxdelta`, CountSketch screening and quarantine preserve benign `Final Acc
 
 Strict `sender` scoring achieves higher relative bandwidth savings (`51.91%` to `68.82%`) and cuts `model_poison` Byzantine acceptance (`31.43%` -> `5.89%`) and `sketch_spoof` (`31.43%` -> `0.00%`), because `sender` cosines carry much higher variance (`37.98%`–`42.82%` unscreened FPR). However, CountSketch variance (`sketch_margin=0.0`) pushes benign screened-out rates to `46.40%`–`55.76%` (`721.3` quarantined checks on `none` vs. `33.3` in `rxdelta`), triggering reciprocal choking between honest peers that reduces per-peer `Final Acc` (`91.38%` -> `90.53%` on `none`, `89.36%` -> `86.36%` on `model_poison`) while `Cons Acc` remains high (`91.63%`–`92.74%`). Pairing screening with `rxdelta` avoids honest-peer quarantine and yields **equal or lower absolute wire traffic** (`157.62`–`263.71` vs. `170.27`–`276.44` MB/round) alongside `+1.40` to `+4.51 pp` higher `Final Acc`.
 
-### 4.3 `rxdelta` screening margin sweep (Table 6)
+### 4.3 `rxdelta` screening margin sweep (Figure 9b, Table 6)
 
 | `screening_margin_sweep` (`rxdelta`, 3 seeds) | Margin ($\tau - m$) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz Accept (%) | Wire (MB/round, unscr -> scr) | BW Saved (%) | Screened Out (ben / byz %) | Pulled / Quar |
 |---|---:|---:|---:|---:|---:|---|---:|---:|---:|
