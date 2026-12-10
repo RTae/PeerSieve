@@ -17,6 +17,7 @@ def test_phase2_plot_figures_cli_renders_wire_and_speedup_figures(tmp_path: Path
         "fig9-phase2-octave-50k-screening",
         "fig10-phase2-v100-quant-wire-savings",
         "fig11-phase2-v100-quant-ethernet-speedup",
+        "fig12-phase2-octave-50k-quant",
     ):
         assert (tmp_path / f"{stem}.png").exists()
         assert (tmp_path / f"{stem}.pdf").exists()

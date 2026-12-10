@@ -14,6 +14,7 @@ __all__ = [
     "main",
     "plot_phase2_ethernet_speedup",
     "plot_phase2_octave_50k",
+    "plot_phase2_octave_quant_50k",
     "plot_phase2_quant_ethernet_speedup",
     "plot_phase2_quant_wire_savings",
     "plot_phase2_wire_savings",
@@ -22,7 +23,7 @@ __all__ = [
 logger = get_logger()
 app = typer.Typer(
     name="peersieve-phase2-plot",
-    help="Generate 300 dpi PNG and header-free PDF figures for Phase 2 CountSketch screening.",
+    help="Generate 300 dpi PNG and header-free PDF figures for Phase 2 CountSketch screening and 4-bit compression.",
     add_completion=False,
     pretty_exceptions_enable=False,
 )
@@ -756,11 +757,14 @@ def plot_phase2_quant_wire_savings(
     logger.info("Fig. 10(b) Real 2-Peer V100 Received Traffic: Unscreened FP32 vs. C1 Screening vs. C2 4-bit EF (MB/peer/round)")
     x2 = np.arange(len(specs_2p), dtype=float)
     ymax2 = 0.0
+    c2_2_l, sv2_l = [], []
     for idx, (c1_lbl, c2_lbl, _) in enumerate(specs_2p):
         cm2 = q_by_label[c2_lbl]["system_metrics"]["compression_metrics"]
         un_mb = float(cm2["wire_mb_per_peer_round_fp32_unscreened"])
         c2_mb = float(cm2["wire_mb_per_peer_round_actual"])
         sav_pct = float(cm2["total_bandwidth_saved_pct"])
+        c2_2_l.append(c2_mb)
+        sv2_l.append(sav_pct)
         ymax2 = max(ymax2, un_mb)
         lbl_u = "Unscreened FP32" if idx == 1 else None
         lbl_c1 = "C1: CountSketch Screen" if idx == 1 else None
@@ -817,7 +821,11 @@ def plot_phase2_quant_wire_savings(
     )
     bot = fs.footnote(
         fig,
-        "4-bit block EF + CountSketch cuts total receive traffic by 86.0-93.0% (4p, 12.7-23.2 MB/r) and 85.9-98.1% (2p, 0.83-10.4 MB/r) vs. unscreened FP32.",
+        (
+            f"4-bit block EF + CountSketch cuts total receive traffic by {min(sv4_l):.1f}-{max(sv4_l):.1f}% "
+            f"(4p, {float(np.min(c2_4)):.1f}-{float(np.max(c2_4)):.1f} MB/r) and "
+            f"{min(sv2_l):.1f}-{max(sv2_l):.1f}% (2p, {min(c2_2_l):.2f}-{max(c2_2_l):.1f} MB/r) vs. unscreened FP32."
+        ),
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig10-phase2-v100-quant-wire-savings")
@@ -1057,12 +1065,182 @@ def plot_phase2_quant_ethernet_speedup(
     fs.save(fig, out_dir, "fig11-phase2-v100-quant-ethernet-speedup")
 
 
+def plot_phase2_octave_quant_50k(
+    octave_screen_data: dict[str, object],
+    octave_quant_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot 20-peer 3-seed 50k wire traffic and accuracy across FP32, C1, 4-bit EF, and Sketch+4-bit EF (Figure 12).
+
+    Args:
+        octave_screen_data: Full parsed phase2_octave_50k_3seed.json dataset.
+        octave_quant_data: Full parsed phase2_octave_quant_50k_3seed.json dataset.
+        out_dir: Output directory for PNG and PDF figures.
+
+    Returns:
+        None.
+    """
+    hw = octave_quant_data.get("hardware", {})
+    gpu_name = str(hw.get("gpu", "NVIDIA A100-PCIE-40GB"))
+    gpus_per_job = int(hw.get("gpus_per_job", 8))
+    node = str(octave_quant_data.get("node", "octave"))
+    total_runs = int(octave_quant_data.get("total_runs", 30))
+
+    scr_agg = {
+        (str(r["attack"]), bool(r["sketch_enabled"])): r
+        for r in octave_screen_data["suites"]["screening_50k"]["aggregated"]
+    }
+    q_agg = {
+        (str(r["attack"]), bool(r["sketch_enabled"])): r
+        for r in octave_quant_data["suites"]["quant_50k"]["aggregated"]
+    }
+
+    specs = [
+        ("none", "No Attack"),
+        ("label_flip_all", "Label Flip"),
+        ("model_poison", "Model Poison"),
+        ("random_noise", "Random Noise"),
+        ("sketch_spoof", "Sketch Spoof"),
+    ]
+
+    w_u, w_c1, w_c2o, w_c2s, sav_c2s = [], [], [], [], []
+    acc_u, std_u, acc_c1, std_c1, acc_c2o, std_c2o, acc_c2s, std_c2s = [], [], [], [], [], [], [], []
+    logger.info("Fig. 12 20-Peer 50k rxdelta Comparison (FP32 Unscreened vs. C1 Screen vs. C2 4-bit EF vs. Sketch+4-bit EF, 3 seeds)")
+    for atk, _ in specs:
+        ru = scr_agg[(atk, False)]
+        rc1 = scr_agg[(atk, True)]
+        rc2o = q_agg[(atk, False)]
+        rc2s = q_agg[(atk, True)]
+
+        wu = float(ru["wire_unscreened_mb"])
+        wc1 = float(rc1["wire_screened_mb"])
+        wc2o = float(rc2o["wire_actual_mb"])
+        wc2s = float(rc2s["wire_actual_mb"])
+        sv = float(rc2s["total_bandwidth_saved_pct_mean"])
+        w_u.append(wu)
+        w_c1.append(wc1)
+        w_c2o.append(wc2o)
+        w_c2s.append(wc2s)
+        sav_c2s.append(sv)
+
+        acc_u.append(float(ru["acc_mean"]))
+        std_u.append(float(ru["acc_std"]))
+        acc_c1.append(float(rc1["acc_mean"]))
+        std_c1.append(float(rc1["acc_std"]))
+        acc_c2o.append(float(rc2o["acc_mean"]))
+        std_c2o.append(float(rc2o["acc_std"]))
+        acc_c2s.append(float(rc2s["acc_mean"]))
+        std_c2s.append(float(rc2s["acc_std"]))
+
+        logger.info(
+            "  {:15s}: wire FP32={:.2f} C1={:.2f} q4={:.2f} sk+q4={:.2f} MB (-{:.1f}%) | "
+            "acc FP32={:.2f} C1={:.2f} q4={:.2f} sk+q4={:.2f}% | byz_acc sk+q4={:.2f}%",
+            atk,
+            wu,
+            wc1,
+            wc2o,
+            wc2s,
+            sv,
+            acc_u[-1],
+            acc_c1[-1],
+            acc_c2o[-1],
+            acc_c2s[-1],
+            float(rc2s["byz_accept_mean"]),
+        )
+
+    fig, (ax_wire, ax_acc) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.12, 1.0]})
+    fs.light_grid(ax_wire, "y")
+    fs.light_grid(ax_acc, "y")
+
+    x = np.arange(len(specs), dtype=float)
+    bw = 0.18
+    wire_series = [
+        (-0.30, np.array(w_u), fs.PALETTE["red_2"], "FP32 Unscreened"),
+        (-0.10, np.array(w_c1), fs.PALETTE["blue_secondary"], "C1: CountSketch Screen"),
+        (+0.10, np.array(w_c2o), fs.PALETTE["green_3"], "C2: 4-bit EF Only"),
+        (+0.30, np.array(w_c2s), fs.PALETTE["blue_main"], "C2: Sketch + 4-bit EF"),
+    ]
+    for offset, vals, col, lbl in wire_series:
+        ax_wire.bar(x + offset, vals, width=bw, color=col, edgecolor="black", linewidth=1.5, label=lbl, zorder=3)
+
+    for xi, c2v, c2o_v, sv in zip(x, w_c2s, w_c2o, sav_c2s):
+        y_lbl = c2v + 6.5 if c2v >= c2o_v - 2.0 else c2o_v + 6.5
+        ax_wire.text(
+            xi + 0.31,
+            y_lbl,
+            f"-{sv:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+
+    ax_wire.set_xticks(x)
+    ax_wire.set_xticklabels([lbl for _, lbl in specs], fontsize=11.0)
+    ax_wire.set_ylabel("Received traffic / round (MB)")
+    ax_wire.set_title("(a) 20-Peer Wire Traffic (rxdelta, 5 Attacks)", pad=10, fontweight="bold")
+    ax_wire.set_xlim(-0.50, len(specs) - 0.34)
+    ax_wire.set_ylim(0, max(w_u) * 1.28)
+    ax_wire.legend(loc="upper right", ncol=2, fontsize=9.4, columnspacing=1.0, handletextpad=0.5)
+
+    y_bot = 85.0
+    acc_series = [
+        (-0.30, np.array(acc_u), np.array(std_u), fs.PALETTE["red_2"], "FP32 Unscreened"),
+        (-0.10, np.array(acc_c1), np.array(std_c1), fs.PALETTE["blue_secondary"], "C1: CountSketch Screen"),
+        (+0.10, np.array(acc_c2o), np.array(std_c2o), fs.PALETTE["green_3"], "C2: 4-bit EF Only"),
+        (+0.30, np.array(acc_c2s), np.array(std_c2s), fs.PALETTE["blue_main"], "C2: Sketch + 4-bit EF"),
+    ]
+    for offset, vals, errs, col, lbl in acc_series:
+        ax_acc.bar(
+            x + offset,
+            vals - y_bot,
+            bottom=y_bot,
+            yerr=errs,
+            width=bw,
+            color=col,
+            edgecolor="black",
+            linewidth=1.5,
+            error_kw={"ecolor": "black", "elinewidth": 1.2, "capsize": 2.5},
+            label=lbl,
+            zorder=3,
+        )
+
+    ax_acc.set_xticks(x)
+    ax_acc.set_xticklabels([lbl for _, lbl in specs], fontsize=11.0)
+    ax_acc.set_ylabel("Final Benign Peer Accuracy (%)")
+    ax_acc.set_title("(b) 20-Peer Per-Peer Accuracy (3 Seeds, Mean ± Std)", pad=10, fontweight="bold")
+    ax_acc.set_xlim(-0.50, len(specs) - 0.36)
+    ax_acc.set_ylim(y_bot, 94.8)
+    ax_acc.legend(loc="upper right", ncol=2, fontsize=9.4, columnspacing=1.0, handletextpad=0.5)
+
+    top = fs.header(
+        fig,
+        "Full 20-Peer 50k CountSketch + 4-Bit EF Bandwidth and Convergence",
+        f"{gpus_per_job}x {gpu_name} ({node}, {total_runs} quant_50k runs, ResNet-18, 2,500 images/peer, 25 rounds, 3 seeds)",
+    )
+    bot = fs.footnote(
+        fig,
+        (
+            f"Panel (a): Sketch + 4-bit EF cuts 20-peer rxdelta traffic by {min(sav_c2s):.1f}-{max(sav_c2s):.1f}% "
+            f"({min(w_c2s):.1f}-{max(w_c2s):.1f} vs. {min(w_u):.1f}-{max(w_u):.1f} MB/r), holding 0.0% Byz accept on random_noise and sketch_spoof."
+        ),
+        (
+            f"Panel (b): Final Acc reaches {min(acc_c2s):.2f}-{max(acc_c2s):.2f}% across all 5 attacks "
+            f"(no attack: {acc_c2s[0]:.2f}% vs. {acc_c1[0]:.2f}% C1 FP32 at {w_c1[0] / w_c2s[0]:.1f}x smaller wire traffic)."
+        ),
+    )
+    fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.18)
+    fs.save(fig, out_dir, "fig12-phase2-octave-50k-quant")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
     data_phase2: Annotated[Path, typer.Option(help="Committed Phase 2 multi-node V100 screening JSON dataset.")] = Path("report/data/phase2_v100_screening_2node.json"),
-    data_octave: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave JSON dataset.")] = Path("report/data/phase2_octave_50k_3seed.json"),
+    data_octave: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave screening JSON dataset.")] = Path("report/data/phase2_octave_50k_3seed.json"),
     data_quant: Annotated[Path, typer.Option(help="Committed Phase 2 multi-node V100 4-bit quantization JSON dataset.")] = Path("report/data/phase2_v100_quant_2node.json"),
+    data_octave_quant: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave 4-bit quantization JSON dataset.")] = Path("report/data/phase2_octave_quant_50k_3seed.json"),
     out_dir: Annotated[Path, typer.Option(help="Output directory for PNG and header-free PDF figures.")] = Path("report/figures"),
     log_level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], typer.Option(help="Minimum loguru log level.")] = "INFO",
 ) -> None:
@@ -1072,6 +1250,7 @@ def plot_cli(
     p2_data = json.loads(data_phase2.read_text(encoding="utf-8"))
     octave_data = json.loads(data_octave.read_text(encoding="utf-8"))
     q_data = json.loads(data_quant.read_text(encoding="utf-8"))
+    octave_quant_data = json.loads(data_octave_quant.read_text(encoding="utf-8"))
 
     fs.apply("compact")
     plot_phase2_wire_savings(p2_data, out_dir)
@@ -1079,6 +1258,7 @@ def plot_cli(
     plot_phase2_octave_50k(octave_data, out_dir)
     plot_phase2_quant_wire_savings(p2_data, q_data, out_dir)
     plot_phase2_quant_ethernet_speedup(p1_data, p2_data, q_data, out_dir)
+    plot_phase2_octave_quant_50k(octave_data, octave_quant_data, out_dir)
 
 
 def main() -> None:

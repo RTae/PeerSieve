@@ -7,7 +7,7 @@ This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., 
 | [report/phase1/reproduce_report.md](report/phase1/reproduce_report.md) | TrustGraph-DFL reproduction results, accuracy and FPR gaps, and figures (`fig1`–`fig4`) |
 | [report/phase1/motivation_report.md](report/phase1/motivation_report.md) | Real multi-node V100 `1 Gb/s` Ethernet bandwidth and round-time bottlenecks (`fig5`, `fig6`) |
 | [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening on V100 Ethernet and 20-peer 50k `octave` (`fig7`–`fig9`) |
-| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | 4-bit block compression with residual error feedback on V100 Ethernet (`fig10`, `fig11`) |
+| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | 4-bit block compression and CountSketch + 4-bit EF on V100 Ethernet and 20-peer 50k `octave` (`fig10`–`fig12`) |
 | [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md) | Full 50k/10k suites, Slurm commands, and figure reproduction steps |
 
 ## Quick start
@@ -57,7 +57,7 @@ Every completed run writes four files inside its output directory:
 # Log a Markdown summary table for any output folder (add --out table.md to save it)
 uv run python -m experiments.phase1.summarize outputs/phase1_smoke --title "Smoke Check"
 
-# Rebuild all 6 Phase 1 figures (`fig1`–`fig6`) and 5 Phase 2 figures (`fig7`–`fig11`) in report/figures/ from report/data/
+# Rebuild all 6 Phase 1 figures (`fig1`–`fig6`) and 6 Phase 2 figures (`fig7`–`fig12`) in report/figures/ from report/data/
 uv run python -m experiments.phase1.plot_figures
 uv run python -m experiments.phase2.plot_figures
 ```
@@ -172,7 +172,7 @@ uv run python -m experiments.phase1.summarize outputs/phase1_50k \
 
 ### 3. Figure builders (`experiments.phase1.plot_figures` and `experiments.phase2.plot_figures`)
 
-Reads the committed JSON datasets under `report/data/` and writes all 11 PNG (300 dpi) and header-free PDF figures (`fig1`–`fig6` from Phase 1, `fig7`–`fig11` from Phase 2) to `report/figures/`.
+Reads the committed JSON datasets under `report/data/` and writes all 12 PNG (300 dpi) and header-free PDF figures (`fig1`–`fig6` from Phase 1, `fig7`–`fig12` from Phase 2) to `report/figures/`.
 
 ```bash
 uv run python -m experiments.phase1.plot_figures \
@@ -186,6 +186,7 @@ uv run python -m experiments.phase2.plot_figures \
   --data-phase2 report/data/phase2_v100_screening_2node.json \
   --data-octave report/data/phase2_octave_50k_3seed.json \
   --data-quant report/data/phase2_v100_quant_2node.json \
+  --data-octave-quant report/data/phase2_octave_quant_50k_3seed.json \
   --out-dir report/figures
 ```
 
@@ -286,7 +287,7 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 │   └── transport.py                # PeerTransport, LocalTransport, TcpPeerTransport, TCP benchmark
 ├── experiments/
 │   ├── phase1/                     # Reproduction CLI, suites, summarize, figstyle/figroles, Slurm runner
-│   └── phase2/                     # Screening and 4-bit compression suites, Phase 2 CLI runner, Fig. 7–11 plotter
+│   └── phase2/                     # Screening and 4-bit compression suites, Phase 2 CLI runner, Fig. 7–12 plotter
 ├── tests/
 │   ├── src/                        # Unit and integration tests mirroring src/
 │   ├── experiments/phase1/         # Phase 1 CLI, suite, summary, and figure tests
@@ -294,10 +295,10 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 └── report/
     ├── phase1/                     # TrustGraph-DFL reproduction and V100 motivation reports
     ├── phase2/
-    │   ├── quantization_report.md  # Phase 2 4-bit block compression + error feedback V100 report
+    │   ├── quantization_report.md  # Phase 2 4-bit block compression + EF V100 and 50k report
     │   └── screening_report.md     # Phase 2 CountSketch screening V100 and 50k report
     ├── data/                       # Committed 50k, FPR, V100 screening/quant, and Phase 2 octave JSON datasets
-    └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig1`–`fig11`)
+    └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig1`–`fig12`)
 ```
 
 ## Development

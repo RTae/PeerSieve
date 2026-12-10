@@ -1,13 +1,13 @@
 # Experiment reproduction guide
 
-This guide gives the commands to reproduce the Phase 1 TrustGraph-DFL CIFAR-10 experiments, the Phase 2 PeerSieve pre-transfer CountSketch screening and 4-bit block compression experiments, the multi-node `1 Gb/s` Ethernet measurements, the summary tables, and all eleven figures. It uses the Typer CLI and layered configuration documented in [README.md](../../README.md).
+This guide gives the commands to reproduce the Phase 1 TrustGraph-DFL CIFAR-10 experiments, the Phase 2 PeerSieve pre-transfer CountSketch screening and 4-bit block compression experiments, the multi-node `1 Gb/s` Ethernet measurements, the summary tables, and all twelve figures. It uses the Typer CLI and layered configuration documented in [README.md](../../README.md).
 
 | Target report | Data source | Figures |
 |---|---|---|
 | [reproduce_report.md](../../report/phase1/reproduce_report.md) | [phase1_paper_match_50k_3seed.json](../../report/data/phase1_paper_match_50k_3seed.json), [phase1_fpr_rxdelta.json](../../report/data/phase1_fpr_rxdelta.json) | `fig1` to `fig4` |
 | [motivation_report.md](../../report/phase1/motivation_report.md) | [phase1_v100_distributed_2node.json](../../report/data/phase1_v100_distributed_2node.json) | `fig5`, `fig6` |
 | [screening_report.md](../../report/phase2/screening_report.md) | [phase2_v100_screening_2node.json](../../report/data/phase2_v100_screening_2node.json), [phase2_octave_50k_3seed.json](../../report/data/phase2_octave_50k_3seed.json) | `fig7` to `fig9` |
-| [quantization_report.md](../../report/phase2/quantization_report.md) | [phase2_v100_quant_2node.json](../../report/data/phase2_v100_quant_2node.json) | `fig10`, `fig11` |
+| [quantization_report.md](../../report/phase2/quantization_report.md) | [phase2_v100_quant_2node.json](../../report/data/phase2_v100_quant_2node.json), [phase2_octave_quant_50k_3seed.json](../../report/data/phase2_octave_quant_50k_3seed.json) | `fig10` to `fig12` |
 
 ## Step 1. Set up the environment and offline caches
 
@@ -168,7 +168,7 @@ srun -p open --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres=gpu:v100:1 --time=0
   ~/venvs/peersieve-v100/bin/python -m experiments.phase2.run distributed \
   --preset resnet18_50k --device cuda --no-download --n-nodes 4 \
   --topology random --set er_p=1.0 --attack model_poison --byzantine-frac 0.25 \
-  --delta-mode receiver --sketch --sketch-verify --quant --quant-ef \
+  --delta-mode receiver --sketch --quant --quant-ef \
   --dist-iface enp68s0f0 --seed 42 --output-root outputs/phase2_v100_quant/4p_mp_rxdelta_sketch_q4_ef
 ```
 
@@ -182,7 +182,7 @@ uv run python -m experiments.phase1.summarize outputs/phase1_50k \
   --out outputs/phase1_50k/summary_table.md
 ```
 
-Regenerate all 300 dpi PNG and header-free PDF figures (`fig1` to `fig6` in Phase 1; `fig7` to `fig11` in Phase 2) from the committed JSON datasets in [report/data/](../../report/data/), then confirm no header or footnote text appears in the exported PDFs:
+Regenerate all 300 dpi PNG and header-free PDF figures (`fig1` to `fig6` in Phase 1; `fig7` to `fig12` in Phase 2) from the committed JSON datasets in [report/data/](../../report/data/), then confirm no header or footnote text appears in the exported PDFs:
 
 ```bash
 uv run python -m experiments.phase1.plot_figures
