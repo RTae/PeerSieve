@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import queue
 import socket
+import struct
 import threading
 
 import pytest
@@ -57,6 +58,16 @@ def test_socket_framing_json_tensor_and_eof() -> None:
     finally:
         s_a.close()
         s_b.close()
+
+    # Reject non-4-byte-aligned wire frames before allocating an FP32 tensor.
+    s_bad_a, s_bad_b = socket.socketpair()
+    try:
+        s_bad_a.sendall(struct.pack("!Q", 6) + b"\x00" * 6)
+        with pytest.raises(ValueError, match="4-byte aligned"):
+            recv_tensor_frame(s_bad_b)
+    finally:
+        s_bad_a.close()
+        s_bad_b.close()
 
 
 def test_tcp_peer_transport_primitives_over_socketpair() -> None:

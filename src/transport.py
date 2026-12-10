@@ -325,6 +325,8 @@ def recv_tensor_frame(conn: socket.socket) -> torch.Tensor:
     hdr = bytearray(8)
     recv_exact(conn, memoryview(hdr))
     n_bytes = struct.unpack("!Q", hdr)[0]
+    if n_bytes % 4 != 0:
+        raise ValueError(f"Expected 4-byte aligned tensor frame, got {n_bytes} bytes.")
     out = torch.empty(n_bytes // 4, dtype=torch.float32)
     recv_exact(conn, memoryview(out.view(torch.uint8).numpy()))
     return out

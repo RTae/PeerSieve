@@ -433,7 +433,11 @@ def test_peer_quant_compression_shadow_ef_and_verify() -> None:
                 assert comp[0].numel() == 2 * q.wire_bytes(s_node.param_count)
                 rx_wire = {1: comp[0]}
                 decompressed, _ = r_node.decompress_from_neighbors(rx_wire, q, send_both_vectors=True)
-                assert torch.equal(s_node._tx_shadow[0], r_node._rx_shadow[1])
+                if q.error_feedback:
+                    assert torch.equal(s_node._tx_shadow[0], r_node._rx_shadow[1])
+                else:
+                    assert s_node._tx_shadow == {}
+                    assert torch.equal(s_node._tx_exact_last[0], cur_model)
                 if rnd == 3:
                     assert torch.equal(decompressed[1].post_model, r_node._rx_shadow[1])
             else:
@@ -481,4 +485,58 @@ def test_peer_quant_compression_shadow_ef_and_verify() -> None:
     assert 1 in dec and res.neighbor_weights[1] > 0.99
     assert res.verify_rejected_ids == {3}
     assert rx.build_serve_map(sk_cfg, round_idx=1)[3] is False
+
+
+def test_peer_sender_quant_ef_verify_passes_across_skipped_round_and_lr_decay() -> None:
+    torch.manual_seed(21)
+    rx = _make_peer(0, [1], is_byzantine=False)
+    tx = _make_peer(1, [0], is_byzantine=False)
+    shared_init = rx.model_vec.clone()
+    rx.model_vec.copy_(shared_init)
+    tx.model_vec.copy_(shared_init)
+
+    gen = torch.Generator().manual_seed(21)
+    step = rx.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+
+    q_ef = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True, verify_tol_floor=0.25)
+    sk_cfg = SketchConfig(enabled=True, rows=5, width=4096, margin=0.0, verify=True, verify_tol=1e-3, seed=7)
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="sender", trustgraph_score_threshold=0.0)
+    rx.init_quant_state(shared_init, q_ef)
+    tx.init_quant_state(shared_init, q_ef)
+
+    # Round 0 transmits, round 1 is skipped, round 2 has 12.5x smaller LR decay step.
+    cur = shared_init.clone()
+    for rnd, scale, targets in ((0, -0.2, [0]), (1, -0.2, []), (2, -0.2 / 12.5, [0])):
+        upd = scale * step.val_grad
+        cur = cur + upd
+        payload = PeerPayload(sender_id=1, post_model=cur, update=upd)
+        sk_out, _ = tx.compute_outgoing_sketch(payload, "sender", sk_cfg, round_idx=rnd)
+        comp, _ = tx.compress_for_neighbors(targets, payload, q_ef, send_both_vectors=True)
+        if targets:
+            dec, _ = rx.decompress_from_neighbors({1: comp[0]}, q_ef, send_both_vectors=True)
+            res, _ = rx.aggregate_received(
+                step,
+                dec,
+                agg_cfg,
+                attack_name="none",
+                sketch_cfg=sk_cfg,
+                neighbor_sketches={1: sk_out},
+                est_scores={1: 0.9},
+                round_idx=rnd,
+                quant_cfg=q_ef,
+            )
+            assert res is not None
+            assert res.verify_rejected_ids == set()
+            assert res.neighbor_weights[1] > 0.99
 

@@ -167,6 +167,14 @@ def run_distributed_peer(
     atk_cfg = run_cfg.attack_config()
     sketch_cfg = run_cfg.sketch_config()
     quant_cfg = run_cfg.quant_config()
+    byz_frac_eff = 0.0 if run_cfg.attack == "none" else run_cfg.byzantine_frac
+    byzantine_ids = select_byzantine_nodes(world_size, byz_frac_eff, seed=run_cfg.seed + 1000)
+    benign_ids = [i for i in range(world_size) if i not in byzantine_ids]
+    if not benign_ids:
+        raise ValueError(
+            f"Configuration selects {len(byzantine_ids)}/{world_size} Byzantine peers "
+            f"(byzantine_frac={byz_frac_eff}); at least 1 benign peer is required."
+        )
     if init_vec is None:
         seed_everything(run_cfg.seed)
     device = _resolve_rank_device(run_cfg.device, local_rank)
@@ -191,9 +199,6 @@ def run_distributed_peer(
         ws_p=run_cfg.ws_p,
         seed=run_cfg.seed,
     )
-    byz_frac_eff = 0.0 if run_cfg.attack == "none" else run_cfg.byzantine_frac
-    byzantine_ids = select_byzantine_nodes(world_size, byz_frac_eff, seed=run_cfg.seed + 1000)
-    benign_ids = [i for i in range(world_size) if i not in byzantine_ids]
     topo_info = topology_summary(graph, byzantine_ids)
 
     neighbors = list(graph.neighbors(rank))
@@ -617,6 +622,11 @@ def run_distributed_peer(
                 if run_cfg.verbose:
                     scr = summary["system_metrics"].get("screening_metrics")
                     comp = summary["system_metrics"].get("compression_metrics")
+                    waste_part = (
+                        ""
+                        if scr is not None
+                        else f" waste={float(summary['system_metrics']['wasted_transfer_pct']):.1f}%"
+                    )
                     extra = (
                         f" bw_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
                         if scr is not None
@@ -625,13 +635,13 @@ def run_distributed_peer(
                     if comp is not None:
                         extra += f" comp={float(comp['compression_ratio']):.2f}x tot_saved={float(comp['total_bandwidth_saved_pct']):.1f}%"
                     log.success(
-                        "Finished distributed run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}% waste={:.1f}%{} nan={}",
+                        "Finished distributed run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}%{}{} nan={}",
                         float(summary["total_wall_sec"]),
                         100.0 * float(summary["final_benign_test_acc_mean"]),
                         100.0 * float(summary["final_consensus_test_acc"]),
                         100.0 * float(summary["fpr_cumulative"]),
                         100.0 * float(summary["byz_accept_cumulative"]),
-                        float(summary["system_metrics"]["wasted_transfer_pct"]),
+                        waste_part,
                         extra,
                         had_nan,
                     )

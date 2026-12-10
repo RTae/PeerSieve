@@ -67,6 +67,16 @@ def method_label(cfg: dict[str, object]) -> str:
     bep = int(cfg.get("byz_local_epochs", 0))
     if bep > 0:
         extra.append(f"bep={bep}")
+    rounds = int(cfg.get("rounds", 200))
+    if rounds != 200:
+        extra.append(f"r={rounds}")
+    lr = float(cfg.get("lr", 0.01))
+    if abs(lr - 0.01) > 1e-12:
+        extra.append(f"lr={lr:g}")
+    if str(cfg.get("attack", "none")) in {"model_poison", "sketch_spoof"}:
+        poison_lambda = float(cfg.get("poison_lambda", 10.0))
+        if abs(poison_lambda - 10.0) > 1e-9:
+            extra.append(f"lam={poison_lambda:g}")
     bs = int(cfg.get("batch_size", 64))
     if bs != 64:
         extra.append(f"bs={bs}")
@@ -99,6 +109,10 @@ def method_label(cfg: dict[str, object]) -> str:
                 parts.append(f"m={margin:g}")
             if not cfg.get("sketch_verify", True):
                 parts.append("noverify")
+            else:
+                vtol = float(cfg.get("sketch_verify_tol", 1e-3))
+                if abs(vtol - 1e-3) > 1e-12:
+                    parts.append(f"vt={vtol:g}")
             qr = int(cfg.get("sketch_quarantine_rounds", 10))
             if qr != 10:
                 parts.append(f"q={qr}")
@@ -118,6 +132,9 @@ def method_label(cfg: dict[str, object]) -> str:
                 parts.append(f"b={bsize}")
             if not cfg.get("quant_error_feedback", True):
                 parts.append("noef")
+            qvt = float(cfg.get("quant_verify_tol_floor", 0.25))
+            if abs(qvt - 0.25) > 1e-9:
+                parts.append(f"qvt={qvt:g}")
         thresh = float(cfg.get("trustgraph_score_threshold", 0.0))
         if abs(thresh) > 1e-9:
             parts.append(f"t={thresh:g}")

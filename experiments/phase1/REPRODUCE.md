@@ -1,11 +1,13 @@
 # Experiment reproduction guide
 
-This guide gives the commands to reproduce the CIFAR-10 TrustGraph-DFL experiments, the multi-node `1 Gb/s` Ethernet measurements, the summary tables, and all six figures. It uses the Typer CLI and layered configuration documented in [README.md](../../README.md).
+This guide gives the commands to reproduce the Phase 1 TrustGraph-DFL CIFAR-10 experiments, the Phase 2 PeerSieve pre-transfer CountSketch screening and 4-bit block compression experiments, the multi-node `1 Gb/s` Ethernet measurements, the summary tables, and all eleven figures. It uses the Typer CLI and layered configuration documented in [README.md](../../README.md).
 
 | Target report | Data source | Figures |
 |---|---|---|
 | [reproduce_report.md](../../report/phase1/reproduce_report.md) | [phase1_paper_match_50k_3seed.json](../../report/data/phase1_paper_match_50k_3seed.json), [phase1_fpr_rxdelta.json](../../report/data/phase1_fpr_rxdelta.json) | `fig1` to `fig4` |
 | [motivation_report.md](../../report/phase1/motivation_report.md) | [phase1_v100_distributed_2node.json](../../report/data/phase1_v100_distributed_2node.json) | `fig5`, `fig6` |
+| [screening_report.md](../../report/phase2/screening_report.md) | [phase2_v100_screening_2node.json](../../report/data/phase2_v100_screening_2node.json), [phase2_octave_50k_3seed.json](../../report/data/phase2_octave_50k_3seed.json) | `fig7` to `fig9` |
+| [quantization_report.md](../../report/phase2/quantization_report.md) | [phase2_v100_quant_2node.json](../../report/data/phase2_v100_quant_2node.json) | `fig10`, `fig11` |
 
 ## Step 1. Set up the environment and offline caches
 
@@ -90,7 +92,7 @@ sbatch -p a100 -A a100 --nodes=1 --nodelist=octave --gres=gpu:a100:8 \
   --cpus-per-task=32 --mem=128G --time=00:45:00 \
   --open-mode=append --output=logs/%x-%j.out \
   experiments/phase1/slurm_run.sh suite \
-  --suite paper_resnet18_50k --dataset cifar10 --no-download --eval-every 5 \
+  --suite paper_resnet18_50k --dataset cifar10 --eval-every 5 \
   --seeds 42,43,44 --skip-existing --output-root outputs/phase1_50k
 ```
 
@@ -110,7 +112,7 @@ sbatch -p a100 -A a100 --nodes=1 --nodelist=octave --gres=gpu:a100:8 \
   --cpus-per-task=32 --mem=128G --time=00:15:00 \
   --open-mode=append --output=logs/%x-%j.out \
   experiments/phase1/slurm_run.sh distributed \
-  --preset resnet18_50k --no-download --n-nodes 8 --topology random \
+  --preset resnet18_50k --n-nodes 8 --topology random \
   --attack model_poison --byzantine-frac 0.25 --rounds 5 --seed 42 \
   --output-root outputs/phase1_dist_smoke
 ```
@@ -137,7 +139,40 @@ srun -p open --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres=gpu:v100:1 --time=0
 
 To reproduce all 8 runs in [phase1_v100_distributed_2node.json](../../report/data/phase1_v100_distributed_2node.json), change `--delta-mode sender` to `--delta-mode receiver` and vary `--attack` across `none`, `label_flip_all --set byz_local_epochs=2`, and `random_noise`. To measure raw inter-node TCP goodput without GPU training, run `experiments.phase1.run transfer-bench` across two nodes with `--role auto`.
 
-## Step 5. Summarize results, rebuild figures, and verify PDFs
+## Step 5. Reproduce Phase 2 screening and 4-bit compression results
+
+[experiments/phase2/suites.py](../phase2/suites.py) and [experiments/phase2/run.py](../phase2/run.py) define the Phase 2 suites evaluated in [screening_report.md](../../report/phase2/screening_report.md) and [quantization_report.md](../../report/phase2/quantization_report.md). Run `uv run python -m experiments.phase2.run list-suites` to inspect registered suites, or pass `RUN_MODULE=experiments.phase2.run` to [slurm_run.sh](slurm_run.sh) (after explicit Slurm approval) for sharded 50k sweeps on `octave`:
+
+```bash
+# Inspect Phase 2 suites and run a local CPU smoke check
+uv run python -m experiments.phase2.run list-suites
+uv run python -m experiments.phase2.run suite \
+  --suite screening_smoke --dataset synthetic --rounds 3 --eval-every 0 \
+  --device cpu --seeds 42 --output-root outputs/phase2_smoke
+
+# Sharded 20-peer 50k CountSketch screening and margin sweeps on octave (scripts add --no-download)
+mkdir -p logs
+RUN_MODULE=experiments.phase2.run sbatch -p a100 -A a100 --nodes=1 --nodelist=octave --gres=gpu:a100:4 \
+  --cpus-per-task=16 --mem=128G --time=00:45:00 \
+  --open-mode=append --output=logs/%x-%j.out \
+  experiments/phase1/slurm_run.sh suite \
+  --suite screening_50k --dataset cifar10 --eval-every 5 \
+  --seeds 42,43,44 --skip-existing --output-root outputs/phase2_octave_50k
+```
+
+Switch `--suite` to `screening_50k_sender`, `screening_margin_sweep`, or `quant_50k` for the remaining 20-peer 50k grids. For multi-node `ja3` + `ja4` Ethernet timing, run `experiments.phase2.run distributed` with `--sketch` (Contribution 1) or `--sketch --quant --quant-ef` (Contribution 2):
+
+```bash
+# Multi-node 4-peer V100 run with CountSketch screening + 4-bit residual error feedback
+srun -p open --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres=gpu:v100:1 --time=00:10:00 \
+  ~/venvs/peersieve-v100/bin/python -m experiments.phase2.run distributed \
+  --preset resnet18_50k --device cuda --no-download --n-nodes 4 \
+  --topology random --set er_p=1.0 --attack model_poison --byzantine-frac 0.25 \
+  --delta-mode receiver --sketch --sketch-verify --quant --quant-ef \
+  --dist-iface enp68s0f0 --seed 42 --output-root outputs/phase2_v100_quant/4p_mp_rxdelta_sketch_q4_ef
+```
+
+## Step 6. Summarize results, rebuild figures, and verify PDFs
 
 Aggregate any completed run tree into Markdown tables (and optional JSON) with `summarize`:
 
@@ -147,10 +182,11 @@ uv run python -m experiments.phase1.summarize outputs/phase1_50k \
   --out outputs/phase1_50k/summary_table.md
 ```
 
-Regenerate all six 300 dpi PNG and header-free PDF figures from the committed JSON datasets in [report/data/](../../report/data/), then confirm no header or footnote text appears in the exported PDFs:
+Regenerate all 300 dpi PNG and header-free PDF figures (`fig1` to `fig6` in Phase 1; `fig7` to `fig11` in Phase 2) from the committed JSON datasets in [report/data/](../../report/data/), then confirm no header or footnote text appears in the exported PDFs:
 
 ```bash
 uv run python -m experiments.phase1.plot_figures
+uv run python -m experiments.phase2.plot_figures
 
 # Verify exported PDFs are header-free and footnote-free
 for pdf in report/figures/*.pdf; do

@@ -515,3 +515,67 @@ def test_register_and_discover_peers_coord_cleanup_and_download_lock(
     with pytest.raises(OSError, match="dial fail"):
         run_distributed_peer(cfg_fail, 0, 1, 0, init_vec=shared_init, base_port=29820)
     assert not list((tmp_path / "owned_fail").glob("coord_*"))
+
+
+def test_distributed_rejects_zero_benign_peers(tmp_path: Path) -> None:
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=2,
+        samples_per_node=20,
+        rounds=1,
+        model_name="cnn2x2",
+        attack="model_poison",
+        byzantine_frac=1.0,
+        device="cpu",
+        output_dir=str(tmp_path / "zero_benign"),
+        verbose=False,
+    )
+    with pytest.raises(ValueError, match="at least 1 benign peer"):
+        run_distributed_peer(cfg, rank=0, world_size=2, local_rank=0)
+
+
+def test_distributed_combined_sketch_quant_peer_refused_socketpair(tmp_path: Path) -> None:
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=80,
+        alpha_dir=0.05,
+        val_split="local",
+        rounds=5,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.0,
+        attack="none",
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=-0.05,
+        sketch_enabled=True,
+        sketch_rows=5,
+        sketch_width=4096,
+        sketch_margin=0.0,
+        sketch_verify=True,
+        sketch_quarantine_rounds=4,
+        sketch_quarantine_streak=1,
+        sketch_reciprocal=True,
+        quant_enabled=True,
+        quant_block_size=64,
+        quant_error_feedback=True,
+        quant_verify_tol_floor=0.25,
+        device="cpu",
+        eval_every=5,
+        seed=7,
+        output_dir=str(tmp_path / "dist_sq_peer_refused"),
+        verbose=False,
+    )
+    summary = _run_socketpair_distributed_case(cfg)
+    assert summary["had_nan"] is False
+    sm = summary["system_metrics"]
+    scr = sm["screening_metrics"]
+    cm = sm["compression_metrics"]
+    assert int(scr["peer_refused_edges"]) > 0
+    assert int(scr["verify_rejected_edges"]) == 0
+    assert float(cm["total_bandwidth_saved_pct"]) > 75.0

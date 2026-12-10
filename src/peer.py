@@ -118,7 +118,6 @@ class PeerNode:
         self._tx_shadow: dict[int, torch.Tensor] = {}
         self._rx_shadow: dict[int, torch.Tensor] = {}
         self._tx_exact_last: dict[int, torch.Tensor] = {}
-        self._tx_update_err: dict[int, torch.Tensor] = {}
 
     def init_quant_state(self, init_vec: torch.Tensor, quant_cfg: QuantConfig) -> None:
         """Initialize per-neighbor 4-bit compression shadows and error-feedback state.
@@ -131,13 +130,13 @@ class PeerNode:
             None.
         """
         base = init_vec.detach().clone().to(self.device)
-        self._tx_shadow = {j: base.clone() for j in self.neighbors}
-        self._rx_shadow = {j: base.clone() for j in self.neighbors}
         if quant_cfg.error_feedback:
+            self._tx_shadow = {j: base.clone() for j in self.neighbors}
             self._tx_exact_last = {}
         else:
+            self._tx_shadow = {}
             self._tx_exact_last = {j: base.clone() for j in self.neighbors}
-        self._tx_update_err = {}
+        self._rx_shadow = {j: base.clone() for j in self.neighbors}
 
     @property
     def param_count(self) -> int:
@@ -463,17 +462,13 @@ class PeerNode:
         for j in target_ids:
             base = self._tx_shadow[j] if quant_cfg.error_feedback else self._tx_exact_last[j]
             w_post, q_post = quantize_pack_4bit(payload.post_model - base, quant_cfg)
-            self._tx_shadow[j].add_(q_post)
-            if not quant_cfg.error_feedback:
+            if quant_cfg.error_feedback:
+                self._tx_shadow[j].add_(q_post)
+            else:
                 self._tx_exact_last[j].copy_(payload.post_model)
             if send_both_vectors:
-                if quant_cfg.error_feedback:
-                    err = self._tx_update_err.get(j)
-                    u_in = payload.update if err is None else (payload.update + err)
-                    w_upd, q_upd = quantize_pack_4bit(u_in, quant_cfg)
-                    self._tx_update_err[j] = u_in - q_upd
-                else:
-                    w_upd, _ = quantize_pack_4bit(payload.update, quant_cfg)
+                # Single-round update vectors are never error-accumulated across skipped rounds.
+                w_upd, _ = quantize_pack_4bit(payload.update, quant_cfg)
                 compressed[j] = torch.cat([w_post, w_upd], dim=0)
             else:
                 compressed[j] = w_post

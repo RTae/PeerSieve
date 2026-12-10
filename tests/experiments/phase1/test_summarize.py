@@ -36,6 +36,30 @@ def test_method_label_and_mean_std_formatting() -> None:
     assert _format_mean_std(91.234, 0.5, seeds=1) == "91.23"
     assert _format_mean_std(91.234, 0.5, seeds=3) == "91.23 ± 0.50"
 
+    base_p2 = {
+        "aggregator": "trustgraph",
+        "val_grad_sign": "descent",
+        "trustgraph_clip_norm": True,
+        "trustgraph_clip_mode": "model",
+        "trustgraph_delta_mode": "receiver",
+        "sketch_enabled": True,
+        "sketch_verify": True,
+        "quant_enabled": True,
+        "quant_bits": 4,
+        "attack": "model_poison",
+        "rounds": 25,
+        "lr": 0.02,
+        "poison_lambda": 20.0,
+        "sketch_verify_tol": 0.05,
+        "quant_verify_tol_floor": 0.1,
+    }
+    lbl_custom = method_label(base_p2)
+    assert "vt=0.05" in lbl_custom
+    assert "qvt=0.1" in lbl_custom
+    assert "[r=25,lr=0.02,lam=20]" in lbl_custom
+    lbl_none = method_label({**base_p2, "attack": "none", "poison_lambda": 20.0})
+    assert "lam=" not in lbl_none
+
 
 def test_summarize_directory_deduplicates_and_counts_nans(tmp_path: Path) -> None:
     def _write_summary(rel: str, seed: int, acc: float, cons: float, fpr: float, nan_flag: bool) -> None:

@@ -84,12 +84,29 @@ def _extract_wire_series(
     return np.array(unscreened_l), np.array(payload_l), np.array(sketch_l), sav_l
 
 
-def _extract_timing_tuple(run: dict[str, object], *, screened: bool) -> tuple[float, float, float, float]:
-    """Extract (compute_sec, screen_sec, sketch_net_sec, payload_plus_copy_sec) for one run.
+def _v100_hardware_meta(data: dict[str, object]) -> tuple[str, str, int, int, str]:
+    """Extract hardware and NIC metadata strings from a V100 run summary JSON.
 
     Args:
-        run: Run summary dictionary.
-        screened: Whether this run uses Phase 2 screening breakdown fields.
+        data: Parsed V100 JSON dataset containing hardware and nodes fields.
+
+    Returns:
+        Tuple of (gpu_name, iface, speed_mbps, mtu, nodes_str).
+    """
+    hw = data.get("hardware", {})
+    gpu_name = str(hw.get("gpu", "Tesla V100-PCIE-16GB"))
+    iface = str(hw.get("interface", "enp68s0f0"))
+    speed = int(hw.get("link_speed_mbps", 1000))
+    mtu = int(hw.get("mtu", 1500))
+    nodes = "+".join(str(n) for n in data.get("nodes", ["ja3", "ja4"]))
+    return gpu_name, iface, speed, mtu, nodes
+
+
+def _extract_timing_tuple(run: dict[str, object]) -> tuple[float, float, float, float]:
+    """Extract (compute_sec, codec_and_screen_sec, sketch_net_sec, payload_plus_copy_sec) for one run.
+
+    Args:
+        run: Run summary dictionary from Phase 1, Contribution 1, or Contribution 2 JSON.
 
     Returns:
         Tuple of median per-peer seconds per round.
@@ -102,14 +119,29 @@ def _extract_timing_tuple(run: dict[str, object], *, screened: bool) -> tuple[fl
         + _median_val(sm, "agg_sec_per_peer")
     )
     copy_sec = _median_val(mt, "d2h_sec_per_peer") + _median_val(mt, "h2d_sec_per_peer")
-    if screened:
-        sc = sm.get("screening_metrics", {})
-        scr_sec = _median_val(sc, "sketch_sec_per_peer")
-        sk_net = _median_val(mt, "net_sketch_sec_per_peer")
-        pl_net = _median_val(mt, "net_payload_sec_per_peer")
-        return comp, scr_sec, sk_net, pl_net + copy_sec
-    net_sec = _median_val(mt, "net_sec_per_peer")
-    return comp, 0.0, 0.0, net_sec + copy_sec
+    sc = sm.get("screening_metrics", {})
+    cm = sm.get("compression_metrics", {})
+    scr_q_sec = _median_val(sc, "sketch_sec_per_peer") + _median_val(cm, "quant_sec_per_peer")
+    sk_net = _median_val(mt, "net_sketch_sec_per_peer")
+    pl_net = (
+        _median_val(mt, "net_payload_sec_per_peer")
+        if "net_payload_sec_per_peer" in mt
+        else _median_val(mt, "net_sec_per_peer")
+    )
+    return comp, scr_q_sec, sk_net, pl_net + copy_sec
+
+
+def _extract_three_part_timing(run: dict[str, object]) -> tuple[float, float, float]:
+    """Group timing components into (compute_sec, overhead_sec, payload_plus_copy_sec).
+
+    Args:
+        run: Run summary dictionary from Phase 1, Contribution 1, or Contribution 2 JSON.
+
+    Returns:
+        Tuple of median per-peer seconds per round.
+    """
+    comp, scr_q_sec, sk_net, pl_copy_sec = _extract_timing_tuple(run)
+    return comp, scr_q_sec + sk_net, pl_copy_sec
 
 
 def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
@@ -123,12 +155,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         None.
     """
     runs_by_label = {str(r["label"]): r for r in data["runs"]}
-    hw = data.get("hardware", {})
-    gpu_name = str(hw.get("gpu", "Tesla V100-PCIE-16GB"))
-    iface = str(hw.get("interface", "enp68s0f0"))
-    speed = hw.get("link_speed_mbps", 1000)
-    mtu = hw.get("mtu", 1500)
-    nodes = "+".join(str(n) for n in data.get("nodes", ["ja3", "ja4"]))
+    gpu_name, iface, speed, mtu, nodes = _v100_hardware_meta(data)
 
     fig, (ax_4p, ax_2p) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.55, 1.0]})
     fs.light_grid(ax_4p, "y")
@@ -270,12 +297,7 @@ def plot_phase2_ethernet_speedup(
     """
     p1_by_label = {str(r["label"]): r for r in p1_data["runs"]}
     p2_by_label = {str(r["label"]): r for r in p2_data["runs"]}
-    hw = p2_data.get("hardware", {})
-    gpu_name = str(hw.get("gpu", "Tesla V100-PCIE-16GB"))
-    iface = str(hw.get("interface", "enp68s0f0"))
-    speed = hw.get("link_speed_mbps", 1000)
-    mtu = hw.get("mtu", 1500)
-    nodes = "+".join(str(n) for n in p2_data.get("nodes", ["ja3", "ja4"]))
+    gpu_name, iface, speed, mtu, nodes = _v100_hardware_meta(p2_data)
 
     def _resolve(ref: str) -> dict[str, object]:
         """Resolve a prefixed Phase 1 or Phase 2 run reference to its summary dictionary.
@@ -305,8 +327,8 @@ def plot_phase2_ethernet_speedup(
     u4_c, u4_tx = [], []
     s4_c, s4_scr, s4_skn, s4_pln = [], [], [], []
     for un_ref, sc_lbl, _ in specs_4p:
-        uc, _, _, utx = _extract_timing_tuple(_resolve(un_ref), screened=False)
-        sc, sscr, sskn, spln = _extract_timing_tuple(p2_by_label[sc_lbl], screened=True)
+        uc, _, _, utx = _extract_timing_tuple(_resolve(un_ref))
+        sc, sscr, sskn, spln = _extract_timing_tuple(p2_by_label[sc_lbl])
         u4_c.append(uc)
         u4_tx.append(utx)
         s4_c.append(sc)
@@ -339,9 +361,9 @@ def plot_phase2_ethernet_speedup(
     rows_2p: list[tuple[str | None, str, tuple[float, float, float, float], tuple[float, float, float, float] | None]] = []
     ov_vals: list[float] = list((np.array(s4_scr) + np.array(s4_skn)).tolist())
     for un_ref, sc_lbl, _ in specs_2p:
-        scr_tuple = _extract_timing_tuple(p2_by_label[sc_lbl], screened=True)
+        scr_tuple = _extract_timing_tuple(p2_by_label[sc_lbl])
         ov_vals.append(scr_tuple[1] + scr_tuple[2])
-        un_tuple = _extract_timing_tuple(_resolve(un_ref), screened=False) if un_ref is not None else None
+        un_tuple = _extract_timing_tuple(_resolve(un_ref)) if un_ref is not None else None
         rows_2p.append((un_ref, sc_lbl, scr_tuple, un_tuple))
     ov_min = min(ov_vals)
     ov_max = max(ov_vals)
@@ -646,54 +668,6 @@ def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> Non
     fs.save(fig, out_dir, "fig9-phase2-octave-50k-screening")
 
 
-def _extract_quant_timing_tuple(run: dict[str, object]) -> tuple[float, float, float]:
-    """Extract (compute_sec, overhead_sec, payload_plus_copy_sec) for unscreened, C1, or C2 runs.
-
-    Args:
-        run: Run summary dictionary from Phase 1, Contribution 1, or Contribution 2 JSON.
-
-    Returns:
-        Tuple of median per-peer seconds per round.
-    """
-    sm = run["system_metrics"]
-    mt = sm["measured_transport_sec"]
-    comp = (
-        _median_val(sm, "train_sec_per_peer")
-        + _median_val(sm, "val_grad_sec_per_peer")
-        + _median_val(sm, "agg_sec_per_peer")
-    )
-    copy_sec = _median_val(mt, "d2h_sec_per_peer") + _median_val(mt, "h2d_sec_per_peer")
-    sc = sm.get("screening_metrics", {})
-    cm = sm.get("compression_metrics", {})
-    scr_sec = _median_val(sc, "sketch_sec_per_peer")
-    q_sec = _median_val(cm, "quant_sec_per_peer")
-    sk_net = _median_val(mt, "net_sketch_sec_per_peer")
-    pl_net = (
-        _median_val(mt, "net_payload_sec_per_peer")
-        if "net_payload_sec_per_peer" in mt
-        else _median_val(mt, "net_sec_per_peer")
-    )
-    return comp, scr_sec + q_sec + sk_net, pl_net + copy_sec
-
-
-def _quant_hardware_meta(data: dict[str, object]) -> tuple[str, str, int, int, str]:
-    """Extract hardware and NIC metadata strings from a V100 run summary JSON.
-
-    Args:
-        data: Parsed V100 JSON dataset containing hardware and nodes fields.
-
-    Returns:
-        Tuple of (gpu_name, iface, speed_mbps, mtu, nodes_str).
-    """
-    hw = data.get("hardware", {})
-    gpu_name = str(hw.get("gpu", "Tesla V100-PCIE-16GB"))
-    iface = str(hw.get("interface", "enp68s0f0"))
-    speed = int(hw.get("link_speed_mbps", 1000))
-    mtu = int(hw.get("mtu", 1500))
-    nodes = "+".join(str(n) for n in data.get("nodes", ["ja3", "ja4"]))
-    return gpu_name, iface, speed, mtu, nodes
-
-
 def plot_phase2_quant_wire_savings(
     p2_data: dict[str, object],
     q_data: dict[str, object],
@@ -711,7 +685,7 @@ def plot_phase2_quant_wire_savings(
     """
     p2_by_label = {str(r["label"]): r for r in p2_data["runs"]}
     q_by_label = {str(r["label"]): r for r in q_data["runs"]}
-    gpu_name, iface, speed, mtu, nodes = _quant_hardware_meta(q_data)
+    gpu_name, iface, speed, mtu, nodes = _v100_hardware_meta(q_data)
 
     fig, (ax_4p, ax_2p) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.6, 1.0]})
     fs.light_grid(ax_4p, "y")
@@ -869,7 +843,7 @@ def plot_phase2_quant_ethernet_speedup(
     p1_by_label = {str(r["label"]): r for r in p1_data["runs"]}
     p2_by_label = {str(r["label"]): r for r in p2_data["runs"]}
     q_by_label = {str(r["label"]): r for r in q_data["runs"]}
-    gpu_name, iface, speed, mtu, nodes = _quant_hardware_meta(q_data)
+    gpu_name, iface, speed, mtu, nodes = _v100_hardware_meta(q_data)
 
     def _resolve(ref: str) -> dict[str, object]:
         """Resolve a prefixed dataset reference to its run summary dictionary.
@@ -908,18 +882,26 @@ def plot_phase2_quant_ethernet_speedup(
 
     rows_4p: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], str]] = []
     ov_vals: list[float] = []
+    tcp_4p_vals: list[float] = []
+    tcp_4p_reds: list[float] = []
     for un_ref, c1_ref, c2_ref, _ in specs_4p:
-        u_t = _extract_quant_timing_tuple(_resolve(un_ref))
-        c1_t = _extract_quant_timing_tuple(_resolve(c1_ref))
-        c2_t = _extract_quant_timing_tuple(_resolve(c2_ref))
+        u_run = _resolve(un_ref)
+        c2_run = _resolve(c2_ref)
+        u_t = _extract_three_part_timing(u_run)
+        c1_t = _extract_three_part_timing(_resolve(c1_ref))
+        c2_t = _extract_three_part_timing(c2_run)
         rows_4p.append((u_t, c1_t, c2_t, c2_ref.split(":", 1)[1]))
         ov_vals.extend([c1_t[1], c2_t[1]])
+        u_net = _median_val(u_run["system_metrics"]["measured_transport_sec"], "net_sec_per_peer")
+        c2_net = _median_val(c2_run["system_metrics"]["measured_transport_sec"], "net_sec_per_peer")
+        tcp_4p_vals.append(c2_net)
+        tcp_4p_reds.append(100.0 * (u_net - c2_net) / max(u_net, 1e-9))
 
     rows_2p: list[tuple[tuple[float, float, float] | None, tuple[float, float, float] | None, tuple[float, float, float], str]] = []
     for un_ref, c1_ref, c2_ref, _ in specs_2p:
-        u_t = _extract_quant_timing_tuple(_resolve(un_ref)) if un_ref is not None else None
-        c1_t = _extract_quant_timing_tuple(_resolve(c1_ref)) if c1_ref is not None else None
-        c2_t = _extract_quant_timing_tuple(_resolve(c2_ref))
+        u_t = _extract_three_part_timing(_resolve(un_ref)) if un_ref is not None else None
+        c1_t = _extract_three_part_timing(_resolve(c1_ref)) if c1_ref is not None else None
+        c2_t = _extract_three_part_timing(_resolve(c2_ref))
         rows_2p.append((u_t, c1_t, c2_t, c2_ref.split(":", 1)[1]))
         if c1_t is not None and c1_t[1] > 0.0:
             ov_vals.append(c1_t[1])
@@ -1056,6 +1038,7 @@ def plot_phase2_quant_ethernet_speedup(
     ax_2p.set_xlim(-0.52, len(specs_2p) - 0.30)
     ax_2p.set_ylim(0, ymax2 * 1.32)
 
+    tot_4p_reds = 100.0 * (u4_tot - c2_tot) / np.maximum(u4_tot, 1e-9)
     top = fs.header(
         fig,
         "Per-Peer Round Time Breakdown Over 1 Gb/s Ethernet (FP32 vs. C1 vs. C2 4-Bit EF)",
@@ -1063,7 +1046,12 @@ def plot_phase2_quant_ethernet_speedup(
     )
     bot = fs.footnote(
         fig,
-        "4-bit block EF + CountSketch cuts 4p Ethernet TCP time by 85.7-93.0% (0.12-0.34 s) and reduces total 4p round time by 35.8-55.4% (2.24-2.53 s).",
+        (
+            f"4-bit block EF + CountSketch cuts 4p Ethernet TCP time by {min(tcp_4p_reds):.1f}-{max(tcp_4p_reds):.1f}% "
+            f"({min(tcp_4p_vals):.2f}-{max(tcp_4p_vals):.2f} s) and reduces total 4p round time by "
+            f"{float(np.min(tot_4p_reds)):.1f}-{float(np.max(tot_4p_reds)):.1f}% "
+            f"({float(np.min(c2_tot)):.2f}-{float(np.max(c2_tot)):.2f} s)."
+        ),
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig11-phase2-v100-quant-ethernet-speedup")

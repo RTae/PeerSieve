@@ -382,11 +382,16 @@ def _execute_suite(
 
     # Assign jobs to shards before checking skip_existing so parallel workers keep fixed indices.
     assigned_jobs = [job for idx, job in enumerate(all_jobs) if idx % num_shards == shard_index]
+    summaries_by_key: dict[tuple[int, str], dict[str, object]] = {}
     shard_jobs: list[tuple[int, str, ExperimentConfig]] = []
     skipped = 0
     for seed, run_name, cfg in assigned_jobs:
-        out_dir = suite_root / run_name / f"seed_{seed}"
-        if skip_existing and (out_dir / "summary.json").exists():
+        summary_path = suite_root / run_name / f"seed_{seed}" / "summary.json"
+        if skip_existing and summary_path.exists():
+            with open(summary_path, encoding="utf-8") as f:
+                s = dict(json.load(f))
+            s["run_name"] = run_name
+            summaries_by_key[(seed, run_name)] = s
             skipped += 1
             continue
         shard_jobs.append((seed, run_name, cfg))
@@ -400,9 +405,12 @@ def _execute_suite(
         skipped,
     )
 
-    summaries: list[dict[str, object]] = []
     data_cache: dict[tuple[int, str, float, int, int, float], object] = {}
+    last_seed: int | None = None
     for job_idx, (seed, run_name, cfg) in enumerate(shard_jobs, start=1):
+        if last_seed is not None and seed != last_seed:
+            data_cache.clear()
+        last_seed = seed
         cache_key = (seed, cfg.val_split, cfg.alpha_dir, cfg.n_nodes, cfg.samples_per_node, cfg.val_frac)
         if cache_key not in data_cache:
             data_cache[cache_key] = prepare_dataset(cfg)
@@ -412,8 +420,9 @@ def _execute_suite(
         res = run_experiment(run_cfg, preloaded_data=data_cache[cache_key])
         s = dict(res["summary"])
         s["run_name"] = run_name
-        summaries.append(s)
+        summaries_by_key[(seed, run_name)] = s
 
+    summaries = [summaries_by_key[(seed, run_name)] for seed, run_name, _ in assigned_jobs]
     summary_name = "suite_summaries.json" if num_shards == 1 else f"suite_summaries_shard{shard_index}.json"
     with open(suite_root / summary_name, "w", encoding="utf-8") as f:
         json.dump(summaries, f, indent=2)
@@ -421,8 +430,8 @@ def _execute_suite(
     logger.info("Suite '{}' shard {}/{} summary", suite, shard_index, num_shards)
     logger.info("{:44s} {:>5s} {:>9s} {:>9s} {:>9s} {:>8s} {:>8s} {:>8s}", "Run", "Seed", "FinalAcc", "ConsAcc", "FPR(cum)", "ByzAcc", "CosBen", "CosByz")
     for s in summaries:
-        cb = f"{float(s['mean_benign_score']):+.3f}" if s["mean_benign_score"] is not None else "   n/a"
-        cm = f"{float(s['mean_byz_score']):+.3f}" if s["mean_byz_score"] is not None else "   n/a"
+        cb = f"{float(s['mean_benign_score']):+.3f}" if s.get("mean_benign_score") is not None else "   n/a"
+        cm = f"{float(s['mean_byz_score']):+.3f}" if s.get("mean_byz_score") is not None else "   n/a"
         logger.info(
             "{:44s} {:5d} {:8.2f}% {:8.2f}% {:8.2f}% {:7.2f}% {:>8s} {:>8s}",
             str(s["run_name"]),

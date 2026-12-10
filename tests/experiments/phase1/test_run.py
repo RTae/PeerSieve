@@ -183,10 +183,24 @@ def test_execute_suite_static_sharding_with_skip_existing(
 
     monkeypatch.setattr(run_cli, "run_experiment", _fake_run)
 
-    # Mark shard 0's j0 complete; shard 1 must still own indices 1 (j1) and 3 (j3).
-    done_file = tmp_path / "toy" / "j0" / "seed_42" / "summary.json"
-    done_file.parent.mkdir(parents=True, exist_ok=True)
-    done_file.write_text("{}", encoding="utf-8")
+    # Mark j0 (shard 0) and j1 (shard 1) complete; shard 1 runs only j3 and preserves j1 in its summary JSON.
+    for done_name, acc in (("j0", 0.5), ("j1", 0.8)):
+        done_file = tmp_path / "toy" / done_name / "seed_42" / "summary.json"
+        done_file.parent.mkdir(parents=True, exist_ok=True)
+        done_file.write_text(
+            json.dumps(
+                {
+                    "config": {"seed": 42},
+                    "final_benign_test_acc_mean": acc,
+                    "final_consensus_test_acc": acc,
+                    "fpr_cumulative": 0.0,
+                    "byz_accept_cumulative": 0.0,
+                    "mean_benign_score": 0.4,
+                    "mean_byz_score": None,
+                }
+            ),
+            encoding="utf-8",
+        )
 
     run_cli._execute_suite(
         suite="toy",
@@ -205,5 +219,48 @@ def test_execute_suite_static_sharding_with_skip_existing(
         output_root=tmp_path,
         quiet=True,
     )
-    assert ran == ["j1", "j3"]
-    assert (tmp_path / "toy" / "suite_summaries_shard1.json").exists()
+    assert ran == ["j3"]
+    shard_summary = json.loads((tmp_path / "toy" / "suite_summaries_shard1.json").read_text(encoding="utf-8"))
+    assert [row["run_name"] for row in shard_summary] == ["j1", "j3"]
+    assert shard_summary[0]["final_benign_test_acc_mean"] == 0.8
+
+    # Across multiple seeds, data_cache clears cleanly when moving to the next seed.
+    ran.clear()
+    weak_refs_alive: list[bool] = []
+    import weakref
+
+    class _DummyData:
+        pass
+
+    held: list[object] = []
+
+    def _make_data(cfg: ExperimentConfig):
+        obj = _DummyData()
+        held.append(weakref.ref(obj))
+        return obj
+
+    monkeypatch.setattr(run_cli, "prepare_dataset", _make_data)
+
+    def _fake_seed_run(cfg: ExperimentConfig, preloaded_data=None):
+        weak_refs_alive.append(sum(1 for ref in held if ref() is not None))
+        return _fake_run(cfg, preloaded_data=preloaded_data)
+
+    monkeypatch.setattr(run_cli, "run_experiment", _fake_seed_run)
+    run_cli._execute_suite(
+        suite="toy",
+        registry={"toy": lambda base: [("j0", base)]},
+        suite_builder=lambda name, base: [("j0", base)],
+        seeds=["42", "43"],
+        shard_index=0,
+        num_shards=1,
+        skip_existing=False,
+        dataset="synthetic",
+        data_dir="data",
+        no_download=True,
+        rounds=1,
+        eval_every=1,
+        device="cpu",
+        output_root=tmp_path / "multi_seed",
+        quiet=True,
+    )
+    assert weak_refs_alive == [1, 1]

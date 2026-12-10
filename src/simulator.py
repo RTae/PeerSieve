@@ -351,6 +351,14 @@ def run_experiment(
     atk_cfg = cfg.attack_config()
     sketch_cfg = cfg.sketch_config()
     quant_cfg = cfg.quant_config()
+    byz_frac_eff = 0.0 if cfg.attack == "none" else cfg.byzantine_frac
+    byzantine_ids = select_byzantine_nodes(cfg.n_nodes, byz_frac_eff, seed=cfg.seed + 1000)
+    benign_ids = [i for i in range(cfg.n_nodes) if i not in byzantine_ids]
+    if not benign_ids:
+        raise ValueError(
+            f"Configuration selects {len(byzantine_ids)}/{cfg.n_nodes} Byzantine peers "
+            f"(byzantine_frac={byz_frac_eff}); at least 1 benign peer is required."
+        )
     seed_everything(cfg.seed)
     device = resolve_device(cfg.device)
 
@@ -363,9 +371,6 @@ def run_experiment(
         ws_p=cfg.ws_p,
         seed=cfg.seed,
     )
-    byz_frac_eff = 0.0 if cfg.attack == "none" else cfg.byzantine_frac
-    byzantine_ids = select_byzantine_nodes(cfg.n_nodes, byz_frac_eff, seed=cfg.seed + 1000)
-    benign_ids = [i for i in range(cfg.n_nodes) if i not in byzantine_ids]
     topo_info = topology_summary(graph, byzantine_ids)
 
     work_model = build_model(cfg.model_name, num_classes=data.num_classes).to(device)

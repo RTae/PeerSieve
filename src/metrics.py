@@ -139,8 +139,6 @@ class MetricsTracker:
         self.sketch_sec_list: list[float] = []
         self.net_sketch_sec_list: list[float] = []
         self.net_payload_sec_list: list[float] = []
-        self.sketch_bytes_recv_list: list[float] = []
-        self.payload_bytes_recv_list: list[float] = []
         self.quant_sec_list: list[float] = []
 
         self.cum_benign_zero = 0.0
@@ -340,8 +338,6 @@ class MetricsTracker:
             if agg_stats.net_sec_per_peer > 0.0:
                 self.net_sketch_sec_list.append(agg_stats.net_sketch_sec_per_peer)
                 self.net_payload_sec_list.append(agg_stats.net_payload_sec_per_peer)
-        elif quant_active:
-            self.payload_bytes_recv_list.append(agg_stats.payload_bytes_recv_per_peer)
         if quant_active:
             self.quant_sec_list.append(agg_stats.quant_sec_per_peer)
 
