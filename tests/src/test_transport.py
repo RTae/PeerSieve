@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import queue
 import socket
 import threading
 
@@ -33,6 +34,9 @@ def test_local_transport_exchange_and_byte_accounting() -> None:
     assert torch.equal(recv[1].post_model, p1.post_model)
     assert stats.bytes_sent == 40
     assert stats.bytes_recv == 40
+    _, stats_both = tr.exchange(peer_id=0, neighbors=[1], payload=p0, send_both_vectors=True)
+    assert stats_both.bytes_sent == 80
+    assert stats_both.bytes_recv == 80
     assert probe_interface_info(None)["ip"] == "127.0.0.1"
 
 
@@ -384,7 +388,9 @@ def test_tcp_peer_transport_quant_exchange_and_screening_socketpair() -> None:
         try:
             tr = transports[r]
             _, d2h, net, h2d, _ = tr.exchange_sketches(r, tr.neighbors, sketches[r])
-            send_t, recv_s, net_ctrl = tr.negotiate_pull(tr.neighbors, requests[r], serve_map=serve_maps[r])
+            send_t, recv_s, net_ctrl, refused = tr.negotiate_pull(
+                tr.neighbors, requests[r], serve_map=serve_maps[r]
+            )
             comp_send = {j: wires[r] for j in send_t}
             res_scr[r] = tr.exchange_compressed(
                 send_t,
@@ -394,6 +400,7 @@ def test_tcp_peer_transport_quant_exchange_and_screening_socketpair() -> None:
                 sketch_net_sec=net + net_ctrl,
                 sketch_h2d_sec=h2d,
                 sketch_bytes_per_nbr=sketch_bytes,
+                peer_refused_ids=refused,
             )
             comp_all = {j: wires[r] for j in tr.neighbors}
             res_full[r] = tr.exchange_compressed(tr.neighbors, tr.neighbors, comp_all)
@@ -417,6 +424,8 @@ def test_tcp_peer_transport_quant_exchange_and_screening_socketpair() -> None:
     assert list(rx0.keys()) == [1] and torch.equal(rx0[1], wires[1])
     assert list(rx1.keys()) == [0] and torch.equal(rx1[0], wires[0])
     assert rx2 == {} and st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == 0
+    assert st0.peer_refused_ids == frozenset()
+    assert st2.peer_refused_ids == frozenset({0, 1})
     assert st0.payload_bytes_sent == q_vec_bytes and st0.payload_bytes_recv == q_vec_bytes
     assert st1.sketch_bytes_recv == 2 * (sketch_bytes + 1)
 
@@ -427,3 +436,149 @@ def test_tcp_peer_transport_quant_exchange_and_screening_socketpair() -> None:
             assert torch.equal(rf[j], wires[j])
         assert sf.sketch_bytes_recv == 0
         assert sf.payload_bytes_recv == 2 * q_vec_bytes
+
+
+def test_tcp_peer_transport_connect_tcp_and_failure_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    import _socket
+
+    real_socket = socket.socket
+
+    def _real_pair() -> tuple[socket.socket, socket.socket]:
+        s1, s2 = _socket.socketpair()
+        return (
+            real_socket(s1.family, s1.type, s1.proto, fileno=s1.detach()),
+            real_socket(s2.family, s2.type, s2.proto, fileno=s2.detach()),
+        )
+
+    lock = threading.Lock()
+    listeners: dict[tuple[str, int], queue.Queue[object]] = {}
+    created_listeners: list[object] = []
+
+    class _FakeTcpSocket:
+        def __init__(self, wrapped: socket.socket | None = None) -> None:
+            self._sock = wrapped
+            self._q: queue.Queue[object] | None = None
+            self._addr: tuple[str, int] | None = None
+            self._timeout: float | None = None
+            self.closed = False
+
+        def setsockopt(self, level: int, optname: int, value: int) -> None:
+            return None
+
+        def settimeout(self, timeout: float | None) -> None:
+            self._timeout = timeout
+            if self._sock is not None:
+                self._sock.settimeout(timeout)
+
+        def bind(self, addr: tuple[str, int]) -> None:
+            self._addr = addr
+
+        def listen(self, backlog: int) -> None:
+            assert self._addr is not None
+            q: queue.Queue[object] = queue.Queue()
+            with lock:
+                listeners[self._addr] = q
+            self._q = q
+            created_listeners.append(self)
+
+        def accept(self) -> tuple[object, tuple[str, int]]:
+            assert self._q is not None
+            try:
+                conn = self._q.get(timeout=self._timeout)
+            except queue.Empty as exc:
+                raise TimeoutError("accept timeout") from exc
+            if conn is None or self.closed:
+                raise OSError("listener closed")
+            return conn, ("127.0.0.1", 0)
+
+        def connect(self, addr: tuple[str, int]) -> None:
+            with lock:
+                q = listeners.get(addr)
+            if q is None:
+                raise ConnectionRefusedError(f"No listener on {addr}")
+            a, b = _real_pair()
+            self._sock = a
+            if self._timeout is not None:
+                a.settimeout(self._timeout)
+            q.put(_FakeTcpSocket(b))
+
+        def sendall(self, data: bytes | memoryview) -> None:
+            assert self._sock is not None
+            self._sock.sendall(data)
+
+        def recv_into(self, buf: memoryview) -> int:
+            assert self._sock is not None
+            return self._sock.recv_into(buf)
+
+        def close(self) -> None:
+            self.closed = True
+            if self._addr is not None:
+                with lock:
+                    listeners.pop(self._addr, None)
+            if self._q is not None:
+                self._q.put(None)
+            if self._sock is not None:
+                self._sock.close()
+
+    monkeypatch.setattr("src.transport.socket.socket", lambda *args, **kwargs: _FakeTcpSocket())
+
+    peers = [{"ip": "127.0.0.1", "port": 29700}, {"ip": "127.0.0.1", "port": 29701}]
+    transports: list[TcpPeerTransport | None] = [None, None]
+    errors: list[BaseException] = []
+
+    def _connect(r: int) -> None:
+        try:
+            transports[r] = TcpPeerTransport.connect_tcp(
+                rank=r,
+                world_size=2,
+                neighbors=[1 - r],
+                param_count=4,
+                device=torch.device("cpu"),
+                peers=peers,
+                send_both_vectors=False,
+                timeout_sec=2.0,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_connect, args=(r,)) for r in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert not errors
+    tr0, tr1 = transports[0], transports[1]
+    assert tr0 is not None and tr1 is not None
+
+    out_rx: list[dict[int, PeerPayload] | None] = [None, None]
+
+    def _ex(r: int, tr: TcpPeerTransport) -> None:
+        p = PeerPayload(r, torch.full((4,), float(r + 1)), torch.ones(4))
+        out_rx[r], _ = tr.exchange(r, [1 - r], p)
+        tr.barrier()
+
+    ex_threads = [threading.Thread(target=_ex, args=(r, transports[r])) for r in (0, 1)]
+    for t in ex_threads:
+        t.start()
+    for t in ex_threads:
+        t.join(timeout=5.0)
+    tr0.close()
+    tr1.close()
+    assert out_rx[0] is not None and torch.equal(out_rx[0][1].post_model, torch.full((4,), 2.0))
+    assert out_rx[1] is not None and torch.equal(out_rx[1][0].post_model, torch.ones(4))
+
+    # Failure during dial closes the listening socket cleanly and leaves no listener active.
+    before_count = len(created_listeners)
+    with pytest.raises(OSError):
+        TcpPeerTransport.connect_tcp(
+            rank=0,
+            world_size=2,
+            neighbors=[1],
+            param_count=4,
+            device=torch.device("cpu"),
+            peers=[{"ip": "127.0.0.1", "port": 29702}, {"ip": "127.0.0.1", "port": 29799}],
+            timeout_sec=0.3,
+        )
+    assert len(created_listeners) == before_count + 1
+    assert created_listeners[-1].closed is True
+    assert ("127.0.0.1", 29702) not in listeners

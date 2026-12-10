@@ -48,11 +48,11 @@ Per-peer round time reports the median across 25 rounds of synchronized GPU comp
 
 $$\text{Round time} = \underbrace{t_{\text{train}} + t_{\text{val}} + t_{\text{agg}}}_{\text{V100 compute + verify}} + \underbrace{t_{\text{quant}} + t_{\text{screen}}}_{\text{Quant + CountSketch}} + \underbrace{t_{\text{D2H}} + t_{\text{H2D}}}_{\text{PCIe copies}} + \underbrace{t_{\text{TCP,sketch}} + t_{\text{TCP,payload}}}_{\text{1 Gb/s Ethernet}}$$
 
-## 1. Bandwidth savings (Figure 9)
+## 1. Bandwidth savings (Figure 10)
 
-Figure 9 compares `Received traffic / round (MB)` across three configurations: unscreened FP32 from Phase 1, CountSketch screening with circuit-breaker quarantine from Contribution 1, and combined CountSketch screening plus 4-bit block compression with error feedback from Contribution 2. Across all 16 V100 runs, 4-bit block compression cuts receive traffic by 85.94% to 92.95% in 4-peer workloads and by 85.94% to 98.14% in 2-peer workloads.
+Figure 10 compares `Received traffic / round (MB)` across three configurations: unscreened FP32 from Phase 1, CountSketch screening with circuit-breaker quarantine from Contribution 1, and combined CountSketch screening plus 4-bit block compression with error feedback from Contribution 2. Across all 16 V100 runs, 4-bit block compression cuts receive traffic by 85.94% to 92.95% in 4-peer workloads and by 85.94% to 98.14% in 2-peer workloads.
 
-![Fig. 9 4-Bit block compression and CountSketch bandwidth savings on V100](../figures/fig9-phase2-v100-quant-wire-savings.png)
+![Fig. 10 4-Bit block compression and CountSketch bandwidth savings on V100](../figures/fig10-phase2-v100-quant-wire-savings.png)
 
 | V100 run (`ja3` and `ja4`, 25 rounds) | Peers / degree | Compression / screening | Unscreened FP32 (MB/round) | Actual traffic (MB/round) | Total bandwidth saved (%) | 25-round total (GB, unscreened to actual) | Quarantined / verify rejected |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -79,11 +79,11 @@ Screening and 4-bit compression combine on strong attacks. In 4-peer `sender` ru
 
 On `sketch_spoof`, commitment verification quarantines the attacker across 69 checks in 4-peer training and 23 checks in 2-peer training, while 4-bit quantization compresses honest edges. Traffic drops from 134.18 MB to 12.72 MB per peer per round, or 90.52% saved, on 4-peer runs, and from 44.73 MB to 0.83 MB per peer per round, or 98.14% saved, on 2-peer runs. In `2p_model_poison_rxdelta_sketch_q4_ef`, 3.10 MB per peer per round exceeds Contribution 1's 2.12 MB per peer per round because the attacker passes round-14 probation under `q4_ef` quantization error and sends compressed 6.29 MB tensors for rounds 14 to 24, still dropping 25-round volume from 1.12 GB to 0.08 GB.
 
-## 2. Real 1 Gb/s Ethernet round time and quantization overhead (Figure 10)
+## 2. Real 1 Gb/s Ethernet round time and quantization overhead (Figure 11)
 
-Figure 10 compares median per-peer round time across Phase 1 unscreened FP32, Contribution 1 screening, and Contribution 2 4-bit compression on 1 Gb/s Ethernet on `enp68s0f0`.
+Figure 11 compares median per-peer round time across Phase 1 unscreened FP32, Contribution 1 screening, and Contribution 2 4-bit compression on 1 Gb/s Ethernet on `enp68s0f0`.
 
-![Fig. 10 Per-peer round time breakdown over 1 Gb/s Ethernet with 4-bit EF](../figures/fig10-phase2-v100-quant-ethernet-speedup.png)
+![Fig. 11 Per-peer round time breakdown over 1 Gb/s Ethernet with 4-bit EF](../figures/fig11-phase2-v100-quant-ethernet-speedup.png)
 
 | V100 run (`ja3` and `ja4`, 25 rounds) | Compute (s) | Quant (s) | Screen (s) | Sketch TCP (s) | Payload TCP (s) | PCIe `D2H+H2D` (s) | Total TCP median [min..max] (s) | Round time (s) | Wall (s) |
 |---|---:|---:|---:|---:|---:|---:|---|---:|---:|

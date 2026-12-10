@@ -22,7 +22,7 @@ class SketchConfig:
     width: int = 16384
     margin: float = 0.0
     verify: bool = True
-    verify_tol: float = 0.05
+    verify_tol: float = 1e-3
     reciprocal: bool = True
     quarantine_rounds: int = 10
     quarantine_streak: int = 4
@@ -250,15 +250,15 @@ def verify_sketch_match(
     """
     act = compute_countsketch(received_vec, cfg, round_idx)
     adv = advertised_sketch.detach().float().to(act.device)
+    diff_norm = float(torch.linalg.vector_norm(act - adv).item())
     if self_prev_sketch is not None:
         anchor = self_prev_sketch.detach().float().to(act.device)
         act = act - anchor
         adv = adv - anchor
     norm_act = float(torch.linalg.vector_norm(act).item())
     norm_adv = float(torch.linalg.vector_norm(adv).item())
-    if norm_act == 0.0 and norm_adv == 0.0:
+    if norm_act == 0.0 and norm_adv == 0.0 and diff_norm == 0.0:
         return True, 0.0
-    diff_norm = float(torch.linalg.vector_norm(act - adv).item())
     denom = max(norm_act, norm_adv, 1e-12)
     rel_err = diff_norm / denom
     return rel_err <= cfg.verify_tol, rel_err

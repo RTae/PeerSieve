@@ -24,18 +24,6 @@ class AttackConfig:
             raise ValueError(f"Unknown attack {self.name!r}; expected one of {sorted(valid)}.")
 
 
-def is_data_poisoning_attack(attack_name: str) -> bool:
-    """Check whether an attack modifies local training labels instead of model updates.
-
-    Args:
-        attack_name: Configured attack name.
-
-    Returns:
-        True for label-flipping attacks, False otherwise.
-    """
-    return attack_name in {"label_flip", "label_flip_all"}
-
-
 def is_sketch_spoof_attack(attack_name: str) -> bool:
     """Check whether an attack sends a benign sketch followed by a poisoned payload.
 

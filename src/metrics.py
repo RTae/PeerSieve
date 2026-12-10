@@ -28,6 +28,7 @@ class RoundAggregationStats:
     h2d_sec_per_peer: float = 0.0
     wire_bytes_recv_per_peer: float = 0.0
     screened_out_benign: int = 0
+    peer_refused_benign: int = 0
     screened_out_byz: int = 0
     pulled_rejected_after_download: int = 0
     verify_rejected: int = 0
@@ -147,6 +148,7 @@ class MetricsTracker:
         self.cum_byz_accept = 0.0
         self.cum_byz_pairs = 0
         self.cum_screened_out_benign = 0
+        self.cum_peer_refused_benign = 0
         self.cum_screened_out_byz = 0
         self.cum_pulled_rejected = 0
         self.cum_verify_rejected = 0
@@ -212,6 +214,7 @@ class MetricsTracker:
         byz_w_shares: list[float] = []
         self_fallbacks = 0
         screened_out_benign = 0
+        peer_refused_benign = 0
         screened_out_byz = 0
         pulled_rejected_after_download = 0
         verify_rejected = 0
@@ -230,12 +233,13 @@ class MetricsTracker:
                 is_screened_out = bool(edge.get("screened_out", False))
                 is_verify_rej = bool(edge.get("verify_rejected", False))
                 is_quarantined = bool(edge.get("quarantined", False))
+                is_peer_refused = bool(edge.get("peer_refused", False))
                 if is_verify_rej:
                     verify_rejected += 1
                 if is_quarantined:
                     quarantined_edges += 1
-                self.record_edge_outcome(rx_id, src_id, is_rej)
                 if src_id in self.byzantine_ids:
+                    self.record_edge_outcome(rx_id, src_id, is_rej)
                     byz_pairs += 1
                     byz_accept += 1.0 - z_frac
                     if is_screened_out:
@@ -244,7 +248,11 @@ class MetricsTracker:
                         pulled_rejected_after_download += 1
                     if score is not None:
                         byz_scores.append(float(score))
+                elif is_peer_refused:
+                    # Exclude neighbor-initiated quarantine refusals from FPR while still accounting skipped payload bytes.
+                    peer_refused_benign += 1
                 else:
+                    self.record_edge_outcome(rx_id, src_id, is_rej)
                     benign_pairs += 1
                     benign_zero += z_frac
                     if is_screened_out:
@@ -270,6 +278,7 @@ class MetricsTracker:
             h2d_sec_per_peer=h2d_sec_per_peer,
             wire_bytes_recv_per_peer=wire_bytes_recv_per_peer,
             screened_out_benign=screened_out_benign,
+            peer_refused_benign=peer_refused_benign,
             screened_out_byz=screened_out_byz,
             pulled_rejected_after_download=pulled_rejected_after_download,
             verify_rejected=verify_rejected,
@@ -318,6 +327,7 @@ class MetricsTracker:
         self.cum_byz_accept += agg_stats.byz_accept
         self.cum_byz_pairs += agg_stats.byz_pairs
         self.cum_screened_out_benign += agg_stats.screened_out_benign
+        self.cum_peer_refused_benign += agg_stats.peer_refused_benign
         self.cum_screened_out_byz += agg_stats.screened_out_byz
         self.cum_pulled_rejected += agg_stats.pulled_rejected_after_download
         self.cum_verify_rejected += agg_stats.verify_rejected
@@ -327,8 +337,6 @@ class MetricsTracker:
         quant_active = self.quant_cfg is not None and self.quant_cfg.enabled
         if sketch_active:
             self.sketch_sec_list.append(agg_stats.sketch_sec_per_peer)
-            self.sketch_bytes_recv_list.append(agg_stats.sketch_bytes_recv_per_peer)
-            self.payload_bytes_recv_list.append(agg_stats.payload_bytes_recv_per_peer)
             if agg_stats.net_sec_per_peer > 0.0:
                 self.net_sketch_sec_list.append(agg_stats.net_sketch_sec_per_peer)
                 self.net_payload_sec_list.append(agg_stats.net_payload_sec_per_peer)
@@ -337,7 +345,7 @@ class MetricsTracker:
         if quant_active:
             self.quant_sec_list.append(agg_stats.quant_sec_per_peer)
 
-        round_total_pairs = agg_stats.benign_pairs + agg_stats.byz_pairs
+        round_total_pairs = agg_stats.benign_pairs + agg_stats.peer_refused_benign + agg_stats.byz_pairs
         round_rej_pairs = agg_stats.benign_zero + (agg_stats.byz_pairs - agg_stats.byz_accept)
         record: dict[str, object] = {
             "round": round_idx,
@@ -358,7 +366,9 @@ class MetricsTracker:
             record["net_sec_per_peer"] = round(agg_stats.net_sec_per_peer, 6)
             record["h2d_sec_per_peer"] = round(agg_stats.h2d_sec_per_peer, 6)
         if sketch_active:
-            screened_out_round = agg_stats.screened_out_benign + agg_stats.screened_out_byz
+            screened_out_round = (
+                agg_stats.screened_out_benign + agg_stats.peer_refused_benign + agg_stats.screened_out_byz
+            )
             record["screened_out_rate"] = (screened_out_round / round_total_pairs) if round_total_pairs > 0 else 0.0
             record["verify_rejected_count"] = agg_stats.verify_rejected
             record["sketch_sec_per_peer"] = round(agg_stats.sketch_sec_per_peer, 6)
@@ -394,6 +404,9 @@ class MetricsTracker:
         payload_bytes = self.param_count * 4
         payload_mb = payload_bytes / 1e6
         payload_mib = payload_bytes / float(1024 ** 2)
+        wire_bytes_per_edge = payload_bytes * (2 if self.send_both_vectors else 1)
+        wire_mb_per_edge = wire_bytes_per_edge / 1e6
+        wire_mib_per_edge = wire_bytes_per_edge / float(1024 ** 2)
         benign_degrees = [int(self.graph.degree(i)) for i in self.benign_ids]
         mean_ben_deg = float(np.mean(benign_degrees)) if benign_degrees else 0.0
         max_ben_deg = max(benign_degrees) if benign_degrees else 0
@@ -403,13 +416,13 @@ class MetricsTracker:
         byz_edge_stats = [compute_rejection_streaks(seq) for seq in byz_edges]
         benign_edge_stats = [compute_rejection_streaks(seq) for seq in benign_edges]
 
-        total_rx = self.cum_benign_pairs + self.cum_byz_pairs
+        total_rx = self.cum_benign_pairs + self.cum_peer_refused_benign + self.cum_byz_pairs
         benign_rej = int(round(self.cum_benign_zero))
         byz_rej = int(round(self.cum_byz_pairs - self.cum_byz_accept))
         total_rej = benign_rej + byz_rej
         n_ben_rounds = max(len(self.benign_ids) * self.rounds, 1)
-        rx_bytes_per_peer_round = (total_rx / n_ben_rounds) * payload_bytes
-        wasted_bytes_per_peer_round = (total_rej / n_ben_rounds) * payload_bytes
+        rx_bytes_per_peer_round = (total_rx / n_ben_rounds) * wire_bytes_per_edge
+        wasted_bytes_per_peer_round = (total_rej / n_ben_rounds) * wire_bytes_per_edge
         repeat_byz_tx = sum(s[2] for s in byz_edge_stats)
 
         med_train = float(np.median(self.train_sec_list)) if self.train_sec_list else 0.0
@@ -441,12 +454,12 @@ class MetricsTracker:
             "rx_mb_per_peer_round": round(rx_bytes_per_peer_round / 1e6, 2),
             "useful_mb_per_peer_round": round((rx_bytes_per_peer_round - wasted_bytes_per_peer_round) / 1e6, 2),
             "wasted_mb_per_peer_round": round(wasted_bytes_per_peer_round / 1e6, 2),
-            "wasted_byz_mb_per_peer_round": round((byz_rej / n_ben_rounds) * payload_mb, 2),
-            "wasted_honest_mb_per_peer_round": round((benign_rej / n_ben_rounds) * payload_mb, 2),
-            "total_rx_gb_all_benign": round((total_rx * payload_mb) / 1000.0, 3),
-            "total_wasted_gb_all_benign": round((total_rej * payload_mb) / 1000.0, 3),
-            "batched_recv_buf_mean_mib": round(mean_ben_deg * payload_mib, 2),
-            "batched_recv_buf_max_mib": round(max_ben_deg * payload_mib, 2),
+            "wasted_byz_mb_per_peer_round": round((byz_rej / n_ben_rounds) * wire_mb_per_edge, 2),
+            "wasted_honest_mb_per_peer_round": round((benign_rej / n_ben_rounds) * wire_mb_per_edge, 2),
+            "total_rx_gb_all_benign": round((total_rx * wire_mb_per_edge) / 1000.0, 3),
+            "total_wasted_gb_all_benign": round((total_rej * wire_mb_per_edge) / 1000.0, 3),
+            "batched_recv_buf_mean_mib": round(mean_ben_deg * wire_mib_per_edge, 2),
+            "batched_recv_buf_max_mib": round(max_ben_deg * wire_mib_per_edge, 2),
             "peak_gpu_alloc_mib": peak_gpu_alloc_mib,
             "peak_gpu_reserved_mib": peak_gpu_reserved_mib,
             "train_sec_per_peer": summarize_timings(self.train_sec_list),
@@ -460,7 +473,7 @@ class MetricsTracker:
                 "max_rejected_rounds": max([s[0] for s in byz_edge_stats]) if byz_edge_stats else 0,
                 "mean_max_consec_streak": round(float(np.mean([s[1] for s in byz_edge_stats])), 2) if byz_edge_stats else 0.0,
                 "repeat_transfers_after_first_rej": int(repeat_byz_tx),
-                "repeat_wasted_gb_after_first_rej": round((repeat_byz_tx * payload_mb) / 1000.0, 3),
+                "repeat_wasted_gb_after_first_rej": round((repeat_byz_tx * wire_mb_per_edge) / 1000.0, 3),
                 "frac_edges_with_streak_ge3_pct": round(
                     100.0 * sum(1 for s in byz_edge_stats if s[1] >= 3) / max(len(byz_edge_stats), 1), 2
                 )
@@ -516,7 +529,9 @@ class MetricsTracker:
             else fp32_wire_bytes_per_edge
         )
         total_edges = int(total_rx)
-        screened_out_edges = (self.cum_screened_out_benign + self.cum_screened_out_byz) if sketch_active else 0
+        benign_skipped = self.cum_screened_out_benign + self.cum_peer_refused_benign
+        benign_total_edges = self.cum_benign_pairs + self.cum_peer_refused_benign
+        screened_out_edges = (benign_skipped + self.cum_screened_out_byz) if sketch_active else 0
         pulled_edges = max(total_edges - screened_out_edges, 0)
         sketch_bytes_total = (
             total_edges * (self.sketch_cfg.sketch_bytes + 1)
@@ -542,7 +557,7 @@ class MetricsTracker:
                 "screened_out_edges": screened_out_edges,
                 "screened_out_pct": round(100.0 * screened_out_edges / max(total_edges, 1), 2),
                 "benign_screened_out_pct": round(
-                    100.0 * self.cum_screened_out_benign / max(self.cum_benign_pairs, 1), 2
+                    100.0 * benign_skipped / max(benign_total_edges, 1), 2
                 ),
                 "byz_screened_out_pct": round(
                     100.0 * self.cum_screened_out_byz / max(self.cum_byz_pairs, 1), 2
@@ -551,6 +566,7 @@ class MetricsTracker:
                 "pulled_rejected_after_download": self.cum_pulled_rejected,
                 "verify_rejected_edges": self.cum_verify_rejected,
                 "quarantined_edges": self.cum_quarantined_edges,
+                "peer_refused_edges": self.cum_peer_refused_benign,
                 "wire_mb_per_peer_round_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
                 "wire_mb_per_peer_round_screened": round((wire_screened / n_ben_rounds) / 1e6, 4),
                 "sketch_mb_per_peer_round": round((sketch_bytes_total / n_ben_rounds) / 1e6, 4),

@@ -83,13 +83,20 @@ class GroupNormCIFARCNN(nn.Module):
 class PretrainedResNet18CIFAR(nn.Module):
     """ImageNet-pretrained ResNet-18 adapted for 32x32 CIFAR-10 with frozen BatchNorm stats."""
 
-    def __init__(self, num_classes: int = 10, image_size: int = 128, pretrained: bool = True) -> None:
-        """Build a ResNet-18 backbone with a num_classes head and frozen BatchNorm stats.
+    def __init__(
+        self,
+        num_classes: int = 10,
+        image_size: int = 128,
+        pretrained: bool = True,
+        freeze_bn: bool | None = None,
+    ) -> None:
+        """Build a ResNet-18 backbone with a num_classes head and optional frozen BatchNorm stats.
 
         Args:
             num_classes: Number of output classes.
             image_size: Target spatial resolution for bilinear upsampling.
             pretrained: Whether to load default ImageNet weights.
+            freeze_bn: Whether to freeze BatchNorm2d running stats (defaults to pretrained).
 
         Returns:
             None.
@@ -102,7 +109,9 @@ class PretrainedResNet18CIFAR(nn.Module):
         backbone.fc = nn.Linear(backbone.fc.in_features, num_classes)
         self.backbone = backbone
         self.image_size = image_size
-        self._freeze_bn_stats()
+        self.freeze_bn = pretrained if freeze_bn is None else freeze_bn
+        if self.freeze_bn:
+            self._freeze_bn_stats()
 
     def _freeze_bn_stats(self) -> None:
         """Set all BatchNorm2d layers to eval mode to freeze running statistics.
@@ -115,7 +124,7 @@ class PretrainedResNet18CIFAR(nn.Module):
                 mod.eval()
 
     def train(self, mode: bool = True) -> PretrainedResNet18CIFAR:
-        """Toggle training mode while keeping BatchNorm running stats frozen.
+        """Toggle training mode while keeping BatchNorm running stats frozen when enabled.
 
         Args:
             mode: True for training mode, False for evaluation mode.
@@ -124,7 +133,8 @@ class PretrainedResNet18CIFAR(nn.Module):
             This module instance.
         """
         super().train(mode)
-        self._freeze_bn_stats()
+        if self.freeze_bn:
+            self._freeze_bn_stats()
         return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -215,10 +225,12 @@ def augment_cifar_batch(x: torch.Tensor, generator: torch.Generator | None = Non
 
     pad = 4
     padded = F.pad(out, (pad, pad, pad, pad), mode="reflect")
-    dy = torch.randint(0, 2 * pad + 1, (bsz,), generator=generator, device="cpu").tolist()
-    dx = torch.randint(0, 2 * pad + 1, (bsz,), generator=generator, device="cpu").tolist()
-    cropped = torch.stack([padded[b, :, dy[b] : dy[b] + h, dx[b] : dx[b] + w] for b in range(bsz)], dim=0)
-    return cropped
+    dy = torch.randint(0, 2 * pad + 1, (bsz,), generator=generator, device="cpu").to(x.device)
+    dx = torch.randint(0, 2 * pad + 1, (bsz,), generator=generator, device="cpu").to(x.device)
+    b_idx = torch.arange(bsz, device=x.device)[:, None, None]
+    y_idx = dy[:, None, None] + torch.arange(h, device=x.device)[None, :, None]
+    x_idx = dx[:, None, None] + torch.arange(w, device=x.device)[None, None, :]
+    return padded.permute(0, 2, 3, 1)[b_idx, y_idx, x_idx].permute(0, 3, 1, 2).contiguous()
 
 
 def compute_validation_gradient(

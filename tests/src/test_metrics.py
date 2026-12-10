@@ -304,3 +304,111 @@ def test_metrics_tracker_records_compression_metrics() -> None:
     sm_b = sum_b["system_metrics"]
     assert "screening_metrics" in sm_b and "compression_metrics" in sm_b
     assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > float(cm_q["total_bandwidth_saved_pct"])
+
+
+def test_metrics_tracker_sender_mode_scales_wire_and_link_metrics() -> None:
+    graph = nx.complete_graph(3)
+    sk_cfg = SketchConfig(enabled=True, rows=5, width=1024, margin=0.0, verify=True, verify_tol=0.05)
+    reports = [
+        {
+            "rank": 0,
+            "self_fallback": False,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 1, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "peer_refused": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.3, "screened_out": True, "peer_refused": False},
+            ],
+        },
+        {
+            "rank": 1,
+            "self_fallback": False,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 0, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "peer_refused": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.3, "screened_out": True, "peer_refused": False},
+            ],
+        },
+    ]
+
+    def _run(send_both: bool) -> dict[str, object]:
+        tr = MetricsTracker(
+            graph=graph,
+            benign_ids=[0, 1],
+            byzantine_ids={2},
+            param_count=1_000_000,
+            rounds=1,
+            sketch_cfg=sk_cfg,
+            send_both_vectors=send_both,
+        )
+        st = tr.summarize_benign_round(benign_reports=reports, agg_sec_per_peer=0.01)
+        tr.record_round(
+            round_idx=0,
+            train_sec_per_peer=0.1,
+            val_grad_sec_per_peer=0.01,
+            agg_stats=st,
+            eval_metrics={"benign_test_acc_mean": 0.9, "benign_test_acc_std": 0.0, "consensus_test_acc": 0.9},
+        )
+        return tr.finalize_summary({}, "cpu", {}, 0.2, False)["system_metrics"]
+
+    sm1 = _run(False)
+    sm2 = _run(True)
+    assert sm1["payload_fp32_mb"] == sm2["payload_fp32_mb"] == 4.0
+    assert math.isclose(sm2["rx_mb_per_peer_round"], 2.0 * sm1["rx_mb_per_peer_round"])
+    assert math.isclose(
+        sm2["round_time_by_link"]["1gbps"]["comm_sec"],
+        2.0 * sm1["round_time_by_link"]["1gbps"]["comm_sec"],
+        abs_tol=1e-4,
+    )
+    assert math.isclose(sm2["batched_recv_buf_mean_mib"], 2.0 * sm1["batched_recv_buf_mean_mib"])
+    assert math.isclose(
+        sm2["screening_metrics"]["wire_mb_per_peer_round_unscreened"],
+        2.0 * sm1["screening_metrics"]["wire_mb_per_peer_round_unscreened"],
+        abs_tol=1e-3,
+    )
+
+
+def test_metrics_tracker_excludes_peer_refused_from_fpr() -> None:
+    graph = nx.complete_graph(3)
+    sk_cfg = SketchConfig(enabled=True, rows=5, width=1024, margin=0.0)
+    tracker = MetricsTracker(
+        graph=graph,
+        benign_ids=[0, 1, 2],
+        byzantine_ids=set(),
+        param_count=1000,
+        rounds=1,
+        sketch_cfg=sk_cfg,
+        send_both_vectors=False,
+    )
+    reports = [
+        {
+            "rank": 0,
+            "self_fallback": False,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 1, "zero_frac": 0.0, "score": 0.5, "screened_out": False, "peer_refused": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.1, "screened_out": False, "peer_refused": False},
+            ],
+        },
+        {
+            "rank": 1,
+            "self_fallback": True,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 0, "zero_frac": 1.0, "score": None, "screened_out": True, "peer_refused": True},
+            ],
+        },
+    ]
+    st = tracker.summarize_benign_round(benign_reports=reports, agg_sec_per_peer=0.01)
+    rec = tracker.record_round(
+        round_idx=0,
+        train_sec_per_peer=0.1,
+        val_grad_sec_per_peer=0.01,
+        agg_stats=st,
+        eval_metrics={"benign_test_acc_mean": 0.9, "benign_test_acc_std": 0.0, "consensus_test_acc": 0.9},
+    )
+    summary = tracker.finalize_summary({}, "cpu", {}, 0.2, False)
+    assert math.isclose(float(rec["fpr_round"]), 0.5)
+    assert math.isclose(float(summary["fpr_cumulative"]), 0.5)
+    assert summary["system_metrics"]["honest_rejection_streaks"]["isolated_single_rejections"] == 1
+    assert summary["system_metrics"]["screening_metrics"]["peer_refused_edges"] == 1
+    assert summary["system_metrics"]["screening_metrics"]["screened_out_edges"] == 1
