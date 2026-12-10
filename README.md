@@ -1,12 +1,13 @@
 # PeerSieve
 
-This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., CIBDA 2026) in PyTorch on CIFAR-10, measures its real multi-node Ethernet communication bottlenecks, and evaluates PeerSieve pre-transfer CountSketch screening with sketch-consistency verification and circuit-breaker quarantine.
+This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., CIBDA 2026) in PyTorch on CIFAR-10, measures its real multi-node Ethernet communication bottlenecks, and evaluates PeerSieve pre-transfer CountSketch screening with circuit-breaker quarantine and 4-bit block compression with residual error feedback.
 
 | Document | Contents |
 |---|---|
 | [report/phase1/reproduce_report.md](report/phase1/reproduce_report.md) | TrustGraph-DFL reproduction results, accuracy and FPR gaps, and figures (`fig1`–`fig4`) |
 | [report/phase1/motivation_report.md](report/phase1/motivation_report.md) | Real multi-node V100 `1 Gb/s` Ethernet bandwidth and round-time bottlenecks (`fig5`, `fig6`) |
 | [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening on V100 Ethernet and 20-peer 50k `octave` (`fig7`–`fig9`) |
+| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | 4-bit block compression with residual error feedback on V100 Ethernet (`fig10`, `fig11`) |
 | [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md) | Full 50k/10k suites, Slurm commands, and figure reproduction steps |
 
 ## Quick start
@@ -56,7 +57,7 @@ Every completed run writes four files inside its output directory:
 # Log a Markdown summary table for any output folder (add --out table.md to save it)
 uv run python -m experiments.phase1.summarize outputs/phase1_smoke --title "Smoke Check"
 
-# Rebuild all 6 Phase 1 figures (`fig1`–`fig6`) and 3 Phase 2 figures (`fig7`–`fig9`) in report/figures/ from report/data/
+# Rebuild all 6 Phase 1 figures (`fig1`–`fig6`) and 5 Phase 2 figures (`fig7`–`fig11`) in report/figures/ from report/data/
 uv run python -m experiments.phase1.plot_figures
 uv run python -m experiments.phase2.plot_figures
 ```
@@ -171,7 +172,7 @@ uv run python -m experiments.phase1.summarize outputs/phase1_50k \
 
 ### 3. Figure builders (`experiments.phase1.plot_figures` and `experiments.phase2.plot_figures`)
 
-Reads the committed JSON datasets under `report/data/` and writes all 9 PNG (300 dpi) and header-free PDF figures (`fig1`–`fig6` from Phase 1, `fig7`–`fig9` from Phase 2) to `report/figures/`.
+Reads the committed JSON datasets under `report/data/` and writes all 11 PNG (300 dpi) and header-free PDF figures (`fig1`–`fig6` from Phase 1, `fig7`–`fig11` from Phase 2) to `report/figures/`.
 
 ```bash
 uv run python -m experiments.phase1.plot_figures \
@@ -184,6 +185,7 @@ uv run python -m experiments.phase2.plot_figures \
   --data-phase1 report/data/phase1_v100_distributed_2node.json \
   --data-phase2 report/data/phase2_v100_screening_2node.json \
   --data-octave report/data/phase2_octave_50k_3seed.json \
+  --data-quant report/data/phase2_v100_quant_2node.json \
   --out-dir report/figures
 ```
 
@@ -211,6 +213,9 @@ For full Slurm scripts (`slurm_run.sh`), multi-node V100 Ethernet commands, and 
 | `--delta-mode` | `sender`, `receiver` | Scoring anchor: `sender` (2 vectors) vs. `receiver` (`rxdelta`, 1 vector) |
 | `--sketch / --no-sketch` | bool | Enable or disable pre-transfer CountSketch screening |
 | `--sketch-margin` | float (`>= 0.0`) | Margin subtracted from $\tau$ during Stage 1 CountSketch screening |
+| `--quant / --no-quant` | bool | Enable or disable 4-bit block compression |
+| `--quant-block-size` | int (`>= 16`) | Block size for 4-bit quantization |
+| `--quant-ef / --no-quant-ef` | bool | Enable or disable residual error feedback for 4-bit compression |
 
 ### Execution, sharding, TCP, and logging
 
@@ -236,6 +241,7 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 - Topology and attacks: `er_p`, `ws_k`, `ws_p`, `byz_local_epochs`, `poison_lambda`, `noise_sigma`
 - TrustGraph scoring: `alpha`, `trustgraph_use_relu`, `trustgraph_metric` (`cosine` or `euclidean`), `trustgraph_score_threshold`, `trustgraph_clip_norm`, `trustgraph_clip_mode` (`update` or `model`), `trustgraph_clip_factor`
 - Pre-transfer CountSketch screening: `sketch_enabled`, `sketch_rows`, `sketch_width`, `sketch_margin`, `sketch_verify`, `sketch_verify_tol`, `sketch_reciprocal`, `sketch_quarantine_rounds`, `sketch_quarantine_streak`
+- 4-bit block compression: `quant_enabled`, `quant_bits`, `quant_block_size`, `quant_error_feedback`, `quant_verify_tol_floor`
 
 ### Named suites ([experiments/phase1/suites.py](experiments/phase1/suites.py) and [experiments/phase2/suites.py](experiments/phase2/suites.py))
 
@@ -254,6 +260,8 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 | `screening_50k` | `phase2` | 10 | 20-peer 50k `rxdelta` unscreened vs. screened comparison across 5 attacks |
 | `screening_50k_sender` | `phase2` | 10 | 20-peer 50k strict `sender` unscreened vs. screened comparison across 5 attacks |
 | `screening_margin_sweep` | `phase2` | 8 | `rxdelta` CountSketch margin sweep (`m` in `{0.0, 0.005, 0.01, 0.02}`) |
+| `quant_smoke` | `phase2` | 4 | Quick `rxdelta` `model_poison` sanity check comparing FP32, `q4_ef`, `q4_noef`, and `sketch+q4_ef` |
+| `quant_50k` | `phase2` | 10 | 20-peer 50k `rxdelta` comparison of `q4_ef` alone vs. `sketch+q4_ef` across 5 attacks |
 
 ## Project structure
 
@@ -271,13 +279,14 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 │   ├── metrics.py                  # Accuracy, FPR, Byzantine acceptance, and wire/timing tracker
 │   ├── models.py                   # SimpleCIFARCNN, GroupNormCIFARCNN, PretrainedResNet18CIFAR
 │   ├── peer.py                     # Self-contained PeerNode runtime shared by local and distributed runs
+│   ├── quant.py                    # Asymmetric 4-bit block quantization/dequantization and wire sizing
 │   ├── simulator.py                # Single-process synchronous DFL runner over LocalTransport
 │   ├── sketch.py                   # 2-universal CountSketch screening and sketch-consistency verification
 │   ├── topology.py                 # Ring, Erdos-Renyi random, and Watts-Strogatz small-world graphs
 │   └── transport.py                # PeerTransport, LocalTransport, TcpPeerTransport, TCP benchmark
 ├── experiments/
 │   ├── phase1/                     # Reproduction CLI, suites, summarize, figstyle/figroles, Slurm runner
-│   └── phase2/                     # CountSketch screening suites, Phase 2 CLI runner, Fig. 7–9 plotter
+│   └── phase2/                     # Screening and 4-bit compression suites, Phase 2 CLI runner, Fig. 7–11 plotter
 ├── tests/
 │   ├── src/                        # Unit and integration tests mirroring src/
 │   ├── experiments/phase1/         # Phase 1 CLI, suite, summary, and figure tests
@@ -285,9 +294,10 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 └── report/
     ├── phase1/                     # TrustGraph-DFL reproduction and V100 motivation reports
     ├── phase2/
+    │   ├── quantization_report.md  # Phase 2 4-bit block compression + error feedback V100 report
     │   └── screening_report.md     # Phase 2 CountSketch screening V100 and 50k report
-    ├── data/                       # Committed 50k, FPR, V100, and Phase 2 octave JSON datasets
-    └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig1`–`fig9`)
+    ├── data/                       # Committed 50k, FPR, V100 screening/quant, and Phase 2 octave JSON datasets
+    └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig1`–`fig11`)
 ```
 
 ## Development
