@@ -68,3 +68,19 @@ def test_quantize_unpack_roundtrip_exactness_and_precision() -> None:
     rel_err_tiny = float((d_t - tiny).norm() / tiny.norm())
     assert math.isclose(rel_err_tiny, rel_err_base, rel_tol=1e-4)
     assert rel_err_tiny < 0.12
+
+
+def test_dequantize_unpack_validates_dtype_length_and_param_count() -> None:
+    cfg = QuantConfig(enabled=True, bits=4, block_size=64)
+    wire, _ = quantize_pack_4bit(torch.randn(128, dtype=torch.float32), cfg)
+
+    with pytest.raises(ValueError, match="param_count"):
+        dequantize_unpack_4bit(wire, -1, cfg)
+    with pytest.raises(ValueError, match="uint8"):
+        dequantize_unpack_4bit(wire.to(torch.int32), 128, cfg)
+    with pytest.raises(ValueError, match="wire bytes"):
+        dequantize_unpack_4bit(wire[:-1], 128, cfg)
+    with pytest.raises(ValueError, match="wire bytes"):
+        dequantize_unpack_4bit(torch.cat([wire, torch.zeros(4, dtype=torch.uint8)]), 128, cfg)
+    with pytest.raises(ValueError, match="wire bytes"):
+        dequantize_unpack_4bit(torch.zeros(1, dtype=torch.uint8), 0, cfg)

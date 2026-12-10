@@ -569,7 +569,7 @@ def run_experiment(
                         targets = [
                             dst
                             for dst in peers[src].neighbors
-                            if (dst in active_receivers)
+                            if ((src not in byzantine_ids) or (dst in active_receivers))
                             and all_requests[dst].get(src, False)
                             and serve_maps[src].get(dst, True)
                         ]
@@ -797,11 +797,14 @@ def run_experiment(
             tmp_summary.replace(out_path / "summary.json")
         if cfg.verbose:
             scr = summary["system_metrics"].get("screening_metrics")
+            comp = summary["system_metrics"].get("compression_metrics")
             extra = (
-                f" bw_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
+                f" scr_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
                 if scr is not None
                 else ""
             )
+            if comp is not None:
+                extra += f" comp={float(comp['compression_ratio']):.2f}x tot_saved={float(comp['total_bandwidth_saved_pct']):.1f}%"
             logger.success(
                 "Finished local run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}%{} nan={}",
                 float(summary["total_wall_sec"]),

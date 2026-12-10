@@ -534,9 +534,11 @@ class MetricsTracker:
             if (sketch_active and self.sketch_cfg is not None)
             else 0
         )
-        pulled_bytes_total = pulled_edges * actual_payload_bytes_per_edge
+        pulled_fp32_bytes_total = pulled_edges * fp32_wire_bytes_per_edge
+        pulled_actual_bytes_total = pulled_edges * actual_payload_bytes_per_edge
         wire_unscreened = total_edges * fp32_wire_bytes_per_edge
-        wire_screened = sketch_bytes_total + pulled_bytes_total
+        wire_screened_fp32 = sketch_bytes_total + pulled_fp32_bytes_total
+        wire_actual = sketch_bytes_total + pulled_actual_bytes_total
 
         if sketch_active and self.sketch_cfg is not None:
             metrics["screening_metrics"] = {
@@ -564,10 +566,10 @@ class MetricsTracker:
                 "quarantined_edges": self.cum_quarantined_edges,
                 "peer_refused_edges": self.cum_peer_refused_benign,
                 "wire_mb_per_peer_round_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
-                "wire_mb_per_peer_round_screened": round((wire_screened / n_ben_rounds) / 1e6, 4),
+                "wire_mb_per_peer_round_screened": round((wire_screened_fp32 / n_ben_rounds) / 1e6, 4),
                 "sketch_mb_per_peer_round": round((sketch_bytes_total / n_ben_rounds) / 1e6, 4),
-                "pulled_payload_mb_per_peer_round": round((pulled_bytes_total / n_ben_rounds) / 1e6, 4),
-                "bandwidth_saved_pct": round(100.0 * (1.0 - wire_screened / max(wire_unscreened, 1)), 2),
+                "pulled_payload_mb_per_peer_round": round((pulled_fp32_bytes_total / n_ben_rounds) / 1e6, 4),
+                "bandwidth_saved_pct": round(100.0 * (1.0 - wire_screened_fp32 / max(wire_unscreened, 1)), 2),
                 "sketch_sec_per_peer": summarize_timings(self.sketch_sec_list),
             }
 
@@ -581,8 +583,8 @@ class MetricsTracker:
                 "compressed_payload_mb_per_edge": round(actual_payload_bytes_per_edge / 1e6, 4),
                 "compression_ratio": round(self.quant_cfg.compression_ratio(self.param_count), 3),
                 "wire_mb_per_peer_round_fp32_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
-                "wire_mb_per_peer_round_actual": round((wire_screened / n_ben_rounds) / 1e6, 4),
-                "total_bandwidth_saved_pct": round(100.0 * (1.0 - wire_screened / max(wire_unscreened, 1)), 2),
+                "wire_mb_per_peer_round_actual": round((wire_actual / n_ben_rounds) / 1e6, 4),
+                "total_bandwidth_saved_pct": round(100.0 * (1.0 - wire_actual / max(wire_unscreened, 1)), 2),
                 "quant_sec_per_peer": summarize_timings(self.quant_sec_list),
             }
         return metrics

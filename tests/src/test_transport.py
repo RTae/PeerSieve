@@ -59,7 +59,7 @@ def test_socket_framing_json_tensor_and_eof() -> None:
         s_a.close()
         s_b.close()
 
-    # Reject non-4-byte-aligned wire frames before allocating an FP32 tensor.
+    # Reject non-4-byte-aligned wire frames and oversized or mismatched frame headers before allocating.
     s_bad_a, s_bad_b = socket.socketpair()
     try:
         s_bad_a.sendall(struct.pack("!Q", 6) + b"\x00" * 6)
@@ -68,6 +68,18 @@ def test_socket_framing_json_tensor_and_eof() -> None:
     finally:
         s_bad_a.close()
         s_bad_b.close()
+
+    s_cap_a, s_cap_b = socket.socketpair()
+    try:
+        s_cap_a.sendall(struct.pack("!Q", 64))
+        with pytest.raises(ValueError, match="exceeds maximum"):
+            recv_json_frame(s_cap_b, max_bytes=16)
+        s_cap_a.sendall(struct.pack("!Q", 12))
+        with pytest.raises(ValueError, match="Expected tensor frame of 16 bytes"):
+            recv_tensor_frame(s_cap_b, expected_bytes=16)
+    finally:
+        s_cap_a.close()
+        s_cap_b.close()
 
 
 def test_tcp_peer_transport_primitives_over_socketpair() -> None:
@@ -577,6 +589,50 @@ def test_tcp_peer_transport_connect_tcp_and_failure_cleanup(monkeypatch: pytest.
     tr1.close()
     assert out_rx[0] is not None and torch.equal(out_rx[0][1].post_model, torch.full((4,), 2.0))
     assert out_rx[1] is not None and torch.equal(out_rx[1][0].post_model, torch.ones(4))
+
+    # Stray connection with an unexpected rank is rejected without breaking the real 2-peer mesh.
+    peers_stray = [{"ip": "127.0.0.1", "port": 29710}, {"ip": "127.0.0.1", "port": 29711}]
+    stray_transports: list[TcpPeerTransport | None] = [None, None]
+    stray_errors: list[BaseException] = []
+
+    def _connect_stray(r: int) -> None:
+        try:
+            stray_transports[r] = TcpPeerTransport.connect_tcp(
+                rank=r,
+                world_size=2,
+                neighbors=[1 - r],
+                param_count=4,
+                device=torch.device("cpu"),
+                peers=peers_stray,
+                send_both_vectors=False,
+                timeout_sec=2.0,
+            )
+        except BaseException as exc:
+            stray_errors.append(exc)
+
+    def _send_stray() -> None:
+        for _ in range(40):
+            s = _FakeTcpSocket()
+            try:
+                s.connect(("127.0.0.1", 29710))
+                s.sendall(struct.pack("!BI", 0, 99))
+                s.close()
+                return
+            except OSError:
+                continue
+
+    t_s0 = threading.Thread(target=_connect_stray, args=(0,))
+    t_stray = threading.Thread(target=_send_stray)
+    t_s1 = threading.Thread(target=_connect_stray, args=(1,))
+    t_s0.start()
+    t_stray.start()
+    t_s1.start()
+    for t in (t_s0, t_stray, t_s1):
+        t.join(timeout=5.0)
+    assert not stray_errors
+    assert stray_transports[0] is not None and stray_transports[1] is not None
+    stray_transports[0].close()
+    stray_transports[1].close()
 
     # Failure during dial closes the listening socket cleanly and leaves no listener active.
     before_count = len(created_listeners)

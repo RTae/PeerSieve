@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import struct
+
+import pytest
 import torch
 
+import src.peer as peer_mod
 from src.aggregators import AggregatorConfig
 from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
-from src.quant import QuantConfig
+from src.quant import QuantConfig, quantize_pack_4bit
 from src.sketch import SketchConfig, compute_countsketch
 from src.transport import LocalTransport
 
@@ -385,6 +389,7 @@ def test_mutual_quarantine_does_not_lock_out_honest_peers() -> None:
         if rnd <= 3:
             assert tx1.peer_refused_ids == frozenset({0})
             assert res1.peer_refused_ids == {0}
+            assert 0 not in res1.screened_out_ids
         else:
             assert rx0 and rx1
             assert res0.neighbor_weights[1] > 0.0 and res1.neighbor_weights[0] > 0.0
@@ -539,4 +544,63 @@ def test_peer_sender_quant_ef_verify_passes_across_skipped_round_and_lr_decay() 
             assert res is not None
             assert res.verify_rejected_ids == set()
             assert res.neighbor_weights[1] > 0.99
+
+
+def test_peer_nan_wire_does_not_poison_shadow_and_is_rejected() -> None:
+    torch.manual_seed(31)
+    rx = _make_peer(0, [1], is_byzantine=False)
+    shared_init = rx.model_vec.clone()
+    gen = torch.Generator().manual_seed(31)
+    step = rx.local_step(0.01, 0.0, 0.0, 8, 1, False, 0.0, False, gen)
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True)
+    rx.init_quant_state(shared_init, q_cfg)
+
+    bad_wire = torch.zeros(q_cfg.wire_bytes(rx.param_count), dtype=torch.uint8)
+    bad_wire[:4] = torch.tensor(list(struct.pack("<f", float("nan"))), dtype=torch.uint8)
+    dec_bad, _ = rx.decompress_from_neighbors({1: bad_wire}, q_cfg, send_both_vectors=False)
+    assert torch.equal(rx._rx_shadow[1], shared_init)
+
+    # Both ReLU and non-ReLU aggregation reject non-finite payloads cleanly without shrinking self weights.
+    for use_relu in (True, False):
+        agg_cfg = AggregatorConfig(
+            val_grad_sign="descent",
+            trustgraph_use_relu=use_relu,
+            trustgraph_delta_mode="receiver",
+        )
+        res, _ = rx.aggregate_received(step, dec_bad, agg_cfg, attack_name="model_poison", quant_cfg=q_cfg)
+        assert res is not None
+        assert res.self_fallback is True
+        assert res.neighbor_weights[1] == 0.0
+        assert res.neighbor_zero_weight_frac[1] == 1.0
+        assert 1 not in res.scores
+        assert torch.allclose(rx.model_vec, step.post_model)
+
+    # Next valid compressed payload still reconstructs against the uncorrupted shadow.
+    clean_delta = torch.full((rx.param_count,), 0.02, dtype=torch.float32)
+    clean_wire, clean_rec = quantize_pack_4bit(clean_delta, q_cfg)
+    dec_ok, _ = rx.decompress_from_neighbors({1: clean_wire}, q_cfg, send_both_vectors=False)
+    assert torch.allclose(dec_ok[1].post_model, shared_init + clean_rec)
+    assert bool(torch.isfinite(rx._rx_shadow[1]).all().item())
+
+
+def test_peer_compress_sender_quantizes_update_once_for_all_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    tx = _make_peer(0, [1, 2, 3], is_byzantine=False)
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True)
+    tx.init_quant_state(tx.model_vec.clone(), q_cfg)
+    upd = torch.full((tx.param_count,), 0.01, dtype=torch.float32)
+    payload = PeerPayload(sender_id=0, post_model=tx.model_vec + upd, update=upd)
+
+    call_count = 0
+    orig_fn = peer_mod.quantize_pack_4bit
+
+    def _spy(vec: torch.Tensor, cfg: QuantConfig):
+        nonlocal call_count
+        call_count += 1
+        return orig_fn(vec, cfg)
+
+    monkeypatch.setattr(peer_mod, "quantize_pack_4bit", _spy)
+    comp, _ = tx.compress_for_neighbors([1, 2, 3], payload, q_cfg, send_both_vectors=True)
+    assert set(comp.keys()) == {1, 2, 3}
+    # 1 shared update quantization + 3 per-neighbor post_model delta quantizations = 4 (not 6).
+    assert call_count == 4
 

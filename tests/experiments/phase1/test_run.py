@@ -264,3 +264,28 @@ def test_execute_suite_static_sharding_with_skip_existing(
         quiet=True,
     )
     assert weak_refs_alive == [1, 1]
+
+
+def test_execute_distributed_tags_output_dir_with_world_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen_dirs: list[Path] = []
+
+    def _fake_dist(cfg: ExperimentConfig, iface=None, base_port=29600):
+        assert cfg.output_dir is not None
+        seen_dirs.append(Path(cfg.output_dir))
+        return None
+
+    monkeypatch.setattr(run_cli, "run_distributed_experiment", _fake_dist)
+    base = ExperimentConfig(dataset="synthetic", model_name="cnn2x2", attack="model_poison")
+
+    for ws in (2, 4):
+        monkeypatch.setenv("RANK", "0")
+        monkeypatch.setenv("WORLD_SIZE", str(ws))
+        monkeypatch.setenv("LOCAL_RANK", "0")
+        run_cli._execute_distributed(base, seed=42, output_root=tmp_path, dist_iface=None, dist_port=29600)
+
+    assert len(seen_dirs) == 2
+    assert seen_dirs[0] != seen_dirs[1]
+    assert "_n2" in seen_dirs[0].parent.name
+    assert "_n4" in seen_dirs[1].parent.name

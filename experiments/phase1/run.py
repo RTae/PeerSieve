@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 import typer
 
 from experiments.phase1.suites import SUITES, build_suite_runs
-from src.distributed import run_distributed_experiment
+from src.distributed import _resolve_distributed_rank, run_distributed_experiment
 from src.logging_utils import configure_logging, get_logger
 from src.simulator import ExperimentConfig, prepare_dataset, run_experiment
 from src.transport import run_transfer_benchmark
@@ -464,9 +464,11 @@ def _execute_distributed(
     Returns:
         None.
     """
-    tag = _run_tag(base_cfg)
+    _, world_size, _ = _resolve_distributed_rank()
+    run_cfg = replace(base_cfg, n_nodes=world_size)
+    tag = _run_tag(run_cfg)
     out_dir = output_root / "distributed" / tag / f"seed_{seed}"
-    cfg = replace(base_cfg, seed=seed, output_dir=str(out_dir))
+    cfg = replace(run_cfg, seed=seed, output_dir=str(out_dir))
     res = run_distributed_experiment(cfg, iface=dist_iface, base_port=dist_port)
     if res is not None:
         s = res["summary"]

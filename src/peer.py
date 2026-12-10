@@ -459,6 +459,8 @@ class PeerNode:
         sync_device(self.device)
         t0 = time.perf_counter()
         compressed: dict[int, torch.Tensor] = {}
+        # Single-round update vectors are identical for all targets and never error-accumulated across skipped rounds.
+        w_upd = quantize_pack_4bit(payload.update, quant_cfg)[0] if send_both_vectors else None
         for j in target_ids:
             base = self._tx_shadow[j] if quant_cfg.error_feedback else self._tx_exact_last[j]
             w_post, q_post = quantize_pack_4bit(payload.post_model - base, quant_cfg)
@@ -466,9 +468,7 @@ class PeerNode:
                 self._tx_shadow[j].add_(q_post)
             else:
                 self._tx_exact_last[j].copy_(payload.post_model)
-            if send_both_vectors:
-                # Single-round update vectors are never error-accumulated across skipped rounds.
-                w_upd, _ = quantize_pack_4bit(payload.update, quant_cfg)
+            if w_upd is not None:
                 compressed[j] = torch.cat([w_post, w_upd], dim=0)
             else:
                 compressed[j] = w_post
@@ -498,11 +498,18 @@ class PeerNode:
         t0 = time.perf_counter()
         n = self.param_count
         vec_bytes = quant_cfg.wire_bytes(n)
+        expected_len = vec_bytes * (2 if send_both_vectors else 1)
         payloads: dict[int, PeerPayload] = {}
         for j, wire_buf in received_wire.items():
+            if wire_buf.numel() != expected_len:
+                raise ValueError(f"Neighbor {j} sent {wire_buf.numel()} wire bytes, expected {expected_len}.")
             q_post = dequantize_unpack_4bit(wire_buf[:vec_bytes], n, quant_cfg)
-            self._rx_shadow[j].add_(q_post)
-            post_j = self._rx_shadow[j].clone()
+            if bool(torch.isfinite(q_post).all().item()):
+                self._rx_shadow[j].add_(q_post)
+                post_j = self._rx_shadow[j].clone()
+            else:
+                # Preserve _rx_shadow[j] on non-finite wire payloads so later valid rounds stay uncorrupted.
+                post_j = q_post
             upd_j = (
                 dequantize_unpack_4bit(wire_buf[vec_bytes : 2 * vec_bytes], n, quant_cfg)
                 if send_both_vectors
@@ -554,7 +561,8 @@ class PeerNode:
             if step.val_grad is None:
                 raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
             pulled_ids = [j for j in self.neighbors if j in received]
-            screened_out_ids = {j for j in self.neighbors if j not in received}
+            refused_ids = set(peer_refused_ids or ())
+            screened_out_ids = {j for j in self.neighbors if j not in received and j not in refused_ids}
             quarantined_ids = (
                 set(cached_quarantined[1])
                 if (cached_quarantined is not None and cached_quarantined[0] == round_idx)
@@ -600,7 +608,6 @@ class PeerNode:
             )
             weights = {j: inner_res.neighbor_weights.get(j, 0.0) for j in self.neighbors}
             zero_frac = {j: inner_res.neighbor_zero_weight_frac.get(j, 1.0) for j in self.neighbors}
-            refused_ids = set(peer_refused_ids or ())
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.quarantine_rounds > 0:
                 for j in self.neighbors:
                     if j in quarantined_ids or j in refused_ids:
@@ -645,7 +652,12 @@ class PeerNode:
 
         avail_neighbors = [j for j in self.neighbors if j in received]
         if attack_name in {"label_flip", "label_flip_all"} and avail_neighbors:
-            tensors = [step.post_model] + [received[j].post_model for j in avail_neighbors]
+            valid_nbrs = [
+                received[j].post_model
+                for j in avail_neighbors
+                if bool(torch.isfinite(received[j].post_model).all().item())
+            ]
+            tensors = [step.post_model] + valid_nbrs
             self.model_vec = torch.stack(tensors, dim=0).mean(dim=0)
         elif avail_neighbors:
             # Average with nearby neighbors and drop outlier payloads from other attackers.

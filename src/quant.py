@@ -93,8 +93,9 @@ def quantize_pack_4bit(vec: torch.Tensor, cfg: QuantConfig) -> tuple[torch.Tenso
     padded_n = n_blocks * cfg.block_size
     total_bytes = cfg.wire_bytes(n)
 
-    g = float(flat.abs().amax().item())
-    if g == 0.0 or not math.isfinite(g):
+    g_vec = flat.abs().amax().reshape(1)
+    g_val = float(g_vec.item())
+    if g_val == 0.0 or not math.isfinite(g_val):
         return (
             torch.zeros(total_bytes, dtype=torch.uint8, device=flat.device),
             torch.zeros(n, dtype=torch.float32, device=flat.device),
@@ -108,7 +109,7 @@ def quantize_pack_4bit(vec: torch.Tensor, cfg: QuantConfig) -> tuple[torch.Tenso
     blk = vp.view(n_blocks, cfg.block_size)
 
     # Normalize by one global FP32 max so tiny late-round deltas keep full FP16 block precision.
-    g_t = torch.tensor(g, dtype=torch.float32, device=flat.device)
+    g_t = g_vec[0]
     bn = blk / g_t
     vmin_f16 = bn.amin(dim=1, keepdim=True).to(torch.float16)
     vmax_f16 = bn.amax(dim=1, keepdim=True).to(torch.float16)
@@ -126,7 +127,7 @@ def quantize_pack_4bit(vec: torch.Tensor, cfg: QuantConfig) -> tuple[torch.Tenso
 
     out = torch.empty(total_bytes, dtype=torch.uint8, device=flat.device)
     meta_half = 2 * n_blocks
-    out[:4].copy_(torch.tensor([g], dtype=torch.float32, device=flat.device).view(torch.uint8))
+    out[:4].copy_(g_vec.view(torch.uint8))
     out[4 : 4 + meta_half].copy_(vmin_f16.reshape(-1).view(torch.uint8))
     out[4 + meta_half : 4 + 2 * meta_half].copy_(scale_f16.reshape(-1).view(torch.uint8))
     out[4 + 2 * meta_half :].copy_(packed)
@@ -145,12 +146,21 @@ def dequantize_unpack_4bit(wire_buf: torch.Tensor, param_count: int, cfg: QuantC
     Returns:
         Decompressed 1D FP32 tensor of shape (param_count,) on wire_buf.device.
     """
+    if param_count < 0:
+        raise ValueError(f"param_count must be >= 0, got {param_count}.")
+    if wire_buf.dtype != torch.uint8:
+        raise ValueError(f"Expected uint8 wire_buf, got {wire_buf.dtype}.")
+    buf = wire_buf.detach().reshape(-1).contiguous()
+    expected_bytes = cfg.wire_bytes(param_count)
+    if buf.numel() != expected_bytes:
+        raise ValueError(
+            f"Expected {expected_bytes} wire bytes for param_count={param_count}, got {buf.numel()}."
+        )
     if param_count == 0:
         return torch.empty(0, dtype=torch.float32, device=wire_buf.device)
 
     n_blocks = cfg.num_blocks(param_count)
     meta_half = 2 * n_blocks
-    buf = wire_buf.detach().contiguous()
     g_t = buf[:4].view(torch.float32)[0]
     vmin = buf[4 : 4 + meta_half].view(torch.float16).float().view(n_blocks, 1)
     scale = buf[4 + meta_half : 4 + 2 * meta_half].view(torch.float16).float().view(n_blocks, 1)

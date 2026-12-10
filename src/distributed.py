@@ -246,7 +246,7 @@ def run_distributed_peer(
             os.environ.get("DIST_RUN_ID")
             or slurm_nonce
             or os.environ.get("TORCHELASTIC_RUN_ID")
-            or f"port{base_port}"
+            or f"port{base_port}_ppid{os.getppid()}"
         )
         cdir = coord_dir if coord_dir is not None else out_base / f"coord_{run_nonce}"
         try:
@@ -628,7 +628,7 @@ def run_distributed_peer(
                         else f" waste={float(summary['system_metrics']['wasted_transfer_pct']):.1f}%"
                     )
                     extra = (
-                        f" bw_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
+                        f" scr_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
                         if scr is not None
                         else ""
                     )

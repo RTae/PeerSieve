@@ -284,7 +284,7 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 │   ├── simulator.py                # Single-process synchronous DFL runner over LocalTransport
 │   ├── sketch.py                   # 2-universal CountSketch screening and sketch-consistency verification
 │   ├── topology.py                 # Ring, Erdos-Renyi random, and Watts-Strogatz small-world graphs
-│   └── transport.py                # PeerTransport, LocalTransport, TcpPeerTransport, TCP benchmark
+│   └── transport.py                # LocalTransport, TcpPeerTransport, TransportStats, TCP benchmark
 ├── experiments/
 │   ├── phase1/                     # Reproduction CLI, suites, summarize, figstyle/figroles, Slurm runner
 │   └── phase2/                     # Screening and 4-bit compression suites, Phase 2 CLI runner, Fig. 7–12 plotter

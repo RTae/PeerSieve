@@ -273,9 +273,15 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         "Pre-Transfer CountSketch Screening Bandwidth Savings on Multi-Node V100",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 2,500 images/peer, 25 rounds, seed 42)",
     )
+    atk_sv4 = sv4[1:]
+    atk_sv2 = sv2[1:]
     bot = fs.footnote(
         fig,
-        "CountSketch screening + circuit-breaker quarantine cuts 4p bandwidth by 30.4-52.1% under attacks and 2p bandwidth by 91.3-99.6% (0.0% Byz accept on sketch_spoof).",
+        (
+            f"CountSketch screening + circuit-breaker quarantine cuts plotted 4p attack bandwidth by "
+            f"{min(atk_sv4):.1f}-{max(atk_sv4):.1f}% and 2p bandwidth by {min(atk_sv2):.1f}-{max(atk_sv2):.1f}% "
+            "(0.0% Byz accept on sketch_spoof)."
+        ),
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig7-phase2-v100-wire-savings")

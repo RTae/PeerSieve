@@ -303,7 +303,10 @@ def test_metrics_tracker_records_compression_metrics() -> None:
     sum_b = t_both.finalize_summary(config_dict={"seed": 1}, resolved_device="cpu", topo_info={"n_nodes": 3}, total_wall_sec=0.5, had_nan=False)
     sm_b = sum_b["system_metrics"]
     assert "screening_metrics" in sm_b and "compression_metrics" in sm_b
+    # screening_metrics reports screening-only FP32 savings, while compression_metrics reports combined savings.
+    assert 20.0 < float(sm_b["screening_metrics"]["bandwidth_saved_pct"]) < 30.0
     assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > float(cm_q["total_bandwidth_saved_pct"])
+    assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > float(sm_b["screening_metrics"]["bandwidth_saved_pct"])
 
 
 def test_metrics_tracker_sender_mode_scales_wire_and_link_metrics() -> None:

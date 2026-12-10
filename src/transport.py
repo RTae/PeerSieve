@@ -18,6 +18,9 @@ from src.peer import PeerPayload, sync_device
 
 logger = get_logger()
 
+MAX_JSON_FRAME_BYTES: int = 16 * 1024 * 1024
+MAX_TENSOR_FRAME_BYTES: int = 1024 * 1024 * 1024
+
 
 @dataclass
 class TransportStats:
@@ -280,11 +283,12 @@ def send_json_frame(conn: socket.socket, obj: dict[str, object]) -> None:
     conn.sendall(raw)
 
 
-def recv_json_frame(conn: socket.socket) -> dict[str, object]:
+def recv_json_frame(conn: socket.socket, max_bytes: int = MAX_JSON_FRAME_BYTES) -> dict[str, object]:
     """Receive a length-prefixed UTF-8 JSON object from a connected socket.
 
     Args:
         conn: Connected stream socket.
+        max_bytes: Maximum allowed UTF-8 frame length in bytes.
 
     Returns:
         Decoded dictionary parsed from JSON.
@@ -292,6 +296,8 @@ def recv_json_frame(conn: socket.socket) -> dict[str, object]:
     hdr = bytearray(8)
     recv_exact(conn, memoryview(hdr))
     length = struct.unpack("!Q", hdr)[0]
+    if length > max_bytes:
+        raise ValueError(f"JSON frame length {length} exceeds maximum {max_bytes} bytes.")
     body = bytearray(length)
     recv_exact(conn, memoryview(body))
     return json.loads(body.decode("utf-8"))
@@ -313,11 +319,17 @@ def send_tensor_frame(conn: socket.socket, tensor: torch.Tensor) -> None:
     conn.sendall(raw)
 
 
-def recv_tensor_frame(conn: socket.socket) -> torch.Tensor:
+def recv_tensor_frame(
+    conn: socket.socket,
+    expected_bytes: int | None = None,
+    max_bytes: int = MAX_TENSOR_FRAME_BYTES,
+) -> torch.Tensor:
     """Receive a length-prefixed 1D FP32 CPU tensor from a connected socket.
 
     Args:
         conn: Connected stream socket.
+        expected_bytes: Optional exact expected byte count for the tensor payload.
+        max_bytes: Maximum allowed frame length in bytes.
 
     Returns:
         1D FP32 CPU tensor reconstructed from incoming wire bytes.
@@ -327,6 +339,10 @@ def recv_tensor_frame(conn: socket.socket) -> torch.Tensor:
     n_bytes = struct.unpack("!Q", hdr)[0]
     if n_bytes % 4 != 0:
         raise ValueError(f"Expected 4-byte aligned tensor frame, got {n_bytes} bytes.")
+    if expected_bytes is not None and n_bytes != expected_bytes:
+        raise ValueError(f"Expected tensor frame of {expected_bytes} bytes, got {n_bytes} bytes.")
+    if n_bytes > max_bytes:
+        raise ValueError(f"Tensor frame length {n_bytes} exceeds maximum {max_bytes} bytes.")
     out = torch.empty(n_bytes // 4, dtype=torch.float32)
     recv_exact(conn, memoryview(out.view(torch.uint8).numpy()))
     return out
@@ -517,13 +533,20 @@ class TcpPeerTransport:
                     conn.settimeout(timeout_sec)
                     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     hdr = bytearray(5)
-                    recv_exact(conn, memoryview(hdr))
+                    try:
+                        recv_exact(conn, memoryview(hdr))
+                    except OSError:
+                        conn.close()
+                        continue
                     kind, src_rank = struct.unpack("!BI", hdr)
-                    if kind == 0:
+                    if kind == 0 and src_rank in expected_in_data and src_rank not in recv_conns:
                         recv_conns[src_rank] = conn
-                    else:
+                        accepted += 1
+                    elif kind == 1 and src_rank in expected_in_ctrl and src_rank not in ctrl_recv:
                         ctrl_recv[src_rank] = conn
-                    accepted += 1
+                        accepted += 1
+                    else:
+                        conn.close()
             except BaseException as exc:
                 if not stop_accept.is_set():
                     accept_errors.append(exc)
@@ -715,8 +738,9 @@ class TcpPeerTransport:
         """
         if self.rank == 0:
             out = [local_tensor.detach().float().cpu()]
+            expected = self.param_count * 4
             for src in range(1, self.world_size):
-                out.append(recv_tensor_frame(self.ctrl_recv[src]))
+                out.append(recv_tensor_frame(self.ctrl_recv[src], expected_bytes=expected))
             return out
         send_tensor_frame(self.ctrl_send[0], local_tensor)
         return None
