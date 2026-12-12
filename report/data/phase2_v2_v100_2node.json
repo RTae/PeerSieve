@@ -5,7 +5,8 @@
     "332077",
     "332078",
     "332079",
-    "332080"
+    "332080",
+    "332114"
   ],
   "partition": "open",
   "account": "a100",
@@ -59,9 +60,15 @@
     "332080.0|bash|COMPLETED|00:00:01|0:0|15256K|ja[3-4]",
     "332080.1|python|COMPLETED|00:02:10|0:0|3074364K|ja[3-4]",
     "332080.2|python|COMPLETED|00:01:37|0:0|3015608K|ja[3-4]",
-    "332080.3|python|COMPLETED|00:01:38|0:0|3018564K|ja[3-4]"
+    "332080.3|python|COMPLETED|00:01:38|0:0|3018564K|ja[3-4]",
+    "332114|v2_v100_adapt_fp32|COMPLETED|00:04:43|0:0||ja[3-4]",
+    "332114.batch|batch|COMPLETED|00:04:43|0:0|481052K|ja3",
+    "332114.extern|extern|COMPLETED|00:04:43|0:0|0|ja[3-4]",
+    "332114.0|bash|COMPLETED|00:00:01|0:0|15628K|ja[3-4]",
+    "332114.1|python|COMPLETED|00:02:26|0:0|3681252K|ja[3-4]",
+    "332114.2|python|COMPLETED|00:02:00|0:0|3144212K|ja[3-4]"
   ],
-  "total_runs": 12,
+  "total_runs": 14,
   "nan_runs": 0,
   "runs": [
     {
@@ -344,7 +351,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_none_rxdelta_v2_full",
@@ -675,7 +683,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "2p_none_rxdelta_v2_full",
@@ -980,7 +989,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_model_poison_rxdelta_v2_q4_ef",
@@ -1264,7 +1274,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_model_poison_rxdelta_v2_full",
@@ -1597,7 +1608,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "2p_model_poison_rxdelta_v2_full",
@@ -1904,7 +1916,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_sketch_spoof_rxdelta_v2_full",
@@ -2237,7 +2250,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_adaptive_spoof_rxdelta_v1_det",
@@ -2570,7 +2584,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_adaptive_spoof_rxdelta_v2_full",
@@ -2903,7 +2918,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_none_sender_v2_full",
@@ -3234,7 +3250,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_model_poison_sender_v2_full",
@@ -3567,7 +3584,8 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
-      ]
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
     },
     {
       "label": "4p_random_noise_sender_v2_full",
@@ -3900,7 +3918,638 @@
           "link_speed_mbps": "1000",
           "mtu": "1500"
         }
+      ],
+      "commit": "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc"
+    },
+    {
+      "label": "4p_adaptive_spoof_rxdelta_v1_det_fp32",
+      "slurm_job_id": "332114",
+      "commit": "65347898b904a196d1f6ab6c1f8a7a34f3bd11e3",
+      "config": {
+        "dataset": "cifar10",
+        "data_dir": "data",
+        "download_data": false,
+        "n_nodes": 4,
+        "samples_per_node": 2500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "iid",
+        "model_name": "resnet18_pretrained",
+        "rounds": 25,
+        "local_epochs": 1,
+        "lr": 0.005,
+        "lr_schedule": "cosine",
+        "momentum": 0.9,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": true,
+        "grad_clip_norm": 10.0,
+        "val_grad_weight_decay": false,
+        "byz_local_epochs": 0,
+        "topology": "random",
+        "er_p": 1.0,
+        "ws_k": 4,
+        "ws_p": 0.3,
+        "byzantine_frac": 0.25,
+        "attack": "adaptive_sketch_spoof",
+        "poison_lambda": 10.0,
+        "noise_sigma": 0.5,
+        "alie_z": 1.5,
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_use_relu": true,
+        "trustgraph_metric": "cosine",
+        "trustgraph_score_threshold": 0.003,
+        "trustgraph_clip_norm": true,
+        "trustgraph_clip_mode": "model",
+        "trustgraph_clip_factor": 2.0,
+        "trustgraph_delta_mode": "receiver",
+        "sketch_enabled": true,
+        "sketch_rows": 5,
+        "sketch_width": 16384,
+        "sketch_margin": 0.0,
+        "sketch_verify": true,
+        "sketch_verify_tol": 0.001,
+        "sketch_reciprocal": true,
+        "sketch_quarantine_rounds": 10,
+        "sketch_quarantine_streak": 4,
+        "sketch_commit_reveal": false,
+        "sketch_adaptive_margin_z": 0.0,
+        "sketch_skip_quarantined": false,
+        "sketch_escalate_cosine_quarantine": false,
+        "sketch_shadow_probation_check": false,
+        "sketch_fast_hash": true,
+        "quant_enabled": false,
+        "quant_mode": "block_q4",
+        "quant_bits": 4,
+        "quant_block_size": 64,
+        "quant_error_feedback": true,
+        "quant_verify_tol_floor": 0.25,
+        "quant_preserve_small_tensors": false,
+        "quant_analytical_verify_bound": false,
+        "quant_analytical_verify_sigma": 2.0,
+        "quant_topk_ratio": 0.0,
+        "seed": 42,
+        "device": "cuda",
+        "eval_every": 5,
+        "eval_batch_size": 512,
+        "output_dir": "outputs/phase2_v2_v100_6534789/4p_adaptive_spoof_rxdelta_v1_det_fp32/distributed/cifar10_resnet18_pretrained_random_adaptive_sketch_spoof_byz25_n4_e5f08721_trustgraph_descent_rxdelta_sketch/seed_42",
+        "verbose": true
+      },
+      "resolved_device": "cuda:0",
+      "param_count": 11181642,
+      "topology": {
+        "n_nodes": 4,
+        "n_edges": 6,
+        "n_byzantine": 1,
+        "byzantine_ids": [
+          3
+        ],
+        "degree_min": 3,
+        "degree_max": 3,
+        "degree_mean": 3.0,
+        "graph_connected": true,
+        "benign_subgraph_connected": true,
+        "benign_node_benign_deg_mean": 2.0,
+        "benign_node_byz_deg_mean": 1.0
+      },
+      "total_wall_sec": 114.88590198894963,
+      "had_nan": false,
+      "final_benign_test_acc_mean": 0.9078333333333334,
+      "final_benign_test_acc_std": 0.0012472191289246482,
+      "final_consensus_test_acc": 0.9092,
+      "best_benign_test_acc_mean": 0.9078333333333334,
+      "best_round": 24,
+      "fpr_cumulative": 0.08,
+      "fpr_final_round": 0.3333333333333333,
+      "byz_accept_cumulative": 0.25333333333333335,
+      "mean_benign_score": 0.1295646673625629,
+      "mean_byz_score": -0.01962168147332145,
+      "system_metrics": {
+        "payload_fp32_mb": 44.727,
+        "payload_fp32_mib": 42.655,
+        "mean_benign_degree": 3.0,
+        "max_benign_degree": 3,
+        "total_transfers": 225,
+        "total_rejected_transfers": 68,
+        "honest_rejected_transfers": 12,
+        "byz_rejected_transfers": 56,
+        "wasted_transfer_pct": 30.22,
+        "rx_mb_per_peer_round": 134.18,
+        "useful_mb_per_peer_round": 93.63,
+        "wasted_mb_per_peer_round": 40.55,
+        "wasted_byz_mb_per_peer_round": 33.4,
+        "wasted_honest_mb_per_peer_round": 7.16,
+        "total_rx_gb_all_benign": 10.063,
+        "total_wasted_gb_all_benign": 3.041,
+        "batched_recv_buf_mean_mib": 127.96,
+        "batched_recv_buf_max_mib": 127.96,
+        "peak_gpu_alloc_mib": 2064.45,
+        "peak_gpu_reserved_mib": 3146.0,
+        "train_sec_per_peer": {
+          "median": 1.890396,
+          "min": 1.883856,
+          "max": 1.908274,
+          "repeats": 25
+        },
+        "val_grad_sec_per_peer": {
+          "median": 0.197225,
+          "min": 0.194689,
+          "max": 7.693496,
+          "repeats": 25
+        },
+        "agg_sec_per_peer": {
+          "median": 0.016421,
+          "min": 0.008168,
+          "max": 0.032701,
+          "repeats": 25
+        },
+        "round_time_by_link": {
+          "10gbps": {
+            "comm_sec": 0.1073,
+            "wasted_comm_sec": 0.0324,
+            "total_round_sec": 2.2114,
+            "comm_share_pct": 4.85
+          },
+          "1gbps": {
+            "comm_sec": 1.0734,
+            "wasted_comm_sec": 0.3244,
+            "total_round_sec": 3.1775,
+            "comm_share_pct": 33.78
+          },
+          "100mbps": {
+            "comm_sec": 10.7344,
+            "wasted_comm_sec": 3.2442,
+            "total_round_sec": 12.8384,
+            "comm_share_pct": 83.61
+          }
+        },
+        "byz_repeat_rejections": {
+          "n_byz_edges": 3,
+          "mean_rejected_rounds": 18.67,
+          "min_rejected_rounds": 14,
+          "max_rejected_rounds": 25,
+          "mean_max_consec_streak": 17.67,
+          "repeat_transfers_after_first_rej": 53,
+          "repeat_wasted_gb_after_first_rej": 2.371,
+          "frac_edges_with_streak_ge3_pct": 100.0
+        },
+        "honest_rejection_streaks": {
+          "n_honest_edges": 6,
+          "mean_rejected_rounds": 2.0,
+          "mean_max_consec_streak": 0.67,
+          "isolated_single_rejections": 12,
+          "frac_edges_with_ge1_rej_pct": 66.67,
+          "frac_edges_with_streak_ge3_pct": 0.0,
+          "frac_edges_with_streak_ge5_pct": 0.0
+        },
+        "measured_transport_sec": {
+          "wire_mb_per_peer_round": 104.15,
+          "d2h_sec_per_peer": {
+            "median": 0.006939,
+            "min": 0.002293,
+            "max": 0.00715,
+            "repeats": 25
+          },
+          "net_sec_per_peer": {
+            "median": 1.513646,
+            "min": 0.765698,
+            "max": 1.561241,
+            "repeats": 25
+          },
+          "h2d_sec_per_peer": {
+            "median": 0.012099,
+            "min": 0.007516,
+            "max": 0.020138,
+            "repeats": 25
+          },
+          "net_sketch_sec_per_peer": {
+            "median": 0.01409,
+            "min": 0.012992,
+            "max": 0.02107,
+            "repeats": 25
+          },
+          "net_payload_sec_per_peer": {
+            "median": 1.500631,
+            "min": 0.751035,
+            "max": 1.544954,
+            "repeats": 25
+          }
+        },
+        "screening_metrics": {
+          "rows": 5,
+          "width": 16384,
+          "sketch_kb": 327.68,
+          "margin": 0.0,
+          "adaptive_margin_z": 0.0,
+          "commit_reveal": false,
+          "skip_quarantined_sketches": false,
+          "escalate_cosine_quarantine": false,
+          "shadow_probation_check": false,
+          "verify": true,
+          "verify_tol": 0.001,
+          "reciprocal": true,
+          "quarantine_rounds": 10,
+          "quarantine_streak": 4,
+          "total_edges_screened": 225,
+          "screened_out_edges": 52,
+          "screened_out_pct": 23.11,
+          "benign_screened_out_pct": 8.0,
+          "byz_screened_out_pct": 53.33,
+          "pulled_edges": 173,
+          "pulled_rejected_after_download": 16,
+          "verify_rejected_edges": 0,
+          "quarantined_edges": 40,
+          "peer_refused_edges": 0,
+          "wire_mb_per_peer_round_unscreened": 134.1797,
+          "wire_mb_per_peer_round_screened": 104.1523,
+          "sketch_mb_per_peer_round": 0.983,
+          "pulled_payload_mb_per_peer_round": 103.1693,
+          "bandwidth_saved_pct": 22.38,
+          "sketch_sec_per_peer": {
+            "median": 0.029159,
+            "min": 0.027734,
+            "max": 0.053745,
+            "repeats": 25
+          }
+        }
+      },
+      "execution_mode": "distributed",
+      "world_size": 4,
+      "send_both_vectors": false,
+      "wire_bytes_per_neighbor": 44726568,
+      "peers": [
+        {
+          "rank": 0,
+          "local_rank": 0,
+          "cuda_visible_devices": "0",
+          "port": 29660,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja3",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.13",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        },
+        {
+          "rank": 1,
+          "local_rank": 1,
+          "cuda_visible_devices": "0",
+          "port": 29661,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja3",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.13",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        },
+        {
+          "rank": 2,
+          "local_rank": 0,
+          "cuda_visible_devices": "0",
+          "port": 29662,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja4",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.14",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        },
+        {
+          "rank": 3,
+          "local_rank": 1,
+          "cuda_visible_devices": "0",
+          "port": 29663,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja4",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.14",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        }
+      ]
+    },
+    {
+      "label": "4p_adaptive_spoof_rxdelta_v2_cr_fp32",
+      "slurm_job_id": "332114",
+      "commit": "65347898b904a196d1f6ab6c1f8a7a34f3bd11e3",
+      "config": {
+        "dataset": "cifar10",
+        "data_dir": "data",
+        "download_data": false,
+        "n_nodes": 4,
+        "samples_per_node": 2500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "iid",
+        "model_name": "resnet18_pretrained",
+        "rounds": 25,
+        "local_epochs": 1,
+        "lr": 0.005,
+        "lr_schedule": "cosine",
+        "momentum": 0.9,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": true,
+        "grad_clip_norm": 10.0,
+        "val_grad_weight_decay": false,
+        "byz_local_epochs": 0,
+        "topology": "random",
+        "er_p": 1.0,
+        "ws_k": 4,
+        "ws_p": 0.3,
+        "byzantine_frac": 0.25,
+        "attack": "adaptive_sketch_spoof",
+        "poison_lambda": 10.0,
+        "noise_sigma": 0.5,
+        "alie_z": 1.5,
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_use_relu": true,
+        "trustgraph_metric": "cosine",
+        "trustgraph_score_threshold": 0.003,
+        "trustgraph_clip_norm": true,
+        "trustgraph_clip_mode": "model",
+        "trustgraph_clip_factor": 2.0,
+        "trustgraph_delta_mode": "receiver",
+        "sketch_enabled": true,
+        "sketch_rows": 5,
+        "sketch_width": 16384,
+        "sketch_margin": 0.0,
+        "sketch_verify": true,
+        "sketch_verify_tol": 0.001,
+        "sketch_reciprocal": true,
+        "sketch_quarantine_rounds": 10,
+        "sketch_quarantine_streak": 4,
+        "sketch_commit_reveal": true,
+        "sketch_adaptive_margin_z": 1.0,
+        "sketch_skip_quarantined": true,
+        "sketch_escalate_cosine_quarantine": true,
+        "sketch_shadow_probation_check": true,
+        "sketch_fast_hash": true,
+        "quant_enabled": false,
+        "quant_mode": "block_q4",
+        "quant_bits": 4,
+        "quant_block_size": 64,
+        "quant_error_feedback": true,
+        "quant_verify_tol_floor": 0.25,
+        "quant_preserve_small_tensors": false,
+        "quant_analytical_verify_bound": false,
+        "quant_analytical_verify_sigma": 2.0,
+        "quant_topk_ratio": 0.0,
+        "seed": 42,
+        "device": "cuda",
+        "eval_every": 5,
+        "eval_batch_size": 512,
+        "output_dir": "outputs/phase2_v2_v100_6534789/4p_adaptive_spoof_rxdelta_v2_cr_fp32/distributed/cifar10_resnet18_pretrained_random_adaptive_sketch_spoof_byz25_n4_eddd3dcb_trustgraph_descent_rxdelta_sketch/seed_42",
+        "verbose": true
+      },
+      "resolved_device": "cuda:0",
+      "param_count": 11181642,
+      "topology": {
+        "n_nodes": 4,
+        "n_edges": 6,
+        "n_byzantine": 1,
+        "byzantine_ids": [
+          3
+        ],
+        "degree_min": 3,
+        "degree_max": 3,
+        "degree_mean": 3.0,
+        "graph_connected": true,
+        "benign_subgraph_connected": true,
+        "benign_node_benign_deg_mean": 2.0,
+        "benign_node_byz_deg_mean": 1.0
+      },
+      "total_wall_sec": 104.84102696087211,
+      "had_nan": false,
+      "final_benign_test_acc_mean": 0.9091333333333332,
+      "final_benign_test_acc_std": 0.0023795424396766103,
+      "final_consensus_test_acc": 0.9125,
+      "best_benign_test_acc_mean": 0.9091333333333332,
+      "best_round": 24,
+      "fpr_cumulative": 0.08,
+      "fpr_final_round": 0.16666666666666666,
+      "byz_accept_cumulative": 0.0,
+      "mean_benign_score": 0.13254996744200587,
+      "mean_byz_score": null,
+      "system_metrics": {
+        "payload_fp32_mb": 44.727,
+        "payload_fp32_mib": 42.655,
+        "mean_benign_degree": 3.0,
+        "max_benign_degree": 3,
+        "total_transfers": 225,
+        "total_rejected_transfers": 87,
+        "honest_rejected_transfers": 12,
+        "byz_rejected_transfers": 75,
+        "wasted_transfer_pct": 38.67,
+        "rx_mb_per_peer_round": 134.18,
+        "useful_mb_per_peer_round": 82.3,
+        "wasted_mb_per_peer_round": 51.88,
+        "wasted_byz_mb_per_peer_round": 44.73,
+        "wasted_honest_mb_per_peer_round": 7.16,
+        "total_rx_gb_all_benign": 10.063,
+        "total_wasted_gb_all_benign": 3.891,
+        "batched_recv_buf_mean_mib": 127.96,
+        "batched_recv_buf_max_mib": 127.96,
+        "peak_gpu_alloc_mib": 2149.71,
+        "peak_gpu_reserved_mib": 3188.0,
+        "train_sec_per_peer": {
+          "median": 1.885271,
+          "min": 1.028562,
+          "max": 1.896196,
+          "repeats": 25
+        },
+        "val_grad_sec_per_peer": {
+          "median": 0.19509,
+          "min": 0.191264,
+          "max": 1.646337,
+          "repeats": 25
+        },
+        "agg_sec_per_peer": {
+          "median": 0.166313,
+          "min": 0.116586,
+          "max": 0.23959,
+          "repeats": 25
+        },
+        "round_time_by_link": {
+          "10gbps": {
+            "comm_sec": 0.1073,
+            "wasted_comm_sec": 0.0415,
+            "total_round_sec": 2.354,
+            "comm_share_pct": 4.56
+          },
+          "1gbps": {
+            "comm_sec": 1.0734,
+            "wasted_comm_sec": 0.4151,
+            "total_round_sec": 3.3201,
+            "comm_share_pct": 32.33
+          },
+          "100mbps": {
+            "comm_sec": 10.7344,
+            "wasted_comm_sec": 4.1506,
+            "total_round_sec": 12.9811,
+            "comm_share_pct": 82.69
+          }
+        },
+        "byz_repeat_rejections": {
+          "n_byz_edges": 3,
+          "mean_rejected_rounds": 25.0,
+          "min_rejected_rounds": 25,
+          "max_rejected_rounds": 25,
+          "mean_max_consec_streak": 25.0,
+          "repeat_transfers_after_first_rej": 72,
+          "repeat_wasted_gb_after_first_rej": 3.22,
+          "frac_edges_with_streak_ge3_pct": 100.0
+        },
+        "honest_rejection_streaks": {
+          "n_honest_edges": 6,
+          "mean_rejected_rounds": 2.0,
+          "mean_max_consec_streak": 0.5,
+          "isolated_single_rejections": 12,
+          "frac_edges_with_ge1_rej_pct": 50.0,
+          "frac_edges_with_streak_ge3_pct": 0.0,
+          "frac_edges_with_streak_ge5_pct": 0.0
+        },
+        "measured_transport_sec": {
+          "wire_mb_per_peer_round": 86.56,
+          "d2h_sec_per_peer": {
+            "median": 0.005899,
+            "min": 0.005682,
+            "max": 0.007121,
+            "repeats": 25
+          },
+          "net_sec_per_peer": {
+            "median": 0.834335,
+            "min": 0.442021,
+            "max": 2.193454,
+            "repeats": 25
+          },
+          "h2d_sec_per_peer": {
+            "median": 0.01112,
+            "min": 0.005221,
+            "max": 0.021835,
+            "repeats": 25
+          },
+          "net_sketch_sec_per_peer": {
+            "median": 0.065529,
+            "min": 0.045255,
+            "max": 0.661604,
+            "repeats": 25
+          },
+          "net_payload_sec_per_peer": {
+            "median": 0.768918,
+            "min": 0.375507,
+            "max": 1.54282,
+            "repeats": 25
+          }
+        },
+        "screening_metrics": {
+          "rows": 5,
+          "width": 16384,
+          "sketch_kb": 327.68,
+          "margin": 0.0,
+          "adaptive_margin_z": 1.0,
+          "commit_reveal": true,
+          "skip_quarantined_sketches": true,
+          "escalate_cosine_quarantine": true,
+          "shadow_probation_check": true,
+          "verify": true,
+          "verify_tol": 0.001,
+          "reciprocal": true,
+          "quarantine_rounds": 10,
+          "quarantine_streak": 4,
+          "total_edges_screened": 225,
+          "screened_out_edges": 81,
+          "screened_out_pct": 36.0,
+          "benign_screened_out_pct": 8.0,
+          "byz_screened_out_pct": 92.0,
+          "pulled_edges": 144,
+          "pulled_rejected_after_download": 6,
+          "verify_rejected_edges": 6,
+          "quarantined_edges": 69,
+          "peer_refused_edges": 0,
+          "wire_mb_per_peer_round_unscreened": 134.1797,
+          "wire_mb_per_peer_round_screened": 86.5568,
+          "sketch_mb_per_peer_round": 0.6818,
+          "pulled_payload_mb_per_peer_round": 85.875,
+          "bandwidth_saved_pct": 35.49,
+          "sketch_sec_per_peer": {
+            "median": 0.032239,
+            "min": 0.030941,
+            "max": 0.038861,
+            "repeats": 25
+          }
+        }
+      },
+      "execution_mode": "distributed",
+      "world_size": 4,
+      "send_both_vectors": false,
+      "wire_bytes_per_neighbor": 44726568,
+      "peers": [
+        {
+          "rank": 0,
+          "local_rank": 0,
+          "cuda_visible_devices": "0",
+          "port": 29680,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja3",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.13",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        },
+        {
+          "rank": 1,
+          "local_rank": 1,
+          "cuda_visible_devices": "0",
+          "port": 29681,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja3",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.13",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        },
+        {
+          "rank": 2,
+          "local_rank": 0,
+          "cuda_visible_devices": "0",
+          "port": 29682,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja4",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.14",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        },
+        {
+          "rank": 3,
+          "local_rank": 1,
+          "cuda_visible_devices": "0",
+          "port": 29683,
+          "device": "cuda:0",
+          "gpu_name": "Tesla V100-PCIE-16GB",
+          "hostname": "ja4",
+          "interface": "enp68s0f0",
+          "ip": "172.23.15.14",
+          "link_speed_mbps": "1000",
+          "mtu": "1500"
+        }
       ]
     }
+  ],
+  "commits": [
+    "19d9881bb7b5edf39d1215e4e1c9be33cc6498cc",
+    "65347898b904a196d1f6ab6c1f8a7a34f3bd11e3"
   ]
 }
