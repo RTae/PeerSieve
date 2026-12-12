@@ -1,8 +1,8 @@
 # PeerSieve contribution 2: 4-bit block compression with residual error feedback
 
-This report evaluates PeerSieve's asymmetric 4-bit block compression with selective residual error feedback, alone and paired with CountSketch pre-transfer screening, across two testbeds: a two-node V100 `1 Gb/s` Ethernet testbed (28 distributed runs compared against the 8 unscreened Phase 1 baselines in [motivation_report.md](../phase1/motivation_report.md) and the Contribution 1 FP32 screening runs in [screening_report.md](screening_report.md)) and an 8-GPU A100 server running 20-peer, 3-seed 50k CIFAR-10 ResNet-18 simulations under `LocalTransport` (114 runs across flat 4-bit, per-layer 4-bit, `INT8`, matched-budget `Top-k`, and adaptive spoofing). Every run finished with zero non-finite weights.
+This report presents the experimental evaluation of PeerSieve's asymmetric 4-bit block compression with selective residual error feedback, alone and paired with CountSketch pre-transfer screening, across two testbeds: a two-node V100 `1 Gb/s` Ethernet testbed (28 distributed runs compared against the 8 unscreened Phase 1 baselines in [motivation_report.md](../phase1/motivation_report.md) and the Contribution 1 FP32 screening runs in [screening_report.md](screening_report.md)) and an 8-GPU A100 server running 20-peer, 3-seed 50k CIFAR-10 ResNet-18 simulations under `LocalTransport` (114 runs across flat 4-bit, per-layer 4-bit, `INT8`, matched-budget `Top-k`, and adaptive spoofing). Every run finished with zero non-finite weights. For full high-level and low-level compression, shadow-memory, and verification design details, see [design.md](../design.md).
 
-## Protocol design and experimental setup
+## Experimental setup
 
 All 28 distributed V100 runs use [src/distributed.py](../../src/distributed.py) over 1 Gb/s Ethernet (MTU 1500) with end-of-round barrier synchronization, `verify_tol=1e-3`, reciprocal choking, `peer_refused_ids` FPR exclusion, and direct quantization of single-round `sender` `update` vectors. All 20-peer 50k evaluations run under `LocalTransport` across 8 A100 GPUs.
 
@@ -14,40 +14,13 @@ All 28 distributed V100 runs use [src/distributed.py](../../src/distributed.py) 
 | Software stack | Python 3.12.13, PyTorch `2.7.1+cu118`, `torchvision 0.22.1+cu118`, `networkx 3.7`, `typer 0.29.3` | Python 3.12.13, PyTorch `2.15.0+cu132`, `torchvision 0.29.2+cu132`, `networkx 3.7`, `typer 0.29.3` |
 | Training and defense setup | Pretrained ResNet-18 (11,181,642 parameters), CIFAR-10 at 2,500 images/peer, `val=iid`, 25 rounds, seed `42` | Pretrained ResNet-18 (11,181,642 parameters), CIFAR-10 at 2,500 images/peer, `val=iid`, 25 rounds, seeds `42,43,44` |
 | TrustGraph settings | Validation `descent`, $-\nabla F_i$, `grad_clip_norm=10.0`, `mclip 2 r_i`, threshold $\tau = 0.003$, `alpha=0.5` | Same settings on 20-peer random graphs ($p=0.3$, 30% Byzantine) |
-| CountSketch Stage 1 | 5 rows by 16,384 columns (0.33 MB/neighbor), `verify=True`, `verify_tol=1e-3`, `quarantine_rounds=10`, `quarantine_streak=4`; base Carter-Wegman (`sketch_margin=0.0`) and full protocol (Stage 0 commit-reveal, sketch skip, `int32` avalanche hash, row-IQR `adaptive_margin_z=1.0`, shadow-delta probation) | Same settings |
-| Compression formats | Flat asymmetric 4-bit (`block_size=64`, 6.290 MB/tensor, `q4_ef` and `q4_noef`, fixed `verify_tol_floor=0.25`) and per-layer 4-bit with exact FP32 small tensors (6.323 MB/tensor, analytical $2\sigma$ RMS verification bound) | Flat 4-bit, per-layer 4-bit (`v2_q4_ef`, `v2_full`), `INT8` (`block_q8`), and matched-budget `7.03%` `Top-k` |
+| CountSketch screening | `5 x 16,384` CountSketch (0.33 MB/neighbor), `verify=True`, `verify_tol=1e-3`, `quarantine_rounds=10`, `quarantine_streak=4`; base Carter-Wegman and full protocol (Stage 0 commit-reveal, sketch skip, `int32` avalanche hash, row-IQR `adaptive_margin_z=1.0`, shadow-delta probation) | Same settings |
+| Compression variants | Flat asymmetric 4-bit (`block_size=64`, 6.290 MB/tensor, `q4_ef` and `q4_noef`, fixed `verify_tol_floor=0.25`) and per-layer 4-bit with exact FP32 small tensors (6.323 MB/tensor, CoW shared shadows, analytical $2\sigma$ RMS bound) | Flat 4-bit, per-layer 4-bit (`v2_q4_ef`, `v2_full`), `INT8` (`block_q8`), and matched-budget `7.03%` `Top-k` |
 | Datasets | [phase2_v100_quant_2node.json](../data/phase2_v100_quant_2node.json), [phase2_v2_v100_2node.json](../data/phase2_v2_v100_2node.json) | [phase2_octave_quant_50k_3seed.json](../data/phase2_octave_quant_50k_3seed.json), [phase2_v2_octave_50k_3seed.json](../data/phase2_v2_octave_50k_3seed.json) |
 
-We keep all five methodological distinctions from Phase 1 in [reproduce_report.md](../phase1/reproduce_report.md).
+We keep all five methodological distinctions from Phase 1 ([reproduce_report.md](../phase1/reproduce_report.md)): `descent` ($-\nabla F_i$) validation sign, `grad_clip_norm=10.0` plus `mclip 2 r_i` magnitude control, balanced `val=iid` (250 stratified samples per peer), `sender` (two compressed tensors, `12.58` to `12.65 MB`) versus `rxdelta` (one compressed tensor, `6.29` to `6.32 MB`), and joint reporting of `Final Acc`, `Cons Acc`, cumulative FPR, and cumulative Byzantine acceptance.
 
-1. **Validation gradient sign.** Every run uses corrected `descent`, $-\nabla F_i$, instead of `ascent`, $+\nabla F_i$.
-2. **Magnitude control.** Every run enables `grad_clip_norm=10.0` during local SGD and model-space receiver clipping `mclip 2 r_i`.
-3. **Validation split.** Every run uses balanced `val=iid` with 250 stratified validation samples per peer instead of 10% local non-IID shards under `val=local`.
-4. **Reference anchor.** On V100 Ethernet, we test both `sender`, $\theta_j^{t+1/2} - \theta_j^t$, with two compressed tensors per neighbor totaling 12.58 to 12.65 MB, and receiver-anchored `rxdelta`, $\theta_j^{t+1/2} - \theta_i^t$, with one compressed tensor per neighbor totaling 6.29 to 6.32 MB. On the 20-peer 50k A100 evaluations, all runs use `rxdelta`.
-5. **Accuracy and defense metrics.** Every run reports benign per-peer accuracy `Final Acc`, consensus parameter-average accuracy `Cons Acc`, cumulative FPR, and cumulative Byzantine acceptance.
-
-## Compression format, selective error feedback, and verification
-
-### Asymmetric 4-bit block layout: flat versus per-layer
-
-In [src/quant.py](../../src/quant.py), `quantize_pack_4bit` compresses each 11,181,642-parameter FP32 tensor in three stages. First, it divides the tensor by a global FP32 max-abs scale $g$ so late-round residual deltas keep full FP16 range. Second, it splits weights into contiguous blocks of 64 elements, stores per-block FP16 `(vmin, scale)` metadata, and quantizes each weight to an unsigned 4-bit integer in `[0..15]`. Third, it packs two nibbles per `uint8` byte. Sender and receiver reconstruct bit-identical FP32 values via `dequantize_unpack_4bit`.
-
-We evaluate two tensor layouts:
-
-- **Flat 4-bit (`q4_ef` / `q4_noef`).** Packs all 11,181,642 parameters into 174,714 contiguous 64-element blocks, shrinking each 44.73 MB FP32 tensor to 6,289,708 B (6.290 MB, `7.111x` ratio). Because flat packing mixes BatchNorm scales and biases into 64-element blocks alongside convolution weights, it loses 0.18 to 1.13 percentage points of per-peer accuracy on V100 and 0.30 to 0.68 percentage points on 20-peer 50k runs (Sections 3 and 4).
-- **Per-layer 4-bit with exact FP32 small tensors (`v2_q4_ef` / `v2_full`).** `build_param_layout` splits ResNet-18 into 21 large convolution and linear weight tensors (11,172,032 parameters, quantized at asymmetric 4-bit with `block_size=64`) and 41 small BatchNorm and bias tensors (9,610 parameters, or 0.086% of weights, transmitted in exact FP32). Wire size rises by 33.1 KB per tensor, from 6,289,708 B (6.290 MB, `7.111x` ratio) to 6,322,792 B (6.323 MB, `7.074x` ratio), or +0.53%.
-
-### Selective shadow tracking, copy-on-write sharing, analytical verification, and probation checks
-
-In [src/peer.py](../../src/peer.py), each sender tracks one per-neighbor state tensor for `post_model` compression (`_tx_shadow[j]` under `q4_ef` or `_tx_exact_last[j]` under `q4_noef`), and each receiver maintains a matching `_rx_shadow[j]`. With residual error feedback (`q4_ef`), sender `i` quantizes `payload.post_model - _tx_shadow[j]`, adds the exact reconstructed increment into `_tx_shadow[j]`, and carries the quantization residual into the next round. When screening or quarantine skips an edge for a round, neither peer updates its shadow tensor on that edge, so sender and receiver states stay synchronized across multi-round quarantines. In `sender` mode, `compress_for_neighbors` quantizes the single-round `payload.update` vector directly without error feedback across skipped rounds so stale update residuals do not trip verification after cosine LR decay.
-
-To prevent memory growth, heuristic tolerance tuning, and probation leaks under quantization noise, the full PeerSieve configuration (`v2_full`) adds three mechanisms on top of flat 4-bit:
-
-1. **Copy-on-write shared shadow memory.** Neighbors that share an identical transfer trajectory reference one shared `_tx_shadow` tensor until their transfer histories diverge, cutting peak allocated VRAM by 1.29 to 1.30 GiB on unscreened `model_poison`, `random_noise`, and `sketch_spoof` 20-peer 50k runs (19.30 down to 18.01 GiB).
-2. **Analytical RMS verification bound.** Flat 4-bit verification uses a fixed heuristic floor `max(verify_tol, 0.25)`, which still triggered 7.7 false verification rejections per seed during late-round `model_poison` probation (Section 4.1). Replacing the fixed 0.25 floor with an analytical per-tensor RMS quantization bound derived from the unpacked block scales ($\sigma = 2.0$) eliminates all false verification rejections while still catching every forged sketch.
-3. **Shadow-delta probation check.** Scoring incoming `HALF-OPEN` probation updates against the receiver's pre-quarantine `_rx_shadow[j]` delta (`shadow_probation_check=True`) stops quarantined attackers from exploiting quantization noise to clear probation.
-
-### Bandwidth savings and round time definitions
+## Metrics we measure
 
 Total `Bandwidth savings` compares actual received bytes from Stage 1 CountSketches plus compressed Stage 3 payloads against downloading unscreened FP32 payloads from every neighbor:
 

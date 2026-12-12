@@ -4,10 +4,11 @@ This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., 
 
 | Document | Contents |
 |---|---|
+| [report/design.md](report/design.md) | High-level and low-level PeerSieve architecture design for both contributions |
 | [report/phase1/reproduce_report.md](report/phase1/reproduce_report.md) | TrustGraph-DFL reproduction results, accuracy and FPR gaps, and figures (`fig1`–`fig4`) |
 | [report/phase1/motivation_report.md](report/phase1/motivation_report.md) | Real multi-node V100 `1 Gb/s` Ethernet bandwidth and round-time bottlenecks (`fig5`, `fig6`) |
-| [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening, commit-reveal, and fast hashing on V100 Ethernet and 20-peer 50k `octave` (`fig0`, `fig7`–`fig9`, `fig14`, `fig15`) |
-| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | Flat and per-layer 4-bit block compression + EF, INT8/Top-k baselines, and probation checks on V100 and 50k `octave` (`fig10`–`fig13`, `fig15`) |
+| [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening, commit-reveal, and fast hashing experiments (`fig7`–`fig9`, `fig14`, `fig15`) |
+| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | Flat and per-layer 4-bit block compression + EF, INT8/Top-k baselines, and probation experiments (`fig10`–`fig13`, `fig15`) |
 | [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md) | Full 50k/10k suites, Slurm commands, and figure reproduction steps |
 
 ## Quick start
@@ -305,6 +306,7 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 │   ├── experiments/phase1/         # Phase 1 CLI, suite, summary, and figure tests
 │   └── experiments/phase2/         # Phase 2 CLI, suite, v2 exporter, and figure tests
 └── report/
+    ├── design.md                   # High-level and low-level PeerSieve architecture design
     ├── phase1/                     # TrustGraph-DFL reproduction and V100 motivation reports
     ├── phase2/
     │   ├── quantization_report.md  # Phase 2 flat and per-layer 4-bit compression + EF V100 and 50k report
