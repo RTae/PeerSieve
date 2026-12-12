@@ -6,7 +6,7 @@ import math
 import networkx as nx
 import numpy as np
 
-from src.quant import QuantConfig
+from src.quant import ParamLayout, QuantConfig
 from src.sketch import SketchConfig
 
 
@@ -101,6 +101,7 @@ class MetricsTracker:
         sketch_cfg: SketchConfig | None = None,
         send_both_vectors: bool = False,
         quant_cfg: QuantConfig | None = None,
+        param_layout: ParamLayout | None = None,
     ) -> None:
         """Initialize per-edge rejection histories, timing lists, and cumulative counters.
 
@@ -112,7 +113,8 @@ class MetricsTracker:
             rounds: Total number of communication rounds in the run.
             sketch_cfg: Optional CountSketch screening config.
             send_both_vectors: True when full transfers send both post_model and update.
-            quant_cfg: Optional 4-bit block quantization config.
+            quant_cfg: Optional compression config.
+            param_layout: Optional ParamLayout used when quant_cfg.preserve_small_tensors is True.
 
         Returns:
             None.
@@ -125,6 +127,7 @@ class MetricsTracker:
         self.sketch_cfg = sketch_cfg
         self.send_both_vectors = send_both_vectors
         self.quant_cfg = quant_cfg
+        self.param_layout = param_layout
 
         self.edge_rejected: dict[tuple[int, int], list[bool]] = {
             (i, j): [] for i in benign_ids for j in graph.neighbors(i)
@@ -151,6 +154,7 @@ class MetricsTracker:
         self.cum_pulled_rejected = 0
         self.cum_verify_rejected = 0
         self.cum_quarantined_edges = 0
+        self.cum_sketch_bytes_recv = 0.0
         self.history: list[dict[str, object]] = []
 
     def record_edge_outcome(self, receiver_id: int, sender_id: int, rejected: bool) -> None:
@@ -330,6 +334,8 @@ class MetricsTracker:
         self.cum_pulled_rejected += agg_stats.pulled_rejected_after_download
         self.cum_verify_rejected += agg_stats.verify_rejected
         self.cum_quarantined_edges += agg_stats.quarantined_edges
+        if agg_stats.sketch_bytes_recv_per_peer > 0.0:
+            self.cum_sketch_bytes_recv += agg_stats.sketch_bytes_recv_per_peer * len(self.benign_ids)
 
         sketch_active = self.sketch_cfg is not None and self.sketch_cfg.enabled
         quant_active = self.quant_cfg is not None and self.quant_cfg.enabled
@@ -520,7 +526,7 @@ class MetricsTracker:
         quant_active = self.quant_cfg is not None and self.quant_cfg.enabled
         sketch_active = self.sketch_cfg is not None and self.sketch_cfg.enabled
         actual_payload_bytes_per_edge = (
-            self.quant_cfg.wire_bytes(self.param_count) * vec_mult
+            self.quant_cfg.wire_bytes(self.param_count, layout=self.param_layout) * vec_mult
             if (quant_active and self.quant_cfg is not None)
             else fp32_wire_bytes_per_edge
         )
@@ -529,11 +535,14 @@ class MetricsTracker:
         benign_total_edges = self.cum_benign_pairs + self.cum_peer_refused_benign
         screened_out_edges = (benign_skipped + self.cum_screened_out_byz) if sketch_active else 0
         pulled_edges = max(total_edges - screened_out_edges, 0)
-        sketch_bytes_total = (
-            total_edges * (self.sketch_cfg.sketch_bytes + 1)
-            if (sketch_active and self.sketch_cfg is not None)
-            else 0
-        )
+        if sketch_active and self.sketch_cfg is not None:
+            sketch_bytes_total = (
+                int(round(self.cum_sketch_bytes_recv))
+                if self.cum_sketch_bytes_recv > 0.0
+                else total_edges * (self.sketch_cfg.sketch_bytes + 1)
+            )
+        else:
+            sketch_bytes_total = 0
         pulled_fp32_bytes_total = pulled_edges * fp32_wire_bytes_per_edge
         pulled_actual_bytes_total = pulled_edges * actual_payload_bytes_per_edge
         wire_unscreened = total_edges * fp32_wire_bytes_per_edge
@@ -546,6 +555,11 @@ class MetricsTracker:
                 "width": self.sketch_cfg.width,
                 "sketch_kb": round(self.sketch_cfg.sketch_bytes / 1000.0, 2),
                 "margin": self.sketch_cfg.margin,
+                "adaptive_margin_z": self.sketch_cfg.adaptive_margin_z,
+                "commit_reveal": self.sketch_cfg.commit_reveal,
+                "skip_quarantined_sketches": self.sketch_cfg.skip_quarantined_sketches,
+                "escalate_cosine_quarantine": self.sketch_cfg.escalate_cosine_quarantine,
+                "shadow_probation_check": self.sketch_cfg.shadow_probation_check,
                 "verify": self.sketch_cfg.verify,
                 "verify_tol": self.sketch_cfg.verify_tol,
                 "reciprocal": self.sketch_cfg.reciprocal,
@@ -575,13 +589,18 @@ class MetricsTracker:
 
         if quant_active and self.quant_cfg is not None:
             metrics["compression_metrics"] = {
+                "mode": self.quant_cfg.mode,
                 "bits": self.quant_cfg.bits,
                 "block_size": self.quant_cfg.block_size,
                 "error_feedback": self.quant_cfg.error_feedback,
+                "preserve_small_tensors": self.quant_cfg.preserve_small_tensors,
+                "analytical_verify_bound": self.quant_cfg.analytical_verify_bound,
                 "verify_tol_floor": self.quant_cfg.verify_tol_floor,
                 "fp32_payload_mb_per_edge": round(fp32_wire_bytes_per_edge / 1e6, 4),
                 "compressed_payload_mb_per_edge": round(actual_payload_bytes_per_edge / 1e6, 4),
-                "compression_ratio": round(self.quant_cfg.compression_ratio(self.param_count), 3),
+                "compression_ratio": round(
+                    self.quant_cfg.compression_ratio(self.param_count, layout=self.param_layout), 3
+                ),
                 "wire_mb_per_peer_round_fp32_unscreened": round((wire_unscreened / n_ben_rounds) / 1e6, 4),
                 "wire_mb_per_peer_round_actual": round((wire_actual / n_ben_rounds) / 1e6, 4),
                 "total_bandwidth_saved_pct": round(100.0 * (1.0 - wire_actual / max(wire_unscreened, 1)), 2),

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import math
 import time
 
 import torch
 import torch.nn as nn
 
-from src.aggregators import AggregationResult, AggregatorConfig, aggregate_trustgraph
-from src.attacks import AttackConfig
+from src.aggregators import AggregationResult, AggregatorConfig, _cosine_similarity, aggregate_trustgraph
+from src.attacks import AttackConfig, craft_nullspace_collision
 from src.models import (
     compute_validation_gradient,
     evaluate_accuracy,
@@ -15,11 +16,21 @@ from src.models import (
     train_local_epoch,
     vector_to_model,
 )
-from src.quant import QuantConfig, dequantize_unpack_4bit, quantize_pack_4bit
+from src.quant import (
+    ParamLayout,
+    QuantConfig,
+    build_param_layout,
+    compress_vector,
+    decompress_vector,
+    dequantize_unpack_4bit,
+    quantize_pack_4bit,
+)
 from src.sketch import (
     SketchConfig,
     compute_countsketch,
+    compute_countsketch_batch,
     screen_neighbor_sketches,
+    verify_payload_commitment,
     verify_sketch_match,
 )
 
@@ -103,6 +114,7 @@ class PeerNode:
         self.neighbors = list(neighbors)
         self.is_byzantine = is_byzantine
         self.model = model
+        self.param_layout: ParamLayout = build_param_layout(model)
         self.model_vec = init_vec.clone().to(device)
         self.x_train = x_train
         self.y_train = y_train
@@ -114,13 +126,18 @@ class PeerNode:
         self._last_quarantined_ids: tuple[int, set[int]] | None = None
         self._reject_streak: dict[int, int] = {}
         self._quarantine_offenses: dict[int, int] = {}
+        self._cosine_offenses: dict[int, int] = {}
         self._probation_left: dict[int, int] = {}
         self._tx_shadow: dict[int, torch.Tensor] = {}
         self._rx_shadow: dict[int, torch.Tensor] = {}
         self._tx_exact_last: dict[int, torch.Tensor] = {}
+        self._rx_last_rms_err: dict[int, float] = {}
+        self._rx_last_delta: dict[int, torch.Tensor] = {}
+        self._last_rx_post: dict[int, torch.Tensor] = {}
+        self._pending_tx_qpost: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
 
     def init_quant_state(self, init_vec: torch.Tensor, quant_cfg: QuantConfig) -> None:
-        """Initialize per-neighbor 4-bit compression shadows and error-feedback state.
+        """Initialize copy-on-write shared sender shadows and per-neighbor receiver shadows.
 
         Args:
             init_vec: Initial synchronized parameter vector shared across all peers.
@@ -130,13 +147,17 @@ class PeerNode:
             None.
         """
         base = init_vec.detach().clone().to(self.device)
+        shared_tx = base.clone()
         if quant_cfg.error_feedback:
-            self._tx_shadow = {j: base.clone() for j in self.neighbors}
+            self._tx_shadow = {j: shared_tx for j in self.neighbors}
             self._tx_exact_last = {}
         else:
             self._tx_shadow = {}
-            self._tx_exact_last = {j: base.clone() for j in self.neighbors}
+            self._tx_exact_last = {j: shared_tx for j in self.neighbors}
         self._rx_shadow = {j: base.clone() for j in self.neighbors}
+        self._rx_last_rms_err = {}
+        self._rx_last_delta = {}
+        self._pending_tx_qpost = {}
 
     @property
     def param_count(self) -> int:
@@ -154,6 +175,18 @@ class PeerNode:
             True if model_vec contains no NaN or Inf values, False otherwise.
         """
         return bool(torch.isfinite(self.model_vec).all().item())
+
+    def _encode_one_vec(self, vec: torch.Tensor, quant_cfg: QuantConfig) -> tuple[torch.Tensor, torch.Tensor]:
+        """Dispatch single-vector compression while preserving quantize_pack_4bit hook for flat q4."""
+        if quant_cfg.mode == "block_q4" and not quant_cfg.preserve_small_tensors:
+            return quantize_pack_4bit(vec, quant_cfg)
+        return compress_vector(vec, quant_cfg, layout=self.param_layout)
+
+    def _decode_one_vec(self, wire_buf: torch.Tensor, quant_cfg: QuantConfig) -> tuple[torch.Tensor, float]:
+        """Dispatch single-vector decompression and return (reconstructed FP32, analytical L2 RMS error)."""
+        if quant_cfg.mode == "block_q4" and not quant_cfg.preserve_small_tensors and not quant_cfg.analytical_verify_bound:
+            return dequantize_unpack_4bit(wire_buf, self.param_count, quant_cfg), 0.0
+        return decompress_vector(wire_buf, self.param_count, quant_cfg, layout=self.param_layout)
 
     def local_step(
         self,
@@ -248,6 +281,9 @@ class PeerNode:
         step: LocalStepResult,
         attack_cfg: AttackConfig,
         attack_gen: torch.Generator,
+        sketch_cfg: SketchConfig | None = None,
+        round_idx: int = 0,
+        delta_mode: str = "receiver",
     ) -> PeerPayload:
         """Build this peer's outgoing payload using only local state for distributed runs.
 
@@ -255,6 +291,9 @@ class PeerNode:
             step: Output of local_step() for the current round.
             attack_cfg: Configured attack settings.
             attack_gen: CPU random generator for noise attacks.
+            sketch_cfg: Optional SketchConfig used by adaptive_sketch_spoof against deterministic seeds.
+            round_idx: Zero-based round index for adaptive_sketch_spoof.
+            delta_mode: Scoring anchor ('sender' or 'receiver') for adaptive_sketch_spoof.
 
         Returns:
             PeerPayload to transmit to graph neighbors.
@@ -264,6 +303,46 @@ class PeerNode:
 
         if attack_cfg.name in {"model_poison", "sketch_spoof"}:
             mal_update = -attack_cfg.poison_lambda * step.update
+            return PeerPayload(
+                sender_id=self.peer_id,
+                post_model=step.prev_model + mal_update,
+                update=mal_update,
+            )
+
+        if attack_cfg.name == "adaptive_sketch_spoof":
+            raw_mal_update = -attack_cfg.poison_lambda * step.update
+            raw_mal_post = step.prev_model + raw_mal_update
+            if sketch_cfg is not None and sketch_cfg.enabled:
+                if delta_mode == "receiver":
+                    forged_post = craft_nullspace_collision(
+                        benign_vec=step.post_model,
+                        poison_vec=raw_mal_post,
+                        sketch_cfg=sketch_cfg,
+                        round_idx=round_idx,
+                        round_seed=sketch_cfg.seed,
+                    )
+                    return PeerPayload(
+                        sender_id=self.peer_id,
+                        post_model=forged_post,
+                        update=forged_post - step.prev_model,
+                    )
+                forged_upd = craft_nullspace_collision(
+                    benign_vec=step.update,
+                    poison_vec=raw_mal_update,
+                    sketch_cfg=sketch_cfg,
+                    round_idx=round_idx,
+                    round_seed=sketch_cfg.seed,
+                )
+                return PeerPayload(
+                    sender_id=self.peer_id,
+                    post_model=step.prev_model + forged_upd,
+                    update=forged_upd,
+                )
+            return PeerPayload(sender_id=self.peer_id, post_model=raw_mal_post, update=raw_mal_update)
+
+        if attack_cfg.name == "alie":
+            coord_std = float(step.update.std(unbiased=False).item())
+            mal_update = step.update - attack_cfg.alie_z * coord_std * torch.sign(step.update)
             return PeerPayload(
                 sender_id=self.peer_id,
                 post_model=step.prev_model + mal_update,
@@ -293,7 +372,7 @@ class PeerNode:
         attack_cfg: AttackConfig,
         delta_mode: str,
     ) -> torch.Tensor | None:
-        """Return a benign-looking vector to advertise when executing sketch_spoof.
+        """Return a benign-looking vector to advertise when executing sketch_spoof or adaptive_sketch_spoof.
 
         Args:
             step: Output of local_step() for the current round.
@@ -301,11 +380,24 @@ class PeerNode:
             delta_mode: Active scoring anchor ('sender' or 'receiver').
 
         Returns:
-            Local benign vector to hash if attacker runs sketch_spoof, else None.
+            Local benign vector to hash if attacker runs a spoof attack, else None.
         """
-        if not self.is_byzantine or attack_cfg.name != "sketch_spoof":
+        if not self.is_byzantine or attack_cfg.name not in {"sketch_spoof", "adaptive_sketch_spoof"}:
             return None
         return step.post_model if delta_mode == "receiver" else step.update
+
+    def quarantined_neighbors(self, round_idx: int) -> set[int]:
+        """Return neighbor IDs currently inside an OPEN quarantine cooldown window on round_idx.
+
+        Args:
+            round_idx: Zero-based communication round index.
+
+        Returns:
+            Set of neighbor IDs skipped by this peer during round_idx.
+        """
+        if self.is_byzantine:
+            return set()
+        return {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
 
     @torch.no_grad()
     def compute_outgoing_sketch(
@@ -315,6 +407,7 @@ class PeerNode:
         sketch_cfg: SketchConfig,
         round_idx: int,
         spoof_vec: torch.Tensor | None = None,
+        round_seed: int | None = None,
     ) -> tuple[torch.Tensor, float]:
         """Compute this peer's CountSketch advertisement and synchronized elapsed time.
 
@@ -323,7 +416,8 @@ class PeerNode:
             delta_mode: Scoring anchor ('sender' hashes update; 'receiver' hashes post_model).
             sketch_cfg: Validated SketchConfig specifying CountSketch dimensions and seed.
             round_idx: Zero-based round index for salted hashing.
-            spoof_vec: Optional forged vector substituted for payload under sketch_spoof.
+            spoof_vec: Optional forged vector substituted for payload under spoof attacks.
+            round_seed: Optional revealed round seed overriding sketch_cfg.seed.
 
         Returns:
             Tuple of (FP32 sketch tensor of shape (rows, width), elapsed seconds).
@@ -331,7 +425,7 @@ class PeerNode:
         vec = spoof_vec if spoof_vec is not None else (payload.post_model if delta_mode == "receiver" else payload.update)
         sync_device(self.device)
         t0 = time.perf_counter()
-        sketch = compute_countsketch(vec, sketch_cfg, round_idx)
+        sketch = compute_countsketch(vec, sketch_cfg, round_idx, round_seed=round_seed)
         sync_device(self.device)
         return sketch, time.perf_counter() - t0
 
@@ -343,6 +437,7 @@ class PeerNode:
         agg_cfg: AggregatorConfig,
         sketch_cfg: SketchConfig,
         round_idx: int,
+        round_seed: int | None = None,
     ) -> tuple[dict[int, bool], dict[int, float], float]:
         """Estimate neighbor cosine scores from sketches and select which payloads to pull.
 
@@ -352,6 +447,7 @@ class PeerNode:
             agg_cfg: TrustGraph aggregation config providing val_grad_sign and score threshold.
             sketch_cfg: CountSketch screening configuration.
             round_idx: Zero-based round index matching incoming sketches.
+            round_seed: Optional revealed round seed overriding sketch_cfg.seed.
 
         Returns:
             Tuple of (request_map {neighbor_id: bool}, est_scores {neighbor_id: float}, elapsed_sec).
@@ -361,8 +457,8 @@ class PeerNode:
         if step.val_grad is None:
             raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
 
-        quarantined = {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
-        active_neighbors = [j for j in self.neighbors if j not in quarantined]
+        quarantined = self.quarantined_neighbors(round_idx)
+        active_neighbors = [j for j in self.neighbors if j not in quarantined and j in neighbor_sketches]
         request_map = {j: False for j in self.neighbors}
         est_scores: dict[int, float] = {}
         self._cached_prev_sketch = None
@@ -373,12 +469,13 @@ class PeerNode:
         sync_device(self.device)
         t0 = time.perf_counter()
         ref_vec = -step.val_grad if agg_cfg.val_grad_sign == "descent" else step.val_grad
-        ref_sketch = compute_countsketch(ref_vec, sketch_cfg, round_idx)
-        self_prev_sketch = (
-            compute_countsketch(step.prev_model, sketch_cfg, round_idx)
-            if agg_cfg.trustgraph_delta_mode == "receiver"
-            else None
-        )
+        if agg_cfg.trustgraph_delta_mode == "receiver":
+            ref_sketch, self_prev_sketch = compute_countsketch_batch(
+                [ref_vec, step.prev_model], sketch_cfg, round_idx, round_seed=round_seed
+            )
+        else:
+            ref_sketch = compute_countsketch(ref_vec, sketch_cfg, round_idx, round_seed=round_seed)
+            self_prev_sketch = None
         self._cached_prev_sketch = (round_idx, self_prev_sketch) if self_prev_sketch is not None else None
         active_req, est_scores = screen_neighbor_sketches(
             neighbor_ids=active_neighbors,
@@ -399,14 +496,16 @@ class PeerNode:
         quarantine_rounds: int,
         *,
         escalate: bool = True,
+        cosine_escalate: bool = False,
     ) -> None:
-        """Place neighbor_id into OPEN quarantine with backoff (exponential on verify failures, capped on cosine streaks).
+        """Place neighbor_id into OPEN quarantine with exponential or capped backoff.
 
         Args:
             neighbor_id: Neighbor peer rank entering quarantine.
             round_idx: Current zero-based round index.
             quarantine_rounds: Base cooldown duration in rounds.
-            escalate: Whether to double cooldown on repeat offenses.
+            escalate: Whether to double cooldown on verification offenses.
+            cosine_escalate: Whether to apply bounded exponential backoff (1x, 2x, 4x) on cosine probation failures.
 
         Returns:
             None.
@@ -415,6 +514,10 @@ class PeerNode:
             offenses = self._quarantine_offenses.get(neighbor_id, 0) + 1
             self._quarantine_offenses[neighbor_id] = offenses
             cooldown = quarantine_rounds * (1 << (offenses - 1))
+        elif cosine_escalate:
+            c_off = self._cosine_offenses.get(neighbor_id, 0) + 1
+            self._cosine_offenses[neighbor_id] = c_off
+            cooldown = quarantine_rounds * (1 << min(c_off - 1, 2))
         else:
             cooldown = quarantine_rounds
         self._quarantine_until[neighbor_id] = round_idx + cooldown
@@ -442,38 +545,116 @@ class PeerNode:
         payload: PeerPayload,
         quant_cfg: QuantConfig,
         send_both_vectors: bool,
+        *,
+        commit_shadows: bool = True,
     ) -> tuple[dict[int, torch.Tensor], float]:
-        """Compress outgoing deltas for target neighbors into 4-bit packed wire buffers.
+        """Compress outgoing deltas for target neighbors, deduplicating shared copy-on-write shadows.
 
         Args:
             target_ids: Neighbor peer IDs that will receive compressed payloads this round.
             payload: Uncompressed outgoing PeerPayload for this peer.
-            quant_cfg: Validated QuantConfig specifying block_size and error_feedback.
+            quant_cfg: Validated QuantConfig specifying compression mode, block_size, and error_feedback.
             send_both_vectors: True for sender mode (compress both delta_post and update).
+            commit_shadows: When True, advance sender shadow state for target_ids immediately;
+                when False, stash pending shadow deltas for commit_tx_shadow_updates().
 
         Returns:
             Tuple of ({neighbor_id: uint8 wire buffer}, elapsed_sec).
         """
         if not target_ids:
+            if not commit_shadows:
+                self._pending_tx_qpost = {}
             return {}, 0.0
         sync_device(self.device)
         t0 = time.perf_counter()
         compressed: dict[int, torch.Tensor] = {}
+        shadow_map = self._tx_shadow if quant_cfg.error_feedback else self._tx_exact_last
+
         # Single-round update vectors are identical for all targets and never error-accumulated across skipped rounds.
-        w_upd = quantize_pack_4bit(payload.update, quant_cfg)[0] if send_both_vectors else None
+        w_upd = self._encode_one_vec(payload.update, quant_cfg)[0] if send_both_vectors else None
+
+        # Group target neighbors sharing the exact same copy-on-write shadow tensor to quantize once per group.
+        groups: dict[int, tuple[torch.Tensor, list[int]]] = {}
         for j in target_ids:
-            base = self._tx_shadow[j] if quant_cfg.error_feedback else self._tx_exact_last[j]
-            w_post, q_post = quantize_pack_4bit(payload.post_model - base, quant_cfg)
-            if quant_cfg.error_feedback:
-                self._tx_shadow[j].add_(q_post)
+            base = shadow_map[j]
+            key = id(base)
+            if key not in groups:
+                groups[key] = (base, [j])
             else:
-                self._tx_exact_last[j].copy_(payload.post_model)
-            if w_upd is not None:
-                compressed[j] = torch.cat([w_post, w_upd], dim=0)
+                groups[key][1].append(j)
+
+        if not commit_shadows:
+            self._pending_tx_qpost = {}
+
+        for base, grp_targets in groups.values():
+            w_post, q_post = self._encode_one_vec(payload.post_model - base, quant_cfg)
+            wire_buf = torch.cat([w_post, w_upd], dim=0) if w_upd is not None else w_post
+            for j in grp_targets:
+                compressed[j] = wire_buf
+            if commit_shadows:
+                self._apply_shadow_group_update(shadow_map, base, grp_targets, payload.post_model, q_post, quant_cfg)
             else:
-                compressed[j] = w_post
+                for j in grp_targets:
+                    self._pending_tx_qpost[j] = (base, q_post)
+
         sync_device(self.device)
         return compressed, time.perf_counter() - t0
+
+    def _apply_shadow_group_update(
+        self,
+        shadow_map: dict[int, torch.Tensor],
+        base: torch.Tensor,
+        grp_targets: list[int],
+        post_model: torch.Tensor,
+        q_post: torch.Tensor,
+        quant_cfg: QuantConfig,
+    ) -> None:
+        """Update copy-on-write shadow tensor in-place if all sharers sent, else fork for grp_targets."""
+        all_sharing = [nbr for nbr, t in shadow_map.items() if t is base]
+        if len(grp_targets) == len(all_sharing):
+            if quant_cfg.error_feedback:
+                base.add_(q_post)
+            else:
+                base.copy_(post_model)
+        else:
+            new_t = (base + q_post) if quant_cfg.error_feedback else post_model.clone()
+            for j in grp_targets:
+                shadow_map[j] = new_t
+
+    @torch.no_grad()
+    def commit_tx_shadow_updates(
+        self,
+        sent_targets: list[int],
+        payload: PeerPayload,
+        quant_cfg: QuantConfig,
+    ) -> None:
+        """Advance sender shadows only for neighbors that actually received payloads after Stage 2.
+
+        Args:
+            sent_targets: Mutually enabled Stage 3 send targets.
+            payload: Outgoing PeerPayload for this round.
+            quant_cfg: Validated QuantConfig.
+
+        Returns:
+            None.
+        """
+        if not sent_targets or not self._pending_tx_qpost:
+            self._pending_tx_qpost = {}
+            return
+        shadow_map = self._tx_shadow if quant_cfg.error_feedback else self._tx_exact_last
+        by_base: dict[int, tuple[torch.Tensor, torch.Tensor, list[int]]] = {}
+        for j in sent_targets:
+            if j not in self._pending_tx_qpost:
+                continue
+            base, q_post = self._pending_tx_qpost[j]
+            key = id(base)
+            if key not in by_base:
+                by_base[key] = (base, q_post, [j])
+            else:
+                by_base[key][2].append(j)
+        for base, q_post, grp_targets in by_base.values():
+            self._apply_shadow_group_update(shadow_map, base, grp_targets, payload.post_model, q_post, quant_cfg)
+        self._pending_tx_qpost = {}
 
     @torch.no_grad()
     def decompress_from_neighbors(
@@ -482,39 +663,43 @@ class PeerNode:
         quant_cfg: QuantConfig,
         send_both_vectors: bool,
     ) -> tuple[dict[int, PeerPayload], float]:
-        """Decompress received 4-bit wire buffers into neighbor PeerPayloads.
+        """Decompress received compressed wire buffers into neighbor PeerPayloads and track RMS bounds.
 
         Args:
             received_wire: Map of neighbor ID to packed uint8 wire buffer.
-            quant_cfg: Validated QuantConfig specifying block_size.
+            quant_cfg: Validated QuantConfig specifying mode and block_size.
             send_both_vectors: True when wire buffer contains packed update after delta_post.
 
         Returns:
             Tuple of ({neighbor_id: PeerPayload}, elapsed_sec).
         """
+        self._rx_last_rms_err = {}
+        self._rx_last_delta = {}
         if not received_wire:
             return {}, 0.0
         sync_device(self.device)
         t0 = time.perf_counter()
         n = self.param_count
-        vec_bytes = quant_cfg.wire_bytes(n)
+        vec_bytes = quant_cfg.wire_bytes(n, layout=self.param_layout)
         expected_len = vec_bytes * (2 if send_both_vectors else 1)
         payloads: dict[int, PeerPayload] = {}
         for j, wire_buf in received_wire.items():
             if wire_buf.numel() != expected_len:
                 raise ValueError(f"Neighbor {j} sent {wire_buf.numel()} wire bytes, expected {expected_len}.")
-            q_post = dequantize_unpack_4bit(wire_buf[:vec_bytes], n, quant_cfg)
+            q_post, rms_post = self._decode_one_vec(wire_buf[:vec_bytes], quant_cfg)
             if bool(torch.isfinite(q_post).all().item()):
                 self._rx_shadow[j].add_(q_post)
                 post_j = self._rx_shadow[j].clone()
+                self._rx_last_delta[j] = q_post
             else:
                 # Preserve _rx_shadow[j] on non-finite wire payloads so later valid rounds stay uncorrupted.
                 post_j = q_post
-            upd_j = (
-                dequantize_unpack_4bit(wire_buf[vec_bytes : 2 * vec_bytes], n, quant_cfg)
-                if send_both_vectors
-                else post_j
-            )
+            if send_both_vectors:
+                upd_j, rms_upd = self._decode_one_vec(wire_buf[vec_bytes : 2 * vec_bytes], quant_cfg)
+                self._rx_last_rms_err[j] = rms_upd
+            else:
+                upd_j = post_j
+                self._rx_last_rms_err[j] = rms_post
             payloads[j] = PeerPayload(sender_id=j, post_model=post_j, update=upd_j)
         sync_device(self.device)
         return payloads, time.perf_counter() - t0
@@ -532,6 +717,10 @@ class PeerNode:
         round_idx: int = 0,
         quant_cfg: QuantConfig | None = None,
         peer_refused_ids: set[int] | frozenset[int] | None = None,
+        round_seed: int | None = None,
+        neighbor_commitments: dict[int, bytes] | None = None,
+        neighbor_nonces: dict[int, bytes] | None = None,
+        received_wire: dict[int, torch.Tensor] | None = None,
     ) -> tuple[AggregationResult | None, float]:
         """Verify and aggregate received neighbor payloads and update model_vec in-place.
 
@@ -544,8 +733,12 @@ class PeerNode:
             neighbor_sketches: Optional map of advertised neighbor CountSketches for verification.
             est_scores: Optional map of Stage 1 estimated cosine scores for all neighbors.
             round_idx: Zero-based round index for CountSketch verification.
-            quant_cfg: Optional QuantConfig widening verification tolerance for 4-bit compression.
+            quant_cfg: Optional QuantConfig supplying verification tolerance or analytical bound.
             peer_refused_ids: Optional set of neighbor IDs that refused upload due to their own quarantine.
+            round_seed: Optional commit-revealed round hash seed overriding sketch_cfg.seed.
+            neighbor_commitments: Optional Stage 0 SHA-256 commitments keyed by neighbor ID.
+            neighbor_nonces: Optional revealed Stage 0 nonces keyed by neighbor ID.
+            received_wire: Optional raw compressed uint8 wire buffers checked against neighbor_commitments.
 
         Returns:
             Tuple of (AggregationResult for benign peers or None for Byzantine peers, elapsed seconds).
@@ -570,9 +763,15 @@ class PeerNode:
             )
             verify_rejected_ids: set[int] = set()
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.verify and neighbor_sketches is not None:
+                use_analytical = (
+                    quant_cfg is not None
+                    and quant_cfg.enabled
+                    and quant_cfg.analytical_verify_bound
+                    and quant_cfg.mode != "topk"
+                )
                 verify_cfg = (
                     replace(sketch_cfg, verify_tol=max(sketch_cfg.verify_tol, quant_cfg.verify_tol_floor))
-                    if (quant_cfg is not None and quant_cfg.enabled)
+                    if (quant_cfg is not None and quant_cfg.enabled and not use_analytical)
                     else sketch_cfg
                 )
                 prev_sketch = None
@@ -580,20 +779,76 @@ class PeerNode:
                     if cached_prev_sketch is not None and cached_prev_sketch[0] == round_idx:
                         prev_sketch = cached_prev_sketch[1]
                     else:
-                        prev_sketch = compute_countsketch(step.prev_model, verify_cfg, round_idx)
+                        prev_sketch = compute_countsketch(
+                            step.prev_model, verify_cfg, round_idx, round_seed=round_seed
+                        )
                 for j in pulled_ids:
                     cand_vec = received[j].post_model if agg_cfg.trustgraph_delta_mode == "receiver" else received[j].update
+                    # Stage 0 SHA-256 commitment check blocks post-reveal payload substitution.
+                    if sketch_cfg.commit_reveal and neighbor_commitments is not None and neighbor_nonces is not None:
+                        if j not in neighbor_commitments or j not in neighbor_nonces:
+                            verify_rejected_ids.add(j)
+                            continue
+                        commit_tensor = (
+                            received_wire[j]
+                            if (received_wire is not None and j in received_wire)
+                            else cand_vec
+                        )
+                        if not verify_payload_commitment(
+                            commit_tensor,
+                            neighbor_nonces[j],
+                            neighbor_commitments[j],
+                            round_idx,
+                            j,
+                        ):
+                            verify_rejected_ids.add(j)
+                            continue
+
+                    q_bound = (
+                        quant_cfg.analytical_verify_sigma
+                        * math.sqrt(verify_cfg.rows)
+                        * self._rx_last_rms_err.get(j, 0.0)
+                        if (use_analytical and quant_cfg is not None)
+                        else 0.0
+                    )
                     ok, _ = verify_sketch_match(
                         cand_vec,
                         neighbor_sketches[j],
                         verify_cfg,
                         round_idx,
                         self_prev_sketch=prev_sketch,
+                        round_seed=round_seed,
+                        quant_rms_bound=q_bound,
                     )
                     if not ok:
                         verify_rejected_ids.add(j)
 
             verified_ids = [j for j in pulled_ids if j not in verify_rejected_ids]
+
+            # Unified C1+C2 shadow-delta check during HALF-OPEN probation catches drifted attackers in rxdelta mode.
+            probation_rejected_ids: set[int] = set()
+            if (
+                sketch_cfg is not None
+                and sketch_cfg.enabled
+                and sketch_cfg.shadow_probation_check
+                and agg_cfg.trustgraph_delta_mode == "receiver"
+                and agg_cfg.trustgraph_metric == "cosine"
+                and agg_cfg.trustgraph_use_relu
+            ):
+                ref_vec = -step.val_grad if agg_cfg.val_grad_sign == "descent" else step.val_grad
+                for j in verified_ids:
+                    if self._probation_left.get(j, 0) <= 0:
+                        continue
+                    inc_delta = self._rx_last_delta.get(j)
+                    if inc_delta is None and j in self._last_rx_post:
+                        inc_delta = received[j].post_model - self._last_rx_post[j]
+                    if inc_delta is not None:
+                        inc_cos = _cosine_similarity(inc_delta, ref_vec)
+                        if inc_cos <= agg_cfg.trustgraph_score_threshold:
+                            probation_rejected_ids.add(j)
+                if probation_rejected_ids:
+                    verified_ids = [j for j in verified_ids if j not in probation_rejected_ids]
+
             nbr_posts = {j: received[j].post_model for j in verified_ids}
             nbr_updates = {j: received[j].update for j in verified_ids}
             inner_res = aggregate_trustgraph(
@@ -608,6 +863,17 @@ class PeerNode:
             )
             weights = {j: inner_res.neighbor_weights.get(j, 0.0) for j in self.neighbors}
             zero_frac = {j: inner_res.neighbor_zero_weight_frac.get(j, 1.0) for j in self.neighbors}
+
+            if (
+                sketch_cfg is not None
+                and sketch_cfg.enabled
+                and sketch_cfg.shadow_probation_check
+                and (quant_cfg is None or not quant_cfg.enabled)
+            ):
+                for j in verified_ids:
+                    if weights[j] > 0.0 and bool(torch.isfinite(received[j].post_model).all().item()):
+                        self._last_rx_post[j] = received[j].post_model.detach().clone()
+
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.quarantine_rounds > 0:
                 for j in self.neighbors:
                     if j in quarantined_ids or j in refused_ids:
@@ -618,13 +884,23 @@ class PeerNode:
                         if self._probation_left.get(j, 0) > 0:
                             has_verify_offense = self._quarantine_offenses.get(j, 0) > 0
                             self._enter_quarantine(
-                                j, round_idx, sketch_cfg.quarantine_rounds, escalate=has_verify_offense
+                                j,
+                                round_idx,
+                                sketch_cfg.quarantine_rounds,
+                                escalate=has_verify_offense,
+                                cosine_escalate=(not has_verify_offense and sketch_cfg.escalate_cosine_quarantine),
                             )
                         else:
                             streak = self._reject_streak.get(j, 0) + 1
                             self._reject_streak[j] = streak
                             if sketch_cfg.quarantine_streak > 0 and streak >= sketch_cfg.quarantine_streak:
-                                self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=False)
+                                self._enter_quarantine(
+                                    j,
+                                    round_idx,
+                                    sketch_cfg.quarantine_rounds,
+                                    escalate=False,
+                                    cosine_escalate=sketch_cfg.escalate_cosine_quarantine,
+                                )
                     else:
                         self._reject_streak[j] = 0
                         prob_left = self._probation_left.get(j, 0)
@@ -633,6 +909,7 @@ class PeerNode:
                             self._probation_left[j] = prob_left
                             if prob_left == 0:
                                 self._quarantine_offenses[j] = 0
+                                self._cosine_offenses[j] = 0
             scores = dict(inner_res.scores)
             res = AggregationResult(
                 new_model=inner_res.new_model,

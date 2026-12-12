@@ -27,6 +27,7 @@ from src.simulator import (
     seed_everything,
     should_eval,
 )
+from src.sketch import COMMIT_BYTES, NONCE_BYTES, compute_payload_commitment, make_round_nonce
 from src.topology import build_topology, select_byzantine_nodes, topology_summary
 from src.transport import TcpPeerTransport, probe_interface_info
 
@@ -268,7 +269,9 @@ def run_distributed_peer(
                 peers=peer_endpoints,
                 send_both_vectors=send_both,
                 sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
-                quant_wire_bytes_per_vec=(quant_cfg.wire_bytes(param_count) if quant_cfg.enabled else 0),
+                quant_wire_bytes_per_vec=(
+                    quant_cfg.wire_bytes(param_count, layout=peer.param_layout) if quant_cfg.enabled else 0
+                ),
             )
         except BaseException:
             if owns_coord_dir and rank == 0:
@@ -286,6 +289,7 @@ def run_distributed_peer(
             sketch_cfg=sketch_cfg,
             send_both_vectors=bool(transport.send_both_vectors),
             quant_cfg=quant_cfg,
+            param_layout=peer.param_layout,
         )
         if rank == 0
         else None
@@ -355,96 +359,167 @@ def run_distributed_peer(
                     train_gen=train_gen,
                     skip_training=False,
                 )
-                payload = peer.prepare_decentralized_payload(step, atk_cfg, attack_gen)
-                if sketch_cfg.enabled and quant_cfg.enabled:
-                    spoof_vec = peer.prepare_decentralized_spoof_vec(step, atk_cfg, run_cfg.trustgraph_delta_mode)
-                    my_sketch, out_sk_sec = peer.compute_outgoing_sketch(
-                        payload,
-                        run_cfg.trustgraph_delta_mode,
-                        sketch_cfg,
-                        r,
-                        spoof_vec=spoof_vec,
-                    )
-                    nbr_sketches, sk_d2h_sec, sk_net_sec, sk_h2d_sec, _ = transport.exchange_sketches(
-                        rank, neighbors, my_sketch
-                    )
-                    request_map, est_scores, scr_sec = peer.screen_neighbors(
-                        step, nbr_sketches, agg_cfg, sketch_cfg, r
-                    )
+                payload = peer.prepare_decentralized_payload(
+                    step,
+                    atk_cfg,
+                    attack_gen,
+                    sketch_cfg=sketch_cfg,
+                    round_idx=r,
+                    delta_mode=run_cfg.trustgraph_delta_mode,
+                )
+                if sketch_cfg.enabled:
                     serve_map = peer.build_serve_map(sketch_cfg, r) if (sketch_cfg.reciprocal and not is_byz) else None
-                    send_targets, recv_sources, net_ctrl_sec, refused = transport.negotiate_pull(
-                        neighbors, request_map, serve_map=serve_map
-                    )
-                    comp_map, enc_sec = peer.compress_for_neighbors(
-                        send_targets, payload, quant_cfg, bool(transport.send_both_vectors)
-                    )
-                    rx_wire, tx_stats = transport.exchange_compressed(
-                        send_targets,
-                        recv_sources,
-                        comp_map,
-                        sketch_d2h_sec=sk_d2h_sec,
-                        sketch_net_sec=sk_net_sec + net_ctrl_sec,
-                        sketch_h2d_sec=sk_h2d_sec,
-                        sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
-                        peer_refused_ids=refused,
-                    )
-                    received, dec_sec = peer.decompress_from_neighbors(
-                        rx_wire, quant_cfg, bool(transport.send_both_vectors)
-                    )
-                    agg_res, agg_sec = peer.aggregate_received(
-                        step,
-                        received,
-                        agg_cfg,
-                        run_cfg.attack,
-                        sketch_cfg=sketch_cfg,
-                        neighbor_sketches=nbr_sketches,
-                        est_scores=est_scores,
-                        round_idx=r,
-                        quant_cfg=quant_cfg,
-                        peer_refused_ids=tx_stats.peer_refused_ids,
-                    )
-                    sketch_sec = out_sk_sec + scr_sec
-                    quant_sec = enc_sec + dec_sec
-                elif sketch_cfg.enabled:
+                    sk_send_targets = list(neighbors)
+                    sk_recv_sources = list(neighbors)
+                    net_sk_ctrl = 0.0
+                    sk_refused: frozenset[int] = frozenset()
+                    if sketch_cfg.skip_quarantined_sketches:
+                        q_ids = peer.quarantined_neighbors(r)
+                        want_sk = {j: (j not in q_ids) for j in neighbors}
+                        sk_send_targets, sk_recv_sources, net_sk_ctrl, sk_refused = transport.negotiate_pull(
+                            neighbors, want_sk, serve_map=serve_map
+                        )
+
+                    pre_comp_map: dict[int, torch.Tensor] | None = None
+                    enc_sec = 0.0
+                    round_seed: int | None = None
+                    nbr_commits: dict[int, bytes] | None = None
+                    nbr_nonces: dict[int, bytes] | None = None
+                    net_commit_sec = 0.0
+                    if sketch_cfg.commit_reveal:
+                        local_nonce = make_round_nonce(sketch_cfg.seed, rank, r)
+                        commits_out: dict[int, bytes] = {}
+                        if quant_cfg.enabled:
+                            pre_comp_map, enc_sec = peer.compress_for_neighbors(
+                                sk_send_targets,
+                                payload,
+                                quant_cfg,
+                                bool(transport.send_both_vectors),
+                                commit_shadows=False,
+                            )
+                            for j in sk_send_targets:
+                                commits_out[j] = compute_payload_commitment(pre_comp_map[j], local_nonce, r, rank)
+                        else:
+                            commit_vec = (
+                                payload.post_model
+                                if run_cfg.trustgraph_delta_mode == "receiver"
+                                else payload.update
+                            )
+                            digest = compute_payload_commitment(commit_vec, local_nonce, r, rank)
+                            commits_out = {j: digest for j in neighbors}
+                        nbr_commits, nbr_nonces, round_seed, net_commit_sec = transport.commit_reveal_round(
+                            neighbors, commits_out, local_nonce, sketch_cfg.seed, r
+                        )
+
                     spoof_vec = peer.prepare_decentralized_spoof_vec(step, atk_cfg, run_cfg.trustgraph_delta_mode)
-                    my_sketch, out_sk_sec = peer.compute_outgoing_sketch(
-                        payload,
-                        run_cfg.trustgraph_delta_mode,
-                        sketch_cfg,
-                        r,
-                        spoof_vec=spoof_vec,
-                    )
-                    nbr_sketches, sk_d2h_sec, sk_net_sec, sk_h2d_sec, _ = transport.exchange_sketches(
-                        rank, neighbors, my_sketch
-                    )
-                    request_map, est_scores, scr_sec = peer.screen_neighbors(
-                        step, nbr_sketches, agg_cfg, sketch_cfg, r
-                    )
-                    serve_map = peer.build_serve_map(sketch_cfg, r) if (sketch_cfg.reciprocal and not is_byz) else None
-                    received, tx_stats = transport.pull_payloads(
+                    if sketch_cfg.skip_quarantined_sketches and not sk_send_targets:
+                        my_sketch = torch.zeros(
+                            (sketch_cfg.rows, sketch_cfg.width), dtype=torch.float32, device=device
+                        )
+                        out_sk_sec = 0.0
+                    else:
+                        my_sketch, out_sk_sec = peer.compute_outgoing_sketch(
+                            payload,
+                            run_cfg.trustgraph_delta_mode,
+                            sketch_cfg,
+                            r,
+                            spoof_vec=spoof_vec,
+                            round_seed=round_seed,
+                        )
+                    nbr_sketches, sk_d2h_sec, sk_net_sec, sk_h2d_sec, sk_rx_raw = transport.exchange_sketches(
                         rank,
                         neighbors,
-                        payload,
-                        request_map,
-                        sketch_d2h_sec=sk_d2h_sec,
-                        sketch_net_sec=sk_net_sec,
-                        sketch_h2d_sec=sk_h2d_sec,
-                        sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
-                        serve_map=serve_map,
+                        my_sketch,
+                        send_targets=(sk_send_targets if sketch_cfg.skip_quarantined_sketches else None),
+                        recv_sources=(sk_recv_sources if sketch_cfg.skip_quarantined_sketches else None),
                     )
-                    agg_res, agg_sec = peer.aggregate_received(
-                        step,
-                        received,
-                        agg_cfg,
-                        run_cfg.attack,
-                        sketch_cfg=sketch_cfg,
-                        neighbor_sketches=nbr_sketches,
-                        est_scores=est_scores,
-                        round_idx=r,
-                        peer_refused_ids=tx_stats.peer_refused_ids,
+                    request_map, est_scores, scr_sec = peer.screen_neighbors(
+                        step, nbr_sketches, agg_cfg, sketch_cfg, r, round_seed=round_seed
                     )
-                    sketch_sec = out_sk_sec + scr_sec
-                    quant_sec = 0.0
+                    stage0_bytes = (COMMIT_BYTES + NONCE_BYTES) if sketch_cfg.commit_reveal else 0
+                    sk_ctrl_bytes = 1 if sketch_cfg.skip_quarantined_sketches else 0
+                    sk_rx_override = sk_rx_raw + len(neighbors) * (stage0_bytes + sk_ctrl_bytes + 1)
+                    sk_tx_override = (
+                        len(sk_send_targets) * sketch_cfg.sketch_bytes
+                        + len(neighbors) * (stage0_bytes + sk_ctrl_bytes + 1)
+                    )
+                    pre_net_sec = net_sk_ctrl + net_commit_sec + sk_net_sec
+
+                    if quant_cfg.enabled:
+                        send_targets, recv_sources, net_ctrl_sec, refused = transport.negotiate_pull(
+                            neighbors, request_map, serve_map=serve_map
+                        )
+                        refused = sk_refused | refused
+                        if pre_comp_map is not None:
+                            comp_map = {j: pre_comp_map[j] for j in send_targets}
+                            peer.commit_tx_shadow_updates(send_targets, payload, quant_cfg)
+                        else:
+                            comp_map, enc_sec = peer.compress_for_neighbors(
+                                send_targets, payload, quant_cfg, bool(transport.send_both_vectors)
+                            )
+                        rx_wire, tx_stats = transport.exchange_compressed(
+                            send_targets,
+                            recv_sources,
+                            comp_map,
+                            sketch_d2h_sec=sk_d2h_sec,
+                            sketch_net_sec=pre_net_sec + net_ctrl_sec,
+                            sketch_h2d_sec=sk_h2d_sec,
+                            sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                            peer_refused_ids=refused,
+                            sketch_bytes_recv_override=sk_rx_override,
+                            sketch_bytes_sent_override=sk_tx_override,
+                        )
+                        received, dec_sec = peer.decompress_from_neighbors(
+                            rx_wire, quant_cfg, bool(transport.send_both_vectors)
+                        )
+                        agg_res, agg_sec = peer.aggregate_received(
+                            step,
+                            received,
+                            agg_cfg,
+                            run_cfg.attack,
+                            sketch_cfg=sketch_cfg,
+                            neighbor_sketches=nbr_sketches,
+                            est_scores=est_scores,
+                            round_idx=r,
+                            quant_cfg=quant_cfg,
+                            peer_refused_ids=tx_stats.peer_refused_ids,
+                            round_seed=round_seed,
+                            neighbor_commitments=nbr_commits,
+                            neighbor_nonces=nbr_nonces,
+                            received_wire=rx_wire,
+                        )
+                        sketch_sec = out_sk_sec + scr_sec
+                        quant_sec = enc_sec + dec_sec
+                    else:
+                        received, tx_stats = transport.pull_payloads(
+                            rank,
+                            neighbors,
+                            payload,
+                            request_map,
+                            sketch_d2h_sec=sk_d2h_sec,
+                            sketch_net_sec=pre_net_sec,
+                            sketch_h2d_sec=sk_h2d_sec,
+                            sketch_bytes_per_nbr=sketch_cfg.sketch_bytes,
+                            serve_map=serve_map,
+                            sketch_bytes_recv_override=sk_rx_override,
+                            sketch_bytes_sent_override=sk_tx_override,
+                        )
+                        agg_res, agg_sec = peer.aggregate_received(
+                            step,
+                            received,
+                            agg_cfg,
+                            run_cfg.attack,
+                            sketch_cfg=sketch_cfg,
+                            neighbor_sketches=nbr_sketches,
+                            est_scores=est_scores,
+                            round_idx=r,
+                            peer_refused_ids=(sk_refused | tx_stats.peer_refused_ids),
+                            round_seed=round_seed,
+                            neighbor_commitments=nbr_commits,
+                            neighbor_nonces=nbr_nonces,
+                        )
+                        sketch_sec = out_sk_sec + scr_sec
+                        quant_sec = 0.0
                 elif quant_cfg.enabled:
                     comp_map, enc_sec = peer.compress_for_neighbors(
                         neighbors, payload, quant_cfg, bool(transport.send_both_vectors)

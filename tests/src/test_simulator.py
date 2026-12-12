@@ -380,3 +380,99 @@ def test_simulator_combined_sketch_quant_peer_refused_accounting() -> None:
     assert int(scr["peer_refused_edges"]) > 0
     assert int(scr["verify_rejected_edges"]) == 0
     assert float(cm["total_bandwidth_saved_pct"]) > 75.0
+
+
+def test_simulator_v2_commit_reveal_adaptive_spoof_alie_and_baselines() -> None:
+    base = dict(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=80,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=3,
+        model_name="cnn2x2_gn",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.25,
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=0.0,
+        device="cpu",
+        eval_every=3,
+        seed=13,
+        verbose=False,
+    )
+
+    # Adaptive nullspace spoof defeats deterministic v1 (0 verify rejections) but is caught by v2 commit-reveal.
+    out_det = run_experiment(
+        ExperimentConfig(
+            attack="adaptive_sketch_spoof",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=1024,
+            sketch_commit_reveal=False,
+            sketch_verify=True,
+            sketch_verify_tol=1e-3,
+            **base,
+        )
+    )
+    assert out_det["summary"]["had_nan"] is False
+    assert int(out_det["summary"]["system_metrics"]["screening_metrics"]["verify_rejected_edges"]) == 0
+
+    out_cr = run_experiment(
+        ExperimentConfig(
+            attack="adaptive_sketch_spoof",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=1024,
+            sketch_commit_reveal=True,
+            sketch_adaptive_margin_z=1.0,
+            sketch_skip_quarantined=True,
+            sketch_escalate_cosine_quarantine=True,
+            sketch_shadow_probation_check=True,
+            sketch_verify=True,
+            sketch_verify_tol=1e-3,
+            sketch_quarantine_rounds=5,
+            quant_enabled=True,
+            quant_mode="block_q4",
+            quant_bits=4,
+            quant_error_feedback=True,
+            quant_preserve_small_tensors=True,
+            quant_analytical_verify_bound=True,
+            **base,
+        )
+    )
+    assert out_cr["summary"]["had_nan"] is False
+    scr_cr = out_cr["summary"]["system_metrics"]["screening_metrics"]
+    cm_cr = out_cr["summary"]["system_metrics"]["compression_metrics"]
+    assert int(scr_cr["verify_rejected_edges"]) == 3
+    assert int(scr_cr["quarantined_edges"]) == 6
+    assert float(out_cr["summary"]["byz_accept_cumulative"]) == 0.0
+    assert float(cm_cr["total_bandwidth_saved_pct"]) > 80.0
+
+    # Baselines (block_q8 and matched-budget Top-k + EF) and ALIE attack all run cleanly without NaN.
+    for q_mode, q_bits in (("block_q8", 8), ("topk", 4)):
+        out_b = run_experiment(
+            ExperimentConfig(
+                attack="alie",
+                sketch_enabled=True,
+                sketch_rows=5,
+                sketch_width=1024,
+                sketch_commit_reveal=True,
+                sketch_skip_quarantined=True,
+                quant_enabled=True,
+                quant_mode=q_mode,
+                quant_bits=q_bits,
+                quant_error_feedback=True,
+                quant_preserve_small_tensors=(q_mode == "block_q8"),
+                quant_analytical_verify_bound=(q_mode == "block_q8"),
+                **base,
+            )
+        )
+        assert out_b["summary"]["had_nan"] is False
+        cm_b = out_b["summary"]["system_metrics"]["compression_metrics"]
+        assert cm_b["mode"] == q_mode
+        assert float(cm_b["total_bandwidth_saved_pct"]) > 65.0

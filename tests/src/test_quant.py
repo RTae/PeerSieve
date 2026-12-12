@@ -5,7 +5,15 @@ import math
 import pytest
 import torch
 
-from src.quant import QuantConfig, dequantize_unpack_4bit, quantize_pack_4bit
+from src.models import build_model
+from src.quant import (
+    QuantConfig,
+    build_param_layout,
+    compress_vector,
+    decompress_vector,
+    dequantize_unpack_4bit,
+    quantize_pack_4bit,
+)
 
 
 def test_quant_config_validation_and_properties() -> None:
@@ -84,3 +92,62 @@ def test_dequantize_unpack_validates_dtype_length_and_param_count() -> None:
         dequantize_unpack_4bit(torch.cat([wire, torch.zeros(4, dtype=torch.uint8)]), 128, cfg)
     with pytest.raises(ValueError, match="wire bytes"):
         dequantize_unpack_4bit(torch.zeros(1, dtype=torch.uint8), 0, cfg)
+
+
+def test_v2_preserve_small_tensors_q8_topk_and_analytical_rms() -> None:
+    torch.manual_seed(77)
+    model = build_model("cnn2x2_gn")
+    layout = build_param_layout(model, preserve_max_numel=4096)
+    n = layout.param_count
+    assert layout.small_numel > 0 and layout.large_numel > 0
+
+    # Construct a vector with 100x scale disparity across layers to test cross-layer dynamic-range preservation.
+    vec = torch.randn(n, dtype=torch.float32) * 0.001
+    l0_s, l0_e = layout.large_slices[0]
+    vec[l0_s:l0_e] *= 100.0
+    s0_s, s0_e = layout.small_slices[0]
+    vec[s0_s:s0_e] = torch.linspace(-0.002, 0.002, s0_e - s0_s)
+
+    cfg_flat = QuantConfig(enabled=True, mode="block_q4", bits=4, block_size=64, preserve_small_tensors=False)
+    cfg_pl = QuantConfig(
+        enabled=True, mode="block_q4", bits=4, block_size=64, preserve_small_tensors=True, analytical_verify_bound=True
+    )
+    w_flat, r_flat = compress_vector(vec, cfg_flat)
+    w_pl, r_pl = compress_vector(vec, cfg_pl, layout=layout)
+    d_pl, rms_pl = decompress_vector(w_pl, n, cfg_pl, layout=layout)
+    assert torch.equal(r_pl, d_pl)
+    # Small 1D/bias slice is bit-exact FP32 under preserve_small_tensors=True.
+    assert torch.equal(d_pl[s0_s:s0_e], vec[s0_s:s0_e])
+    # Per-layer scaling strictly lowers error on the small-magnitude layer compared with flat global amax.
+    last_s, last_e = layout.large_slices[-1]
+    err_flat = float((r_flat[last_s:last_e] - vec[last_s:last_e]).norm().item())
+    err_pl = float((d_pl[last_s:last_e] - vec[last_s:last_e]).norm().item())
+    assert err_pl < err_flat
+    # Analytical RMS bound closely tracks true quantization L2 error.
+    true_err = float((d_pl - vec).norm().item())
+    assert 0.5 * true_err < rms_pl < 2.0 * true_err
+
+    # 8-bit block quantization roundtrip and superior precision.
+    cfg_q8 = QuantConfig(enabled=True, mode="block_q8", bits=8, block_size=64, preserve_small_tensors=True)
+    cfg_q8.validate()
+    w_q8, r_q8 = compress_vector(vec, cfg_q8, layout=layout)
+    d_q8, rms_q8 = decompress_vector(w_q8, n, cfg_q8, layout=layout)
+    assert torch.equal(r_q8, d_q8)
+    assert float((d_q8 - vec).norm().item()) < 0.1 * true_err
+    assert rms_q8 < 0.2 * rms_pl
+
+    # Top-k sparsification matches flat block_q4 wire budget and reconstructs exact sparse vector.
+    cfg_tk = QuantConfig(enabled=True, mode="topk", bits=4)
+    cfg_tk.validate()
+    assert cfg_tk.wire_bytes(n) <= cfg_flat.wire_bytes(n)
+    w_tk, r_tk = compress_vector(vec, cfg_tk)
+    d_tk, rms_tk = decompress_vector(w_tk, n, cfg_tk)
+    assert torch.equal(r_tk, d_tk)
+    assert rms_tk == 0.0
+    assert int((d_tk != 0.0).sum().item()) == cfg_tk.topk_count(n)
+
+    # Corrupt out-of-range Top-k index yields NaN rather than crashing.
+    bad_tk = w_tk.clone()
+    bad_tk[4:8] = torch.tensor([n + 5], dtype=torch.int32).view(torch.uint8)
+    d_bad, _ = decompress_vector(bad_tk, n, cfg_tk)
+    assert not bool(torch.isfinite(d_bad).all().item())

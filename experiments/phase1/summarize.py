@@ -88,10 +88,14 @@ def method_label(cfg: dict[str, object]) -> str:
     if abs(lr - 0.01) > 1e-12:
         extra.append(f"lr={lr:g}")
     atk_name = str(cfg.get("attack", "none"))
-    if atk_name in {"model_poison", "sketch_spoof"}:
+    if atk_name in {"model_poison", "sketch_spoof", "adaptive_sketch_spoof"}:
         poison_lambda = float(cfg.get("poison_lambda", 10.0))
         if abs(poison_lambda - 10.0) > 1e-9:
             extra.append(f"lam={poison_lambda:g}")
+    if atk_name == "alie":
+        alie_z = float(cfg.get("alie_z", 1.5))
+        if abs(alie_z - 1.5) > 1e-9:
+            extra.append(f"z={alie_z:g}")
     if atk_name == "random_noise":
         noise_sigma = float(cfg.get("noise_sigma", 0.5))
         if abs(noise_sigma - 0.5) > 1e-9:
@@ -156,13 +160,37 @@ def method_label(cfg: dict[str, object]) -> str:
             width = int(cfg.get("sketch_width", 16384))
             if (rows, width) != (5, 16384):
                 parts.append(f"sk={rows}x{width}")
+            if cfg.get("sketch_commit_reveal", False):
+                parts.append("cr")
+            az = float(cfg.get("sketch_adaptive_margin_z", 0.0))
+            if abs(az) > 1e-9:
+                parts.append(f"az={az:g}")
+            if cfg.get("sketch_skip_quarantined", False):
+                parts.append("skipq")
+            if cfg.get("sketch_escalate_cosine_quarantine", False):
+                parts.append("escq")
+            if cfg.get("sketch_shadow_probation_check", False):
+                parts.append("sprob")
         if cfg.get("quant_enabled", False):
-            parts.append(f"q{int(cfg.get('quant_bits', 4))}")
+            qmode = str(cfg.get("quant_mode", "block_q4"))
+            if qmode == "topk":
+                parts.append("topk")
+                tk_r = float(cfg.get("quant_topk_ratio", 0.0))
+                if tk_r > 0.0:
+                    parts.append(f"tkr={tk_r:g}")
+            elif qmode == "block_q8":
+                parts.append("q8")
+            else:
+                parts.append(f"q{int(cfg.get('quant_bits', 4))}")
             bsize = int(cfg.get("quant_block_size", 64))
-            if bsize != 64:
+            if qmode != "topk" and bsize != 64:
                 parts.append(f"b={bsize}")
             if not cfg.get("quant_error_feedback", True):
                 parts.append("noef")
+            if cfg.get("quant_preserve_small_tensors", False):
+                parts.append("psmall")
+            if cfg.get("quant_analytical_verify_bound", False):
+                parts.append("abound")
             qvt = float(cfg.get("quant_verify_tol_floor", 0.25))
             if abs(qvt - 0.25) > 1e-9:
                 parts.append(f"qvt={qvt:g}")

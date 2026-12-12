@@ -22,7 +22,16 @@ DatasetChoice = Literal["cifar10", "synthetic"]
 ValSplitChoice = Literal["local", "iid"]
 ModelChoice = Literal["cnn2x2", "cnn2x2_gn", "resnet18_pretrained", "resnet18_scratch"]
 TopologyChoice = Literal["ring", "random", "small_world"]
-AttackChoice = Literal["none", "label_flip", "label_flip_all", "model_poison", "random_noise", "sketch_spoof"]
+AttackChoice = Literal[
+    "none",
+    "label_flip",
+    "label_flip_all",
+    "model_poison",
+    "random_noise",
+    "sketch_spoof",
+    "adaptive_sketch_spoof",
+    "alie",
+]
 ValGradSignChoice = Literal["descent", "ascent"]
 DeltaModeChoice = Literal["sender", "receiver"]
 DeviceChoice = Literal["auto", "cpu", "cuda", "mps"]
@@ -65,6 +74,7 @@ _TAG_ENCODED_FIELDS: frozenset[str] = frozenset(
         "trustgraph_delta_mode",
         "sketch_enabled",
         "quant_enabled",
+        "quant_mode",
         "quant_bits",
         "quant_error_feedback",
     }
@@ -202,7 +212,16 @@ def _run_tag(cfg: ExperimentConfig) -> str:
     )
     delta_suffix = "_rxdelta" if cfg.trustgraph_delta_mode == "receiver" else ""
     sketch_suffix = "_sketch" if cfg.sketch_enabled else ""
-    quant_suffix = (f"_q{cfg.quant_bits}" + ("" if cfg.quant_error_feedback else "_noef")) if cfg.quant_enabled else ""
+    if cfg.quant_enabled:
+        if cfg.quant_mode == "topk":
+            q_label = "topk"
+        elif cfg.quant_mode == "block_q8":
+            q_label = "q8"
+        else:
+            q_label = f"q{cfg.quant_bits}"
+        quant_suffix = f"_{q_label}" + ("" if cfg.quant_error_feedback else "_noef")
+    else:
+        quant_suffix = ""
     return (
         f"{cfg.dataset}_{cfg.model_name}_{cfg.topology}_{cfg.attack}"
         f"_byz{int(round(cfg.byzantine_frac * 100))}{node_tag}{extra_tag}"

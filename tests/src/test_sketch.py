@@ -4,14 +4,23 @@ import pytest
 import torch
 
 from src.sketch import (
+    COMMIT_BYTES,
     MERSENNE_PRIME,
+    NONCE_BYTES,
     SketchConfig,
     _mersenne_mod,
     clear_sketch_cache,
     compute_countsketch,
+    compute_countsketch_batch,
+    compute_payload_commitment,
+    derive_revealed_round_seed,
+    estimate_cosine_and_spread,
     estimate_cosine_from_sketches,
     make_round_hash_params,
+    make_round_nonce,
     screen_neighbor_sketches,
+    transpose_countsketch,
+    verify_payload_commitment,
     verify_sketch_match,
 )
 
@@ -191,3 +200,78 @@ def test_estimate_cosine_verify_and_screen_modes() -> None:
     req_tight, _ = screen_neighbor_sketches([1], {1: s_orth_neg}, s_ref, score_threshold=0.003, cfg=cfg_tight)
     assert req_loose == {1: True}
     assert req_tight == {1: False}
+
+
+def test_v2_sketch_batch_adjoint_commit_reveal_and_adaptive_margin() -> None:
+    torch.manual_seed(99)
+    n = 20_000
+    a = torch.randn(n)
+    b = torch.randn(n)
+    for fast_flag in (True, False):
+        cfg = SketchConfig(enabled=True, rows=5, width=1024, seed=13, fast_hash=fast_flag)
+        sa = compute_countsketch(a, cfg, round_idx=1)
+        sb = compute_countsketch(b, cfg, round_idx=1)
+        ba, bb = compute_countsketch_batch([a, b], cfg, round_idx=1)
+        assert torch.allclose(sa, ba, atol=1e-5)
+        assert torch.allclose(sb, bb, atol=1e-5)
+
+        # Adjoint identity: <S a, u> == <a, S^T u>.
+        u = torch.randn_like(sa)
+        lhs = float((sa * u).sum().item())
+        st_u = transpose_countsketch(u, n, cfg, round_idx=1)
+        rhs = float((a * st_u).sum().item())
+        assert abs(lhs - rhs) / max(abs(lhs), 1.0) < 1e-5
+
+    # Commit-then-reveal helpers bind payload, nonce, round, and sender strictly.
+    n0 = make_round_nonce(42, peer_id=0, round_idx=3)
+    n1 = make_round_nonce(42, peer_id=1, round_idx=3)
+    assert len(n0) == NONCE_BYTES and n0 != n1
+    c0 = compute_payload_commitment(a, n0, round_idx=3, sender_id=0)
+    assert len(c0) == COMMIT_BYTES
+    assert verify_payload_commitment(a, n0, c0, round_idx=3, sender_id=0) is True
+    a_tampered = a.clone()
+    a_tampered[0] += 1e-3
+    assert verify_payload_commitment(a_tampered, n0, c0, round_idx=3, sender_id=0) is False
+    assert verify_payload_commitment(a, n1, c0, round_idx=3, sender_id=0) is False
+    assert verify_payload_commitment(a, n0, c0, round_idx=4, sender_id=0) is False
+
+    seed_a = derive_revealed_round_seed(42, 3, {0: n0, 1: n1})
+    seed_b = derive_revealed_round_seed(42, 3, {1: n1, 0: n0})
+    seed_c = derive_revealed_round_seed(42, 3, {0: n0, 1: make_round_nonce(42, peer_id=2, round_idx=3)})
+    assert seed_a == seed_b and seed_a != seed_c
+
+    # Row-IQR adaptive margin lifts borderline noisy vectors above cutoff while still dropping negative ones.
+    cfg_zero = SketchConfig(enabled=True, rows=5, width=1024, margin=0.0, adaptive_margin_z=0.0, seed=5)
+    cfg_adapt = SketchConfig(enabled=True, rows=5, width=1024, margin=0.0, adaptive_margin_z=1.5, seed=5)
+    ref = torch.randn(n)
+    s_ref = compute_countsketch(ref, cfg_zero, round_idx=0)
+    neg = -ref + 0.2 * torch.randn(n)
+    s_neg = compute_countsketch(neg, cfg_zero, round_idx=0)
+    # Construct a sketch table whose 5 row cosines have median=-0.01 and spread=0.04 -> med + 1.5*iqr = +0.05 > 0.003.
+    borderline = torch.zeros_like(s_ref)
+    for r, coeff in enumerate((-0.04, -0.02, -0.01, 0.02, 0.05)):
+        ortho_row = torch.randn_like(s_ref[r])
+        ortho_row = ortho_row - (torch.dot(ortho_row, s_ref[r]) / (s_ref[r].norm() ** 2)) * s_ref[r]
+        ortho_row = ortho_row / ortho_row.norm()
+        ref_unit = s_ref[r] / s_ref[r].norm()
+        borderline[r] = coeff * ref_unit + ((1.0 - coeff * coeff) ** 0.5) * ortho_row
+    med_b, iqr_b = estimate_cosine_and_spread(borderline, s_ref)
+    assert abs(med_b - (-0.01)) < 1e-4 and abs(iqr_b - 0.04) < 1e-4
+    req_z, _ = screen_neighbor_sketches([1, 2], {1: borderline, 2: s_neg}, s_ref, 0.003, cfg_zero)
+    req_a, _ = screen_neighbor_sketches([1, 2], {1: borderline, 2: s_neg}, s_ref, 0.003, cfg_adapt)
+    assert req_z == {1: False, 2: False}
+    assert req_a == {1: True, 2: False}
+
+    # Analytical quant_rms_bound passes honest noisy sketch difference without widening verify_tol.
+    sa_z = compute_countsketch(a, cfg_zero, round_idx=1)
+    noisy_a = a + 0.02 * torch.randn_like(a)
+    ok_strict, _ = verify_sketch_match(noisy_a, sa_z, cfg_zero, round_idx=1)
+    ok_bounded, _ = verify_sketch_match(
+        noisy_a,
+        sa_z,
+        cfg_zero,
+        round_idx=1,
+        quant_rms_bound=float(torch.linalg.vector_norm(compute_countsketch(noisy_a - a, cfg_zero, 1)).item()) * 1.1,
+    )
+    assert ok_strict is False
+    assert ok_bounded is True
