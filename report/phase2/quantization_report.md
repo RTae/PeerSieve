@@ -1,6 +1,6 @@
 # PeerSieve contribution 2: 4-bit block compression with residual error feedback
 
-This report evaluates asymmetric 4-bit block compression with residual error feedback, alone and paired with CountSketch pre-transfer screening, on two testbeds at commit `8f77347d4339348d18597cd665efe94b63f9e570`. On `ja3` and `ja4`, we run 16 multi-node V100 distributed training jobs over 1 Gb/s Ethernet (`331911` to `331916`) and compare them against the 8 unscreened Phase 1 baselines in [motivation_report.md](../phase1/motivation_report.md) and the 13 Contribution 1 screening runs in [screening_report.md](screening_report.md). On `octave`, we run all 30 full 20-peer, 3-seed 50k CIFAR-10 ResNet-18 `quant_50k` evaluations (`331910`) under `LocalTransport` and compare them against the FP32 `screening_50k` baselines in [screening_report.md](screening_report.md). Zero jobs failed on the evaluation code, and zero runs produced non-finite weights.
+This report evaluates asymmetric 4-bit block compression with residual error feedback, alone and paired with CountSketch pre-transfer screening, across both flat v1 and per-layer PeerSieve v2 formats on two testbeds. On `ja3` and `ja4`, we run 16 Contribution 2 v1 multi-node V100 distributed training jobs over 1 Gb/s Ethernet (`331911` to `331916` at commit `8f77347d4339348d18597cd665efe94b63f9e570`) plus 12 PeerSieve v2 per-layer 4-bit runs (`332077` to `332080` at commit `19d9881bb7b5edf39d1215e4e1c9be33cc6498cc`), and compare them against the 8 unscreened Phase 1 baselines in [motivation_report.md](../phase1/motivation_report.md) and the Contribution 1 screening runs in [screening_report.md](screening_report.md). On `octave`, we run all 30 full 20-peer, 3-seed 50k CIFAR-10 ResNet-18 `quant_50k` evaluations (`331910`) under `LocalTransport`, with the 72-run PeerSieve v2 `v2_50k` (`332081`, running) and `v2_baselines_50k` (`332082`, queued) suites pinned to commit `65347898b904a196d1f6ab6c1f8a7a34f3bd11e3`. Zero jobs failed on the evaluation code, and zero runs produced non-finite weights.
 
 ## Hardware, software, and protocol setup
 
@@ -16,7 +16,7 @@ All 46 Contribution 2 runs ran on branch `feature/block-quantization-ef` at comm
 | TrustGraph settings | Validation `descent`, $-\nabla F_i$, `grad_clip_norm=10.0`, `mclip 2 r_i`, threshold $\tau = 0.003$, `alpha=0.5` | Same settings on 20-peer random graphs ($p=0.3$, 30% Byzantine) |
 | CountSketch Stage 1 | 5 rows by 16,384 columns (0.33 MB/neighbor), `sketch_margin=0.0`, `verify=True`, `verify_tol=1e-3`, `quarantine_rounds=10`, `quarantine_streak=4` | Same settings |
 | 4-bit block quantization | Asymmetric `[0..15]`, `block_size=64`, global FP32 max scale, FP16 block `(vmin, scale)`, 6.29 MB/tensor, `verify_tol_floor=0.25`, `q4_ef` and `q4_noef` | Same format with `q4_ef` and `sketch` + `q4_ef` |
-| Committed datasets | [phase2_v100_quant_2node.json](../data/phase2_v100_quant_2node.json) | [phase2_octave_quant_50k_3seed.json](../data/phase2_octave_quant_50k_3seed.json) |
+| Committed datasets | [phase2_v100_quant_2node.json](../data/phase2_v100_quant_2node.json), [phase2_v2_v100_2node.json](../data/phase2_v2_v100_2node.json) | [phase2_octave_quant_50k_3seed.json](../data/phase2_octave_quant_50k_3seed.json) (v1); `332081` to `332082` pending export for v2 |
 
 We keep all five methodological distinctions from Phase 1 in [reproduce_report.md](../phase1/reproduce_report.md).
 
@@ -167,6 +167,85 @@ The 30 sparse-graph runs show four results:
 3. **Combined screening and compression under `model_poison`.** Adding CountSketch screening to `q4_ef` lowers `model_poison` Byzantine acceptance by 20.17 percentage points (from 44.43% to 24.26%). It also raises `Final Acc` from 89.90% to 90.19% and cuts wire traffic from 38.64 to 26.52 MB/round (90.33% saved). An average of 7.7 edges per seed (23 across 3 seeds) fail commitment verification during post-cooldown probation on rounds 14 to 22 without raising benign round FPR (which stays at 8.89% across rounds 14 to 17 on seed 42). Benign `none`, `label_flip_all`, and `random_noise` finish with 0 verification rejections across all 3 seeds.
 4. **Compute overhead on sparse random graphs.** Across 20 peers, GPU quantization plus dequantization takes a 0.006 to 0.015 s median per peer per round (3-seed means of 0.007 to 0.014 s). That totals 0.13 to 0.30 s across all 20 peers out of 9.6 to 18.7 s per round on one A100 worker, or under 2% of round runtime. On commit `8f77347`, `LocalTransport` skipped encoding benign-to-attacker edges on omniscient attacks, which explains why `model_poison`, `random_noise`, and `sketch_spoof` measured 0.007 to 0.010 s compared with 0.012 to 0.014 s on `none` and `label_flip_all`.
 
-## 5. Measurement scope
+## 5. PeerSieve v2 per-layer 4-bit compression, analytical verification, and probation checks (Figure 13)
 
-All 16 multi-node V100 Ethernet runs (`ja3` and `ja4`, seed 42) and all 30 sparse-graph 20-peer 50k runs (`octave`, 3 seeds) use commit `8f77347d4339348d18597cd665efe94b63f9e570` with end-of-round TCP barriers, `verify_tol=1e-3`, reciprocal choking, and `peer_refused_ids` FPR exclusion. The V100 runs cover 2-peer and 4-peer complete graphs at seed 42 within the 10-minute `open` partition limit on the 2-node V100 cluster. Full 20-peer multi-seed convergence uses `octave`'s `LocalTransport` simulation. For the unified PeerSieve v2 upgrades (per-layer exact FP32 BatchNorm and bias preservation, analytical verification bounds, shadow-delta probation, Stage 0 commit-reveal, and `block_q8`/`topk` baselines), see [v2_report.md](v2_report.md).
+Flat 4-bit quantization in Sections 1 to 4 left three concrete gaps: mixing BatchNorm scales and biases into 64-element blocks alongside convolution weights cost 0.43 to 0.90 percentage points of accuracy relative to FP32 on V100, verification relied on a fixed heuristic `verify_tol_floor=0.25`, and 4-bit rounding noise let `2p_model_poison_rxdelta` clear round-14 probation (44.00% Byzantine acceptance). PeerSieve v2 closes all three gaps in [src/quant.py](../../src/quant.py) and [src/peer.py](../../src/peer.py):
+
+1. **Per-layer 4-bit block quantization with exact FP32 small tensors.** `build_param_layout` splits ResNet-18 into 21 large convolution and linear weight tensors (11,172,032 parameters, quantized at asymmetric 4-bit with `block_size=64`) and 41 small BatchNorm and bias tensors (9,610 parameters, or 0.086% of weights, transmitted in exact FP32). Wire size rises by 33.1 KB per tensor, from 6,289,708 B (6.290 MB, 7.111x ratio) to 6,322,792 B (6.323 MB, 7.074x ratio), or +0.53%.
+2. **Copy-on-write shared shadow memory.** Neighbors that share an identical transfer trajectory reference one shared `_tx_shadow` tensor until their transfer histories diverge, reducing VRAM growth on dense graphs.
+3. **Analytical RMS verification bound and shadow-delta probation check.** PeerSieve v2 replaces the fixed 0.25 verification tolerance floor with an analytical per-tensor RMS quantization bound derived from the unpacked block scales ($\sigma = 2.0$), and scores incoming `HALF-OPEN` probation updates against the receiver's pre-quarantine `_rx_shadow[j]` delta (`shadow_probation_check=True`). Paired with the Stage 0 commit-reveal, quarantine sketch skip, and fast avalanche CountSketch upgrades in [screening_report.md](screening_report.md), these form the unified PeerSieve v2 protocol (`v2_full`).
+
+![Fig. 13 PeerSieve v2 accuracy recovery and wire traffic savings on V100](../figures/fig13-phase2-v2-v100-accuracy-wire.png)
+
+### 5.1 Multi-node V100 bandwidth savings and Ethernet round times (jobs `332077` to `332080`)
+
+Across all 12 quantized PeerSieve v2 V100 runs (`332077` to `332080`, commit `19d9881bb7b5edf39d1215e4e1c9be33cc6498cc`, dataset [phase2_v2_v100_2node.json](../data/phase2_v2_v100_2node.json), `0` `NaN` runs), PeerSieve v2 cuts benign receive traffic by 85.41% to 93.01% in 4-peer runs and by 85.98% to 99.29% in 2-peer runs.
+
+| V100 v2 run (`ja3` and `ja4`, 25 rounds) | Peers / degree | Variant | Unscreened FP32 (MB/round) | Stage 1 sketch (MB/round) | Actual traffic (MB/round) | Total bandwidth saved (%) | 25-round total (GB, unscreened to actual) | Quarantined / verify rejected |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| `4p_none_rxdelta_v2_q4_ef` | 4 / 3 | `v2_q4_ef` only | 134.18 | 0.000 | 18.97 | 85.86 | 13.42 to 1.90 | 0 / 0 |
+| `4p_none_rxdelta_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 134.18 | 0.983 | 19.57 | 85.41 | 13.42 to 1.96 | 0 / 0 |
+| `2p_none_rxdelta_v2_full` | 2 / 1 | `v2` sketch + `q4_ef` | 44.73 | 0.328 | 6.27 | 85.98 | 2.24 to 0.31 | 0 / 0 |
+| `4p_model_poison_rxdelta_v2_q4_ef` | 4 / 3 | `v2_q4_ef` only | 134.18 | 0.000 | 18.97 | 85.86 | 10.06 to 1.42 | 0 / 0 |
+| `4p_model_poison_rxdelta_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 134.18 | 0.765 | 14.00 | 89.57 | 10.06 to 1.05 | 50 / 0 |
+| `2p_model_poison_rxdelta_v2_full` | 2 / 1 | `v2` sketch + `q4_ef` | 44.73 | 0.066 | 0.32 | 99.29 | 1.12 to 0.01 | 20 / 0 |
+| `4p_sketch_spoof_rxdelta_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 134.18 | 0.682 | 12.91 | 90.38 | 10.06 to 0.97 | 69 / 6 |
+| `4p_adaptive_spoof_rxdelta_v1_det` | 4 / 3 | `v1` det + flat `q4_ef` | 134.18 | 0.983 | 12.98 | 90.33 | 10.06 to 0.97 | 69 / 6 |
+| `4p_adaptive_spoof_rxdelta_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 134.18 | 0.682 | 13.16 | 90.19 | 10.06 to 0.99 | 69 / 6 |
+| `4p_none_sender_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 268.36 | 0.891 | 28.71 | 89.30 | 26.84 to 2.87 | 14 / 0 |
+| `4p_model_poison_sender_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 268.36 | 0.721 | 18.76 | 93.01 | 20.13 to 1.41 | 60 / 0 |
+| `4p_random_noise_sender_v2_full` | 4 / 3 | `v2` sketch + `q4_ef` | 268.36 | 0.721 | 21.29 | 92.07 | 20.13 to 1.60 | 60 / 0 |
+
+| V100 v2 run (`ja3` and `ja4`, 25 rounds) | Compute (s) | Quant (s) | Screen (s) | Sketch TCP (s) | Payload TCP (s) | PCIe `D2H+H2D` (s) | Total TCP median [min..max] (s) | Round time (s) | Wall (s) | Peak VRAM (GiB) |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| `4p_none_rxdelta_v2_q4_ef` | 2.106 | 0.072 | 0.000 | 0.000 | 0.218 | 0.004 | 0.218 [0.21..0.22] | 2.401 | 103.9 | 2.07 |
+| `4p_none_rxdelta_v2_full` | 2.139 | 0.068 | 0.032 | 0.023 | 0.218 | 0.006 | 0.240 [0.21..0.46] | 2.486 | 84.7 | 2.38 |
+| `2p_none_rxdelta_v2_full` | 0.932 | 0.021 | 0.014 | 0.007 | 0.055 | 0.001 | 0.063 [0.05..0.08] | 1.031 | 39.9 | 2.07 |
+| `4p_model_poison_rxdelta_v2_q4_ef` | 2.076 | 0.070 | 0.000 | 0.000 | 0.218 | 0.004 | 0.218 [0.20..0.22] | 2.368 | 81.7 | 2.07 |
+| `4p_model_poison_rxdelta_v2_full` | 2.093 | 0.049 | 0.029 | 0.061 | 0.109 | 0.003 | 0.167 [0.15..0.29] | 2.344 | 81.2 | 2.39 |
+| `2p_model_poison_rxdelta_v2_full` | 0.928 | 0.000 | 0.000 | 0.002 | 0.000 | 0.000 | 0.002 [0.00..0.06] | 0.930 | 37.3 | 2.07 |
+| `4p_sketch_spoof_rxdelta_v2_full` | 2.089 | 0.044 | 0.026 | 0.053 | 0.109 | 0.003 | 0.161 [0.11..0.30] | 2.323 | 81.1 | 2.33 |
+| `4p_adaptive_spoof_rxdelta_v1_det` | 2.109 | 0.009 | 0.024 | 0.014 | 0.108 | 0.003 | 0.121 [0.10..0.23] | 2.266 | 78.9 | 2.33 |
+| `4p_adaptive_spoof_rxdelta_v2_full` | 2.115 | 0.043 | 0.025 | 0.023 | 0.109 | 0.003 | 0.130 [0.11..0.27] | 2.319 | 80.5 | 2.33 |
+| `4p_none_sender_v2_full` | 2.134 | 0.107 | 0.026 | 0.035 | 0.326 | 0.007 | 0.350 [0.20..0.85] | 2.635 | 88.9 | 2.54 |
+| `4p_model_poison_sender_v2_full` | 2.094 | 0.077 | 0.022 | 0.054 | 0.197 | 0.004 | 0.256 [0.15..1.25] | 2.447 | 84.5 | 2.54 |
+| `4p_random_noise_sender_v2_full` | 2.090 | 0.078 | 0.022 | 0.054 | 0.206 | 0.004 | 0.258 [0.15..1.27] | 2.453 | 85.7 | 2.55 |
+
+*All timing rows report per-round medians across 25 rounds. Cold NFS page-in on the first step of job `332077` inflated `4p_none_rxdelta_v2_q4_ef` wall time to 103.9 s while its median round time stayed at 2.401 s. Peak reserved GPU memory across all 12 runs ranged from 3.07 to 3.55 GiB.*
+
+Looping over 21 large and 41 small parameter slices raises `Quant (s)` from 0.011 to 0.023 s in v1 flat mode to 0.043 to 0.072 s in 4-peer `rxdelta` (0.077 to 0.107 s in two-vector `sender`). That 30 to 50 ms cost is offset by the 50 to 67 ms reduction in `Screen (s)` from fast hashing, keeping net 4-peer round times at 2.319 to 2.635 s (35.4% to 52.8% faster than Phase 1 unscreened FP32's 3.627 to 5.231 s). Compressing the committed buffer from 44.73 MB to 6.32 MB also lowers Stage 4 SHA-256 commitment verification overhead inside `agg_sec` by 11.5 times, from 0.150 s in FP32 down to 0.013 s (`0.015` to `0.027 s`). On quarantined attacks (`4p_model_poison_rxdelta_v2_full` and `4p_sketch_spoof_rxdelta_v2_full`), the Byzantine peer skips `val_grad` and Stage 0 compression while muted and waits 30 to 38 ms at the Stage 0 socket rendezvous, which appears inside `Sketch TCP` (0.053 to 0.061 s compared with 0.023 s on `4p_none_rxdelta_v2_full`).
+
+### 5.2 V100 accuracy recovery and probation leak fix
+
+| V100 v2 run (seed 42, 25 rounds) | Slurm job | Per-peer accuracy (%) | Consensus accuracy (%) | Delta versus v1 flat `q4_ef` (percentage points) | Delta versus C1 FP32 (percentage points) | FPR (%) | Byzantine accept (%) | Quarantined / verify rejected | Cosines (benign / Byzantine) | `NaN` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `4p_none_rxdelta_v2_q4_ef` | 332077 | 91.56 | 92.03 | +0.06 | n/a | 6.33 | 0.00 | 0 / 0 | +0.089 / n/a | False |
+| `4p_none_rxdelta_v2_full` | 332077 | 91.64 | 92.22 | +0.46 | -0.04 | 4.67 | 0.00 | 0 / 0 | +0.100 / n/a | False |
+| `2p_none_rxdelta_v2_full` | 332077 | 90.42 | 90.43 | +0.04 | n/a | 14.00 | 0.00 | 0 / 0 | +0.094 / n/a | False |
+| `4p_model_poison_rxdelta_v2_q4_ef` | 332078 | 90.35 | 90.95 | +0.24 | n/a | 9.33 | 5.33 | 0 / 0 | +0.109 / -0.070 | False |
+| `4p_model_poison_rxdelta_v2_full` | 332078 | 90.90 | 91.12 | +0.35 | +0.17 | 8.00 | 14.67 | 50 / 0 | +0.121 / +0.016 | False |
+| `2p_model_poison_rxdelta_v2_full` | 332078 | 81.22 | 81.22 | -3.23 | -0.87 | 0.00 | 0.00 | 20 / 0 | n/a / n/a | False |
+| `4p_sketch_spoof_rxdelta_v2_full` | 332079 | 90.66 | 91.23 | +0.91 | -0.23 | 10.67 | 0.00 | 69 / 6 | +0.124 / n/a | False |
+| `4p_adaptive_spoof_rxdelta_v1_det` | 332079 | 90.35 | 90.79 | n/a | n/a | 10.67 | 0.00 | 69 / 6 | +0.128 / n/a | False |
+| `4p_adaptive_spoof_rxdelta_v2_full` | 332079 | 90.41 | 90.74 | n/a | n/a | 10.00 | 0.00 | 69 / 6 | +0.117 / n/a | False |
+| `4p_none_sender_v2_full` | 332080 | 91.25 | 92.23 | +0.82 | +0.22 | 33.22 | 0.00 | 14 / 0 | +0.082 / n/a | False |
+| `4p_model_poison_sender_v2_full` | 332080 | 90.50 | 91.17 | +0.86 | +1.24 | 38.67 | 0.00 | 60 / 0 | +0.105 / -0.012 | False |
+| `4p_random_noise_sender_v2_full` | 332080 | 90.48 | 91.07 | +0.84 | +0.07 | 36.00 | 0.00 | 60 / 0 | +0.115 / +0.000 | False |
+
+*Deltas are computed from unrounded per-peer accuracy in the committed JSON files. In `2p_none_rxdelta_v2_full`, the v1 reference is `2p_none_rxdelta_q4_ef` (90.38%). In `4p_none_sender_v2_full`, 14 neighbor-refused edges are excluded from FPR.*
+
+1. **Full FP32 accuracy recovery at +0.53% wire size.** Every 4-peer `v2_full` run gains +0.35 to +0.91 percentage points over v1 flat 4-bit quantization (`+0.46` on `4p_none_rxdelta`, `+0.35` on `4p_model_poison_rxdelta`, `+0.91` on `4p_sketch_spoof_rxdelta`, `+0.82` on `4p_none_sender`, `+0.86` on `4p_model_poison_sender`, and `+0.84` on `4p_random_noise_sender`). Across all six matched 4-peer workloads, PeerSieve v2 matches or exceeds Contribution 1 full FP32 consensus accuracy (`91.07%` to `92.23%` compared with `90.98%` to `92.07%`) while transferring 6.1x to 7.2x fewer bytes than Contribution 1 FP32 (6.9x to 14.3x fewer than Phase 1 unscreened FP32).
+2. **Probation leak eliminated on `2p_model_poison_rxdelta` and `4p_model_poison_sender`.** Shadow-delta probation rejects the single round-14 probation payload in `2p_model_poison_rxdelta_v2_full`, dropping Byzantine acceptance from 44.00% in v1 to 0.00%, cutting traffic from 3.10 to 0.32 MB per peer per round (99.29% saved), and cutting round time from 1.028 to 0.930 s. On `4p_model_poison_sender_v2_full`, Byzantine acceptance drops from 9.33% to 0.00% while accuracy rises from 89.64% to 90.50%. On `4p_model_poison_rxdelta_v2_full`, two of three benign peers re-quarantine the local attacker for 20 rounds on round 14 (`qed=50`); the third peer accepts because the local attacker continued honest SGD on its own shard during cooldown, yet accuracy reaches 90.90% (+0.35 above v1 and +0.17 above C1 FP32).
+3. **Analytical verification and 4-bit perturbation of FP32 nullspace collisions.** All 9 non-spoof v2 runs finish with `verify_rejected_edges=0`. Every `sketch_spoof` and `adaptive_sketch_spoof` run catches all 6 forgeries (`0.00%` Byzantine acceptance). In `4p_adaptive_spoof_rxdelta_v1_det` (`332079`), 4-bit rounding noise (6% to 9%) on the `-10x` forged weights broke the FP32 nullspace cancellation (`0.60` to `0.90` relative sketch residual above `0.25`), triggering `verify_rejected=6` even without commit-reveal; [screening_report.md](screening_report.md) Section 5.1 proves via FP32 job `332114` why Stage 0 commit-reveal remains mandatory whenever quantization noise does not break the collision.
+
+### 5.3 Pending 20-peer 50k `octave` PeerSieve v2 and compression baseline suites
+
+Two 8xA100 Slurm jobs are running or queued on `octave` at commit `65347898b904a196d1f6ab6c1f8a7a34f3bd11e3` (72 runs across seeds `42`, `43`, and `44`):
+
+- **Job `332081` (`v2_50k`, 36 runs, running):** evaluates `v2_q4_ef` and `v2_full` across six attacks (`none`, `label_flip_all`, `model_poison`, `random_noise`, `sketch_spoof`, and `alie` at $z = 1.5$).
+- **Job `332082` (`v2_baselines_50k`, 36 runs, queued behind `332081`):** compares per-layer 4-bit compression (6.323 MB, 7.074x) against per-layer `block_q8` INT8 (11,908,808 B, 11.909 MB, 3.756x) and matched-budget `topk` sparsification (6,289,708 B, 6.290 MB, top 786,213 coordinates or 7.03% of ResNet-18 weights) with and without PeerSieve v2 screening across `none`, `model_poison`, and `alie`.
+- **Pre-`octave` `Top-k` verification audit finding.** Because 7.03% `Top-k` discards 92.97% of weights and incurs 64.5% relative $L_2$ reconstruction error on a single step (`cos=0.765`, BatchNorm error `1.000`), the default `quant_verify_tol_floor=0.25` falsely rejected 100% of honest peers on round 0 in pre-run testing. Setting `quant_verify_tol_floor=0.80` on `topk_kw` in [experiments/phase2/suites.py](../../experiments/phase2/suites.py) (commit `6534789`) restored `verify_rejected=0` and exact FPR parity with unscreened `topk_ef`, while showing a structural advantage of dense 4-bit block quantization (`<9%` $L_2$ error under a tight analytical verification bound). Once `332081` to `332083` finish, [export_v2_octave.py](../../experiments/phase2/export_v2_octave.py) and `plot_figures.py` will export `report/data/phase2_v2_octave_50k_3seed.json`, populate this section, and render `fig15-phase2-v2-octave-50k`.
+
+## 6. Measurement scope
+
+All 16 v1 multi-node V100 Ethernet runs (`ja3` and `ja4`, seed 42) and all 30 sparse-graph 20-peer 50k `quant_50k` runs (`octave`, 3 seeds) use commit `8f77347d4339348d18597cd665efe94b63f9e570` with end-of-round TCP barriers, `verify_tol=1e-3`, reciprocal choking, and `peer_refused_ids` FPR exclusion. The 12 quantized PeerSieve v2 V100 runs (`332077` to `332080`) use commit `19d9881bb7b5edf39d1215e4e1c9be33cc6498cc`, and the 72-run `octave` PeerSieve v2 suites (`332081` and `332082`) run at commit `65347898b904a196d1f6ab6c1f8a7a34f3bd11e3`. The V100 runs cover 2-peer and 4-peer complete graphs at seed 42 within the 10-minute `open` partition limit on the 2-node V100 cluster, while 20-peer multi-seed convergence uses `octave`'s `LocalTransport` simulation.

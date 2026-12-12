@@ -6,9 +6,8 @@ This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., 
 |---|---|
 | [report/phase1/reproduce_report.md](report/phase1/reproduce_report.md) | TrustGraph-DFL reproduction results, accuracy and FPR gaps, and figures (`fig1`–`fig4`) |
 | [report/phase1/motivation_report.md](report/phase1/motivation_report.md) | Real multi-node V100 `1 Gb/s` Ethernet bandwidth and round-time bottlenecks (`fig5`, `fig6`) |
-| [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening on V100 Ethernet and 20-peer 50k `octave` (`fig7`–`fig9`) |
-| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | 4-bit block compression and CountSketch + 4-bit EF on V100 Ethernet and 20-peer 50k `octave` (`fig10`–`fig12`) |
-| [report/phase2/v2_report.md](report/phase2/v2_report.md) | PeerSieve v2 unified commit-reveal screening and per-layer 4-bit compression (`fig0`, `fig13`–`fig14`; `fig15` ready for `octave`) |
+| [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening, commit-reveal, and fast hashing on V100 Ethernet and 20-peer 50k `octave` (`fig0`, `fig7`–`fig9`, `fig14`) |
+| [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | Flat and per-layer 4-bit block compression + EF, analytical verification, and probation checks on V100 and 50k `octave` (`fig10`–`fig13`; `fig15` ready for `octave`) |
 | [report/paper_draft.md](report/paper_draft.md) | Consolidated systems paper manuscript combining Phase 1 motivation and PeerSieve v2 evaluation |
 | [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md) | Full 50k/10k suites, Slurm commands, and figure reproduction steps |
 
@@ -310,9 +309,8 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
     ├── paper_draft.md              # Consolidated systems paper draft combining Phase 1 and PeerSieve v2
     ├── phase1/                     # TrustGraph-DFL reproduction and V100 motivation reports
     ├── phase2/
-    │   ├── quantization_report.md  # Phase 2 4-bit block compression + EF V100 and 50k report
-    │   ├── screening_report.md     # Phase 2 CountSketch screening V100 and 50k report
-    │   └── v2_report.md            # PeerSieve v2 unified protocol V100 report and pre-octave audit
+    │   ├── quantization_report.md  # Phase 2 flat and per-layer 4-bit compression + EF V100 and 50k report
+    │   └── screening_report.md     # Phase 2 CountSketch screening, commit-reveal, and fast hashing V100 and 50k report
     ├── data/                       # Committed 50k, FPR, V100 screening/quant/v2, and Phase 2 octave JSON datasets
     └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig0`, `fig1`–`fig14`)
 ```
