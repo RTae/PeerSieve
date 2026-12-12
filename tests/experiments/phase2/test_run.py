@@ -63,6 +63,52 @@ def test_phase2_typer_cli_subcommands_and_single_run(tmp_path: Path) -> None:
     assert summary["config"]["sketch_enabled"] is True
     assert "screening_metrics" in summary["system_metrics"]
 
+    res_q = runner.invoke(
+        run_cli.app,
+        [
+            "single",
+            "--preset",
+            "cnn_10k",
+            "--dataset",
+            "synthetic",
+            "--model",
+            "cnn2x2",
+            "--n-nodes",
+            "4",
+            "--samples-per-node",
+            "20",
+            "--rounds",
+            "2",
+            "--attack",
+            "model_poison",
+            "--byzantine-frac",
+            "0.25",
+            "--delta-mode",
+            "receiver",
+            "--quant",
+            "--quant-block-size",
+            "64",
+            "--quant-ef",
+            "--eval-every",
+            "2",
+            "--device",
+            "cpu",
+            "--seed",
+            "42",
+            "--quiet",
+            "--output-root",
+            str(tmp_path),
+        ],
+    )
+    assert res_q.exit_code == 0, res_q.output
+    matches_q = list((tmp_path / "single").glob("*_rxdelta_sketch_q4/seed_42/summary.json"))
+    assert len(matches_q) == 1
+    summary_q = json.loads(matches_q[0].read_text(encoding="utf-8"))
+    assert summary_q["config"]["sketch_enabled"] is True
+    assert summary_q["config"]["quant_enabled"] is True
+    assert "screening_metrics" in summary_q["system_metrics"]
+    assert "compression_metrics" in summary_q["system_metrics"]
+
     # Passing --config with sketch_enabled=false must preserve False unless --sketch is given.
     cfg_no_sk = tmp_path / "no_sketch.json"
     cfg_no_sk.write_text(

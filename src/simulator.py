@@ -30,7 +30,15 @@ from src.logging_utils import get_logger, run_log_sink
 from src.metrics import MetricsTracker
 from src.models import build_model, evaluate_accuracy, model_to_vector, vector_to_model
 from src.peer import LocalStepResult, PeerNode, PeerPayload, sync_device
-from src.sketch import SketchConfig
+from src.quant import QuantConfig
+from src.sketch import (
+    COMMIT_BYTES,
+    NONCE_BYTES,
+    SketchConfig,
+    compute_payload_commitment,
+    derive_revealed_round_seed,
+    make_round_nonce,
+)
 from src.topology import build_topology, select_byzantine_nodes, topology_summary
 from src.transport import LocalTransport
 
@@ -70,9 +78,10 @@ class ExperimentConfig:
     ws_p: float = 0.3
     # Byzantine setup
     byzantine_frac: float = 0.3
-    attack: str = "label_flip"  # none, label_flip, label_flip_all, model_poison, random_noise, or sketch_spoof
+    attack: str = "label_flip"  # none, label_flip, label_flip_all, model_poison, random_noise, sketch_spoof, adaptive_sketch_spoof, or alie
     poison_lambda: float = 10.0
     noise_sigma: float = 0.5
+    alie_z: float = 1.5
     # Aggregator
     aggregator: str = "trustgraph"
     alpha: float = 0.5
@@ -94,6 +103,23 @@ class ExperimentConfig:
     sketch_reciprocal: bool = True
     sketch_quarantine_rounds: int = 10
     sketch_quarantine_streak: int = 4
+    sketch_commit_reveal: bool = False
+    sketch_adaptive_margin_z: float = 0.0
+    sketch_skip_quarantined: bool = False
+    sketch_escalate_cosine_quarantine: bool = False
+    sketch_shadow_probation_check: bool = False
+    sketch_fast_hash: bool = True
+    # Compression with residual error feedback (4-bit / 8-bit block quantization or Top-k)
+    quant_enabled: bool = False
+    quant_mode: str = "block_q4"
+    quant_bits: int = 4
+    quant_block_size: int = 64
+    quant_error_feedback: bool = True
+    quant_verify_tol_floor: float = 0.25
+    quant_preserve_small_tensors: bool = False
+    quant_analytical_verify_bound: bool = False
+    quant_analytical_verify_sigma: float = 2.0
+    quant_topk_ratio: float = 0.0
     # Execution and logging
     seed: int = 42
     device: str = "auto"  # auto, cpu, cuda, or mps
@@ -133,6 +159,7 @@ class ExperimentConfig:
             name=self.attack,
             poison_lambda=self.poison_lambda,
             noise_sigma=self.noise_sigma,
+            alie_z=self.alie_z,
         )
         cfg.validate()
         return cfg
@@ -154,11 +181,40 @@ class ExperimentConfig:
             quarantine_rounds=self.sketch_quarantine_rounds,
             quarantine_streak=self.sketch_quarantine_streak,
             seed=self.seed + 5000,
+            commit_reveal=self.sketch_commit_reveal,
+            adaptive_margin_z=self.sketch_adaptive_margin_z,
+            skip_quarantined_sketches=self.sketch_skip_quarantined,
+            escalate_cosine_quarantine=self.sketch_escalate_cosine_quarantine,
+            shadow_probation_check=self.sketch_shadow_probation_check,
+            fast_hash=self.sketch_fast_hash,
         )
         if cfg.enabled:
             cfg.validate()
             if self.trustgraph_metric != "cosine" or not self.trustgraph_use_relu:
                 raise ValueError("CountSketch screening requires trustgraph_metric='cosine' and trustgraph_use_relu=True.")
+        return cfg
+
+    def quant_config(self) -> QuantConfig:
+        """Build and validate QuantConfig from this experiment configuration.
+
+        Returns:
+            QuantConfig instance validated when compression is enabled.
+        """
+        eff_bits = 8 if (self.quant_mode == "block_q8" and self.quant_bits == 4) else self.quant_bits
+        cfg = QuantConfig(
+            enabled=self.quant_enabled,
+            bits=eff_bits,
+            block_size=self.quant_block_size,
+            error_feedback=self.quant_error_feedback,
+            verify_tol_floor=self.quant_verify_tol_floor,
+            mode=self.quant_mode,
+            preserve_small_tensors=self.quant_preserve_small_tensors,
+            analytical_verify_bound=self.quant_analytical_verify_bound,
+            analytical_verify_sigma=self.quant_analytical_verify_sigma,
+            topk_ratio=self.quant_topk_ratio,
+        )
+        if cfg.enabled:
+            cfg.validate()
         return cfg
 
 
@@ -326,6 +382,15 @@ def run_experiment(
     agg_cfg = cfg.aggregator_config()
     atk_cfg = cfg.attack_config()
     sketch_cfg = cfg.sketch_config()
+    quant_cfg = cfg.quant_config()
+    byz_frac_eff = 0.0 if cfg.attack == "none" else cfg.byzantine_frac
+    byzantine_ids = select_byzantine_nodes(cfg.n_nodes, byz_frac_eff, seed=cfg.seed + 1000)
+    benign_ids = [i for i in range(cfg.n_nodes) if i not in byzantine_ids]
+    if not benign_ids:
+        raise ValueError(
+            f"Configuration selects {len(byzantine_ids)}/{cfg.n_nodes} Byzantine peers "
+            f"(byzantine_frac={byz_frac_eff}); at least 1 benign peer is required."
+        )
     seed_everything(cfg.seed)
     device = resolve_device(cfg.device)
 
@@ -338,9 +403,6 @@ def run_experiment(
         ws_p=cfg.ws_p,
         seed=cfg.seed,
     )
-    byz_frac_eff = 0.0 if cfg.attack == "none" else cfg.byzantine_frac
-    byzantine_ids = select_byzantine_nodes(cfg.n_nodes, byz_frac_eff, seed=cfg.seed + 1000)
-    benign_ids = [i for i in range(cfg.n_nodes) if i not in byzantine_ids]
     topo_info = topology_summary(graph, byzantine_ids)
 
     work_model = build_model(cfg.model_name, num_classes=data.num_classes).to(device)
@@ -371,6 +433,9 @@ def run_experiment(
     y_test = data.y_test.to(device)
     transport = LocalTransport()
     send_both_vectors = cfg.trustgraph_delta_mode != "receiver"
+    if quant_cfg.enabled:
+        for peer in peers:
+            peer.init_quant_state(init_vec, quant_cfg)
     tracker = MetricsTracker(
         graph,
         benign_ids,
@@ -379,6 +444,8 @@ def run_experiment(
         cfg.rounds,
         sketch_cfg=sketch_cfg,
         send_both_vectors=send_both_vectors,
+        quant_cfg=quant_cfg,
+        param_layout=(peers[0].param_layout if peers else None),
     )
 
     train_gen = torch.Generator(device="cpu").manual_seed(cfg.seed + 2000)
@@ -433,7 +500,13 @@ def run_experiment(
                 benign_val_sec = 0.0
                 n_benign_seen = 0
                 for i, peer in enumerate(peers):
-                    skip = peer.is_byzantine and cfg.attack in {"model_poison", "random_noise", "sketch_spoof"}
+                    skip = peer.is_byzantine and cfg.attack in {
+                        "model_poison",
+                        "random_noise",
+                        "sketch_spoof",
+                        "adaptive_sketch_spoof",
+                        "alie",
+                    }
                     node_epochs = (
                         cfg.byz_local_epochs if (peer.is_byzantine and cfg.byz_local_epochs > 0) else cfg.local_epochs
                     )
@@ -466,6 +539,9 @@ def run_experiment(
                     post_models=post_models,
                     updates=updates,
                     generator=attack_gen,
+                    sketch_cfg=sketch_cfg,
+                    round_idx=r,
+                    delta_mode=cfg.trustgraph_delta_mode,
                 )
 
                 outgoing = {
@@ -473,6 +549,72 @@ def run_experiment(
                     for i in range(cfg.n_nodes)
                 }
                 transport.stage_round(outgoing)
+
+                serve_maps: dict[int, dict[int, bool]] = {
+                    i: (peers[i].build_serve_map(sketch_cfg, r) if sketch_cfg.enabled else {j: True for j in peers[i].neighbors})
+                    for i in range(cfg.n_nodes)
+                }
+                sk_recv_sources: dict[int, list[int]] = {i: list(peers[i].neighbors) for i in range(cfg.n_nodes)}
+                sk_send_targets: dict[int, list[int]] = {i: list(peers[i].neighbors) for i in range(cfg.n_nodes)}
+                sk_refused_by_peer: dict[int, frozenset[int]] = {i: frozenset() for i in range(cfg.n_nodes)}
+                if sketch_cfg.enabled and sketch_cfg.skip_quarantined_sketches:
+                    want_sketch: dict[int, dict[int, bool]] = {}
+                    for i in range(cfg.n_nodes):
+                        q_i = peers[i].quarantined_neighbors(r)
+                        want_sketch[i] = {j: (j not in q_i) for j in peers[i].neighbors}
+                    for i in range(cfg.n_nodes):
+                        sk_recv_sources[i] = [
+                            j for j in peers[i].neighbors if want_sketch[i][j] and serve_maps[j].get(i, True)
+                        ]
+                        sk_send_targets[i] = [
+                            j for j in peers[i].neighbors if want_sketch[j].get(i, True) and serve_maps[i].get(j, True)
+                        ]
+                        sk_refused_by_peer[i] = frozenset(
+                            j for j in peers[i].neighbors if want_sketch[i][j] and not serve_maps[j].get(i, True)
+                        )
+
+                active_receivers = set(benign_ids) | (
+                    set(byzantine_ids) if cfg.attack in {"label_flip", "label_flip_all"} else set()
+                )
+                pre_compressed_from: dict[int, dict[int, torch.Tensor]] = {}
+                pre_enc_sec_by_peer: dict[int, float] = {}
+                round_seed: int | None = None
+                round_commits: dict[int, dict[int, bytes]] | None = None
+                round_nonces: dict[int, bytes] | None = None
+                if sketch_cfg.enabled and sketch_cfg.commit_reveal:
+                    round_nonces = {i: make_round_nonce(sketch_cfg.seed, i, r) for i in range(cfg.n_nodes)}
+                    round_commits = {i: {} for i in range(cfg.n_nodes)}
+                    if quant_cfg.enabled:
+                        for src in range(cfg.n_nodes):
+                            cand_targets = [
+                                dst
+                                for dst in sk_send_targets[src]
+                                if ((src not in byzantine_ids) or (dst in active_receivers))
+                            ]
+                            c_map, e_sec = peers[src].compress_for_neighbors(
+                                cand_targets,
+                                outgoing[src],
+                                quant_cfg,
+                                send_both_vectors,
+                                commit_shadows=False,
+                            )
+                            pre_compressed_from[src] = c_map
+                            pre_enc_sec_by_peer[src] = e_sec
+                            for dst, wire_buf in c_map.items():
+                                round_commits[src][dst] = compute_payload_commitment(
+                                    wire_buf, round_nonces[src], r, src
+                                )
+                    else:
+                        for src in range(cfg.n_nodes):
+                            commit_vec = (
+                                outgoing[src].post_model
+                                if cfg.trustgraph_delta_mode == "receiver"
+                                else outgoing[src].update
+                            )
+                            digest = compute_payload_commitment(commit_vec, round_nonces[src], r, src)
+                            for dst in peers[src].neighbors:
+                                round_commits[src][dst] = digest
+                    round_seed = derive_revealed_round_seed(sketch_cfg.seed, r, round_nonces)
 
                 outgoing_sketches: dict[int, torch.Tensor] = {}
                 out_sketch_secs: dict[int, float] = {}
@@ -487,12 +629,19 @@ def run_experiment(
                             cfg.trustgraph_delta_mode,
                         )
                     for i in range(cfg.n_nodes):
+                        if sketch_cfg.skip_quarantined_sketches and not sk_send_targets[i]:
+                            outgoing_sketches[i] = torch.zeros(
+                                (sketch_cfg.rows, sketch_cfg.width), dtype=torch.float32, device=device
+                            )
+                            out_sketch_secs[i] = 0.0
+                            continue
                         sk_i, sk_t = peers[i].compute_outgoing_sketch(
                             outgoing[i],
                             cfg.trustgraph_delta_mode,
                             sketch_cfg,
                             r,
                             spoof_vec=(spoof_vec if i in byzantine_ids else None),
+                            round_seed=round_seed,
                         )
                         outgoing_sketches[i] = sk_i
                         out_sketch_secs[i] = sk_t
@@ -501,35 +650,110 @@ def run_experiment(
                 benign_reports: list[dict[str, object]] = []
                 sketch_sec_sum = 0.0
                 agg_sec_sum = 0.0
+                quant_sec_sum = 0.0
                 sketch_bytes_sum = 0.0
                 payload_bytes_sum = 0.0
 
                 benign_screen_results: dict[
-                    int, tuple[dict[int, bool], dict[int, float], float, dict[int, torch.Tensor]]
+                    int, tuple[dict[int, bool], dict[int, float], float, dict[int, torch.Tensor], int]
                 ] = {}
                 all_requests: dict[int, dict[int, bool]] = {
-                    m: {j: True for j in peers[m].neighbors} for m in byzantine_ids
-                }
-                serve_maps: dict[int, dict[int, bool]] = {
-                    m: {j: True for j in peers[m].neighbors} for m in byzantine_ids
+                    i: {j: True for j in peers[i].neighbors} for i in range(cfg.n_nodes)
                 }
                 if sketch_cfg.enabled:
+                    stage0_bytes = (COMMIT_BYTES + NONCE_BYTES) if sketch_cfg.commit_reveal else 0
+                    sk_ctrl_bytes = 1 if sketch_cfg.skip_quarantined_sketches else 0
                     for i in benign_ids:
                         peer = peers[i]
-                        nbr_sketches, _, _, _, _ = transport.exchange_sketches(i, peer.neighbors, outgoing_sketches[i])
-                        request_map, est_scores, scr_sec = peer.screen_neighbors(
-                            steps[i], nbr_sketches, agg_cfg, sketch_cfg, r
+                        nbr_sketches, _, _, _, sk_rx_raw = transport.exchange_sketches(
+                            i,
+                            peer.neighbors,
+                            outgoing_sketches[i],
+                            active_recv_neighbors=(sk_recv_sources[i] if sketch_cfg.skip_quarantined_sketches else None),
                         )
-                        benign_screen_results[i] = (request_map, est_scores, scr_sec, nbr_sketches)
+                        request_map, est_scores, scr_sec = peer.screen_neighbors(
+                            steps[i], nbr_sketches, agg_cfg, sketch_cfg, r, round_seed=round_seed
+                        )
+                        sk_rx_total = sk_rx_raw + len(peer.neighbors) * (stage0_bytes + sk_ctrl_bytes + 1)
+                        benign_screen_results[i] = (request_map, est_scores, scr_sec, nbr_sketches, sk_rx_total)
                         all_requests[i] = request_map
-                        serve_maps[i] = peer.build_serve_map(sketch_cfg, r)
+
+                compressed_from: dict[int, dict[int, torch.Tensor]] = {}
+                enc_sec_by_peer: dict[int, float] = {}
+                if quant_cfg.enabled:
+                    for src in range(cfg.n_nodes):
+                        targets = [
+                            dst
+                            for dst in peers[src].neighbors
+                            if ((src not in byzantine_ids) or (dst in active_receivers))
+                            and all_requests[dst].get(src, False)
+                            and serve_maps[src].get(dst, True)
+                        ]
+                        if sketch_cfg.enabled and sketch_cfg.commit_reveal:
+                            compressed_from[src] = {
+                                dst: pre_compressed_from[src][dst]
+                                for dst in targets
+                                if dst in pre_compressed_from[src]
+                            }
+                            peers[src].commit_tx_shadow_updates(targets, outgoing[src], quant_cfg)
+                            enc_sec_by_peer[src] = pre_enc_sec_by_peer.get(src, 0.0)
+                        else:
+                            comp_map, enc_sec = peers[src].compress_for_neighbors(
+                                targets, outgoing[src], quant_cfg, send_both_vectors
+                            )
+                            compressed_from[src] = comp_map
+                            enc_sec_by_peer[src] = enc_sec
 
                 sync_device(device)
                 t_agg0 = time.perf_counter()
                 for i in benign_ids:
                     peer = peers[i]
-                    if sketch_cfg.enabled:
-                        request_map, est_scores, scr_sec, nbr_sketches = benign_screen_results[i]
+                    nbr_commits_i = (
+                        {j: round_commits[j][i] for j in peer.neighbors if i in round_commits[j]}
+                        if round_commits is not None
+                        else None
+                    )
+                    nbr_nonces_i = (
+                        {j: round_nonces[j] for j in peer.neighbors} if round_nonces is not None else None
+                    )
+                    if quant_cfg.enabled:
+                        rx_wire = {j: compressed_from[j][i] for j in peer.neighbors if i in compressed_from[j]}
+                        received, dec_sec = peer.decompress_from_neighbors(rx_wire, quant_cfg, send_both_vectors)
+                        quant_sec_sum += enc_sec_by_peer[i] + dec_sec
+                        payload_bytes_sum += float(sum(int(b.numel()) for b in rx_wire.values()))
+                        if sketch_cfg.enabled:
+                            request_map, est_scores, scr_sec, nbr_sketches, sk_rx_total = benign_screen_results[i]
+                            sketch_bytes_sum += float(sk_rx_total)
+                            refused_ids = sk_refused_by_peer[i] | frozenset(
+                                j
+                                for j in peer.neighbors
+                                if request_map.get(j, False) and not serve_maps[j].get(i, True)
+                            )
+                            res, a_sec = peer.aggregate_received(
+                                steps[i],
+                                received,
+                                agg_cfg,
+                                cfg.attack,
+                                sketch_cfg=sketch_cfg,
+                                neighbor_sketches=nbr_sketches,
+                                est_scores=est_scores,
+                                round_idx=r,
+                                quant_cfg=quant_cfg,
+                                peer_refused_ids=refused_ids,
+                                round_seed=round_seed,
+                                neighbor_commitments=nbr_commits_i,
+                                neighbor_nonces=nbr_nonces_i,
+                                received_wire=rx_wire,
+                            )
+                            sketch_sec_sum += out_sketch_secs[i] + scr_sec
+                            agg_sec_sum += a_sec
+                        else:
+                            res, a_sec = peer.aggregate_received(
+                                steps[i], received, agg_cfg, cfg.attack, quant_cfg=quant_cfg
+                            )
+                            agg_sec_sum += a_sec
+                    elif sketch_cfg.enabled:
+                        request_map, est_scores, scr_sec, nbr_sketches, sk_rx_total = benign_screen_results[i]
                         received, tx_stats = transport.pull_payloads(
                             i,
                             peer.neighbors,
@@ -540,6 +764,8 @@ def run_experiment(
                             peer_allow_send={j: serve_maps[j].get(i, True) for j in peer.neighbors},
                             serve_map=serve_maps[i],
                             peer_wants={j: all_requests[j].get(i, False) for j in peer.neighbors},
+                            sketch_bytes_recv_override=sk_rx_total,
+                            sketch_bytes_sent_override=sk_rx_total,
                         )
                         res, a_sec = peer.aggregate_received(
                             steps[i],
@@ -550,7 +776,10 @@ def run_experiment(
                             neighbor_sketches=nbr_sketches,
                             est_scores=est_scores,
                             round_idx=r,
-                            peer_refused_ids=tx_stats.peer_refused_ids,
+                            peer_refused_ids=(sk_refused_by_peer[i] | tx_stats.peer_refused_ids),
+                            round_seed=round_seed,
+                            neighbor_commitments=nbr_commits_i,
+                            neighbor_nonces=nbr_nonces_i,
                         )
                         sketch_sec_sum += out_sketch_secs[i] + scr_sec
                         agg_sec_sum += a_sec
@@ -585,12 +814,26 @@ def run_experiment(
                     )
                 sync_device(device)
                 n_ben = max(len(benign_ids), 1)
-                agg_sec_per_peer = (agg_sec_sum / n_ben) if sketch_cfg.enabled else ((time.perf_counter() - t_agg0) / n_ben)
+                agg_sec_per_peer = (
+                    (agg_sec_sum / n_ben)
+                    if (sketch_cfg.enabled or quant_cfg.enabled)
+                    else ((time.perf_counter() - t_agg0) / n_ben)
+                )
 
                 if byzantine_ids:
                     if cfg.attack in {"label_flip", "label_flip_all"}:
                         for m in byzantine_ids:
-                            if sketch_cfg.enabled:
+                            if quant_cfg.enabled:
+                                rx_wire_m = {
+                                    j: compressed_from[j][m] for j in peers[m].neighbors if m in compressed_from[j]
+                                }
+                                received_m, _ = peers[m].decompress_from_neighbors(
+                                    rx_wire_m, quant_cfg, send_both_vectors
+                                )
+                                peers[m].aggregate_received(
+                                    steps[m], received_m, agg_cfg, cfg.attack, quant_cfg=quant_cfg
+                                )
+                            elif sketch_cfg.enabled:
                                 received, _ = transport.pull_payloads(
                                     m,
                                     peers[m].neighbors,
@@ -602,11 +845,12 @@ def run_experiment(
                                     serve_map=serve_maps[m],
                                     peer_wants={j: all_requests[j].get(m, False) for j in peers[m].neighbors},
                                 )
+                                peers[m].aggregate_received(steps[m], received, agg_cfg, cfg.attack)
                             else:
                                 received, _ = transport.exchange(
                                     m, peers[m].neighbors, outgoing[m], send_both_vectors=send_both_vectors
                                 )
-                            peers[m].aggregate_received(steps[m], received, agg_cfg, cfg.attack)
+                                peers[m].aggregate_received(steps[m], received, agg_cfg, cfg.attack)
                     else:
                         benign_next_mean = torch.stack([peers[i].model_vec for i in benign_ids], dim=0).mean(dim=0)
                         for m in byzantine_ids:
@@ -621,7 +865,10 @@ def run_experiment(
                     agg_sec_per_peer=agg_sec_per_peer,
                     sketch_sec_per_peer=(sketch_sec_sum / n_ben) if sketch_cfg.enabled else 0.0,
                     sketch_bytes_recv_per_peer=(sketch_bytes_sum / n_ben) if sketch_cfg.enabled else 0.0,
-                    payload_bytes_recv_per_peer=(payload_bytes_sum / n_ben) if sketch_cfg.enabled else 0.0,
+                    payload_bytes_recv_per_peer=(payload_bytes_sum / n_ben)
+                    if (sketch_cfg.enabled or quant_cfg.enabled)
+                    else 0.0,
+                    quant_sec_per_peer=(quant_sec_sum / n_ben) if quant_cfg.enabled else 0.0,
                 )
 
                 do_eval = should_eval(r, cfg.rounds, cfg.eval_every)
@@ -692,11 +939,14 @@ def run_experiment(
             tmp_summary.replace(out_path / "summary.json")
         if cfg.verbose:
             scr = summary["system_metrics"].get("screening_metrics")
+            comp = summary["system_metrics"].get("compression_metrics")
             extra = (
-                f" bw_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
+                f" scr_saved={float(scr['bandwidth_saved_pct']):.1f}% verify_rej={int(scr['verify_rejected_edges'])}"
                 if scr is not None
                 else ""
             )
+            if comp is not None:
+                extra += f" comp={float(comp['compression_ratio']):.2f}x tot_saved={float(comp['total_bandwidth_saved_pct']):.1f}%"
             logger.success(
                 "Finished local run in {:.1f}s: acc={:.2f}% cons={:.2f}% fpr={:.2f}% byz_acc={:.2f}%{} nan={}",
                 float(summary["total_wall_sec"]),

@@ -3,12 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 import queue
 import socket
+import struct
 import threading
 
 import pytest
 import torch
 
 from src.peer import PeerPayload
+from src.quant import QuantConfig, quantize_pack_4bit
 from src.transport import (
     LocalTransport,
     TcpPeerTransport,
@@ -56,6 +58,28 @@ def test_socket_framing_json_tensor_and_eof() -> None:
     finally:
         s_a.close()
         s_b.close()
+
+    # Reject non-4-byte-aligned wire frames and oversized or mismatched frame headers before allocating.
+    s_bad_a, s_bad_b = socket.socketpair()
+    try:
+        s_bad_a.sendall(struct.pack("!Q", 6) + b"\x00" * 6)
+        with pytest.raises(ValueError, match="4-byte aligned"):
+            recv_tensor_frame(s_bad_b)
+    finally:
+        s_bad_a.close()
+        s_bad_b.close()
+
+    s_cap_a, s_cap_b = socket.socketpair()
+    try:
+        s_cap_a.sendall(struct.pack("!Q", 64))
+        with pytest.raises(ValueError, match="exceeds maximum"):
+            recv_json_frame(s_cap_b, max_bytes=16)
+        s_cap_a.sendall(struct.pack("!Q", 12))
+        with pytest.raises(ValueError, match="Expected tensor frame of 16 bytes"):
+            recv_tensor_frame(s_cap_b, expected_bytes=16)
+    finally:
+        s_cap_a.close()
+        s_cap_b.close()
 
 
 def test_tcp_peer_transport_primitives_over_socketpair() -> None:
@@ -349,6 +373,94 @@ def test_tcp_peer_transport_reciprocal_serve_map_socketpair() -> None:
     assert rx2 == {} and st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == 0
 
 
+def test_tcp_peer_transport_quant_exchange_and_screening_socketpair() -> None:
+    param_count = 128
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64)
+    q_vec_bytes = q_cfg.wire_bytes(param_count)
+    sketch_shape = (5, 16)
+    sketch_elems = sketch_shape[0] * sketch_shape[1]
+    sketch_bytes = sketch_elems * 4
+
+    transports = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={0: [1, 2], 1: [0, 2], 2: [0, 1]},
+        param_count=param_count,
+        device=torch.device("cpu"),
+        send_both_vectors=False,
+        sketch_elems=sketch_elems,
+        quant_wire_bytes_per_vec=q_vec_bytes,
+    )
+    assert transports[0].wire_bytes_per_neighbor == q_vec_bytes
+
+    torch.manual_seed(7)
+    wires = {
+        r: quantize_pack_4bit(torch.randn(param_count) * (r + 1), q_cfg)[0]
+        for r in range(3)
+    }
+    sketches = {r: torch.full(sketch_shape, float(r + 1)) for r in range(3)}
+    requests = {0: {1: True, 2: False}, 1: {0: True, 2: False}, 2: {0: True, 1: True}}
+    serve_maps: dict[int, dict[int, bool] | None] = {
+        0: {1: True, 2: False},
+        1: {0: True, 2: False},
+        2: None,
+    }
+    res_scr: list[tuple[dict[int, torch.Tensor], object] | None] = [None] * 3
+    res_full: list[tuple[dict[int, torch.Tensor], object] | None] = [None] * 3
+    errors: list[BaseException] = []
+
+    def _worker(r: int) -> None:
+        try:
+            tr = transports[r]
+            _, d2h, net, h2d, _ = tr.exchange_sketches(r, tr.neighbors, sketches[r])
+            send_t, recv_s, net_ctrl, refused = tr.negotiate_pull(
+                tr.neighbors, requests[r], serve_map=serve_maps[r]
+            )
+            comp_send = {j: wires[r] for j in send_t}
+            res_scr[r] = tr.exchange_compressed(
+                send_t,
+                recv_s,
+                comp_send,
+                sketch_d2h_sec=d2h,
+                sketch_net_sec=net + net_ctrl,
+                sketch_h2d_sec=h2d,
+                sketch_bytes_per_nbr=sketch_bytes,
+                peer_refused_ids=refused,
+            )
+            comp_all = {j: wires[r] for j in tr.neighbors}
+            res_full[r] = tr.exchange_compressed(tr.neighbors, tr.neighbors, comp_all)
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_worker, args=(r,)) for r in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+    finally:
+        for tr in transports:
+            tr.close()
+
+    assert not errors, f"Quant socketpair errors: {errors}"
+    rx0, st0 = res_scr[0]  # type: ignore[misc]
+    rx1, st1 = res_scr[1]  # type: ignore[misc]
+    rx2, st2 = res_scr[2]  # type: ignore[misc]
+    assert list(rx0.keys()) == [1] and torch.equal(rx0[1], wires[1])
+    assert list(rx1.keys()) == [0] and torch.equal(rx1[0], wires[0])
+    assert rx2 == {} and st2.payload_bytes_recv == 0 and st2.payload_bytes_sent == 0
+    assert st0.peer_refused_ids == frozenset()
+    assert st2.peer_refused_ids == frozenset({0, 1})
+    assert st0.payload_bytes_sent == q_vec_bytes and st0.payload_bytes_recv == q_vec_bytes
+    assert st1.sketch_bytes_recv == 2 * (sketch_bytes + 1)
+
+    for r in range(3):
+        rf, sf = res_full[r]  # type: ignore[misc]
+        assert set(rf.keys()) == set(transports[r].neighbors)
+        for j in transports[r].neighbors:
+            assert torch.equal(rf[j], wires[j])
+        assert sf.sketch_bytes_recv == 0
+        assert sf.payload_bytes_recv == 2 * q_vec_bytes
+
+
 def test_tcp_peer_transport_connect_tcp_and_failure_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     import _socket
 
@@ -477,6 +589,50 @@ def test_tcp_peer_transport_connect_tcp_and_failure_cleanup(monkeypatch: pytest.
     tr1.close()
     assert out_rx[0] is not None and torch.equal(out_rx[0][1].post_model, torch.full((4,), 2.0))
     assert out_rx[1] is not None and torch.equal(out_rx[1][0].post_model, torch.ones(4))
+
+    # Stray connection with an unexpected rank is rejected without breaking the real 2-peer mesh.
+    peers_stray = [{"ip": "127.0.0.1", "port": 29710}, {"ip": "127.0.0.1", "port": 29711}]
+    stray_transports: list[TcpPeerTransport | None] = [None, None]
+    stray_errors: list[BaseException] = []
+
+    def _connect_stray(r: int) -> None:
+        try:
+            stray_transports[r] = TcpPeerTransport.connect_tcp(
+                rank=r,
+                world_size=2,
+                neighbors=[1 - r],
+                param_count=4,
+                device=torch.device("cpu"),
+                peers=peers_stray,
+                send_both_vectors=False,
+                timeout_sec=2.0,
+            )
+        except BaseException as exc:
+            stray_errors.append(exc)
+
+    def _send_stray() -> None:
+        for _ in range(40):
+            s = _FakeTcpSocket()
+            try:
+                s.connect(("127.0.0.1", 29710))
+                s.sendall(struct.pack("!BI", 0, 99))
+                s.close()
+                return
+            except OSError:
+                continue
+
+    t_s0 = threading.Thread(target=_connect_stray, args=(0,))
+    t_stray = threading.Thread(target=_send_stray)
+    t_s1 = threading.Thread(target=_connect_stray, args=(1,))
+    t_s0.start()
+    t_stray.start()
+    t_s1.start()
+    for t in (t_s0, t_stray, t_s1):
+        t.join(timeout=5.0)
+    assert not stray_errors
+    assert stray_transports[0] is not None and stray_transports[1] is not None
+    stray_transports[0].close()
+    stray_transports[1].close()
 
     # Failure during dial closes the listening socket cleanly and leaves no listener active.
     before_count = len(created_listeners)

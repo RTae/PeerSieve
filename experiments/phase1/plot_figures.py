@@ -144,10 +144,15 @@ def plot_attack_accuracy(
     short_labels = ["No Attack\n(0% Byz)", "Label Flip\n($E_b=2$)", "Model Poison\n($\\lambda=10$)", "Random Noise\n($\\sigma=0.5$)"]
     x = np.arange(len(fr.ATTACK_ORDER), dtype=float)
     w = 0.34
-    peer_m = [float(rows_idx[("random", a, 30, "tg_stab")]["acc_mean"]) for a in fr.ATTACK_ORDER]
-    peer_s = [float(rows_idx[("random", a, 30, "tg_stab")]["acc_std"]) for a in fr.ATTACK_ORDER]
-    cons_m = [float(rows_idx[("random", a, 30, "tg_stab")]["cons_mean"]) for a in fr.ATTACK_ORDER]
-    cons_s = [float(rows_idx[("random", a, 30, "tg_stab")]["cons_std"]) for a in fr.ATTACK_ORDER]
+    def _attack_row(atk: str) -> dict[str, object]:
+        if atk == "none" and ("random", "none", 0, "tg_stab") in rows_idx:
+            return rows_idx[("random", "none", 0, "tg_stab")]
+        return rows_idx[("random", atk, 30, "tg_stab")]
+
+    peer_m = [float(_attack_row(a)["acc_mean"]) for a in fr.ATTACK_ORDER]
+    peer_s = [float(_attack_row(a)["acc_std"]) for a in fr.ATTACK_ORDER]
+    cons_m = [float(_attack_row(a)["cons_mean"]) for a in fr.ATTACK_ORDER]
+    cons_s = [float(_attack_row(a)["cons_std"]) for a in fr.ATTACK_ORDER]
 
     logger.info("Fig. 1(b) TrustGraph-DFL Per-Peer vs. Consensus Accuracy (%)")
     for a, pm, ps, cm, cs in zip(fr.ATTACK_ORDER, peer_m, peer_s, cons_m, cons_s):

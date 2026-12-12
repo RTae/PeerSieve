@@ -36,6 +36,30 @@ def test_method_label_and_mean_std_formatting() -> None:
     assert _format_mean_std(91.234, 0.5, seeds=1) == "91.23"
     assert _format_mean_std(91.234, 0.5, seeds=3) == "91.23 ± 0.50"
 
+    base_p2 = {
+        "aggregator": "trustgraph",
+        "val_grad_sign": "descent",
+        "trustgraph_clip_norm": True,
+        "trustgraph_clip_mode": "model",
+        "trustgraph_delta_mode": "receiver",
+        "sketch_enabled": True,
+        "sketch_verify": True,
+        "quant_enabled": True,
+        "quant_bits": 4,
+        "attack": "model_poison",
+        "rounds": 25,
+        "lr": 0.02,
+        "poison_lambda": 20.0,
+        "sketch_verify_tol": 0.05,
+        "quant_verify_tol_floor": 0.1,
+    }
+    lbl_custom = method_label(base_p2)
+    assert "vt=0.05" in lbl_custom
+    assert "qvt=0.1" in lbl_custom
+    assert "[r=25,lr=0.02,lam=20]" in lbl_custom
+    lbl_none = method_label({**base_p2, "attack": "none", "poison_lambda": 20.0})
+    assert "lam=" not in lbl_none
+
 
 def test_summarize_directory_deduplicates_and_counts_nans(tmp_path: Path) -> None:
     def _write_summary(rel: str, seed: int, acc: float, cons: float, fpr: float, nan_flag: bool) -> None:
@@ -135,3 +159,75 @@ def test_summarize_separates_nodes_erp_and_quarantine(tmp_path: Path) -> None:
         )
     rows = summarize_directory(tmp_path)
     assert len(rows) == 4
+
+
+def test_summarize_separates_training_overrides_normalizes_none_byz_and_uses_phase2_wire(tmp_path: Path) -> None:
+    variants = [
+        ("rn_sig05", {"attack": "random_noise", "noise_sigma": 0.5, "byzantine_frac": 0.3}),
+        ("rn_sig10", {"attack": "random_noise", "noise_sigma": 1.0, "byzantine_frac": 0.3}),
+        ("aug_on", {"attack": "model_poison", "augment": True, "byzantine_frac": 0.3}),
+        ("aug_off", {"attack": "model_poison", "augment": False, "byzantine_frac": 0.3}),
+        ("cos_sched", {"attack": "model_poison", "lr_schedule": "cosine", "byzantine_frac": 0.3}),
+        ("ep2", {"attack": "model_poison", "local_epochs": 2, "byzantine_frac": 0.3}),
+        ("cf1", {"attack": "model_poison", "trustgraph_clip_norm": True, "trustgraph_clip_mode": "model", "trustgraph_clip_factor": 1.0, "byzantine_frac": 0.3}),
+        ("none_byz30", {"attack": "none", "byzantine_frac": 0.3}),
+    ]
+    for name, extra in variants:
+        p = tmp_path / name / "summary.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            json.dumps(
+                {
+                    "config": {
+                        "model_name": "cnn2x2",
+                        "topology": "random",
+                        "aggregator": "trustgraph",
+                        "val_grad_sign": "descent",
+                        "seed": 42,
+                        **extra,
+                    },
+                    "final_benign_test_acc_mean": 0.9,
+                    "final_consensus_test_acc": 0.91,
+                    "fpr_cumulative": 0.05,
+                    "byz_accept_cumulative": 0.0,
+                    "mean_benign_score": 0.1,
+                    "mean_byz_score": None,
+                    "had_nan": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+    rows = summarize_directory(tmp_path)
+    assert len(rows) == len(variants)
+    none_row = next(r for r in rows if r.attack == "none")
+    assert none_row.byz_pct == 0
+
+    # System summary uses actual compressed wire traffic for Phase 2 quantized runs.
+    q_dir = tmp_path / "phase2_q4"
+    run_experiment(
+        ExperimentConfig(
+            dataset="synthetic",
+            n_nodes=4,
+            samples_per_node=40,
+            rounds=2,
+            model_name="cnn2x2",
+            topology="ring",
+            byzantine_frac=0.0,
+            attack="none",
+            trustgraph_delta_mode="receiver",
+            quant_enabled=True,
+            quant_block_size=64,
+            device="cpu",
+            eval_every=2,
+            seed=7,
+            output_dir=str(q_dir / "seed_7"),
+            verbose=False,
+        )
+    )
+    sys_rows = summarize_system_directory(q_dir)
+    assert len(sys_rows) == 1
+    saved = json.loads((q_dir / "seed_7" / "summary.json").read_text(encoding="utf-8"))
+    actual_mb = float(saved["system_metrics"]["compression_metrics"]["wire_mb_per_peer_round_actual"])
+    fp32_mb = float(saved["system_metrics"]["rx_mb_per_peer_round"])
+    assert math.isclose(sys_rows[0].rx_mb, actual_mb, abs_tol=1e-4)
+    assert sys_rows[0].rx_mb < fp32_mb / 5.0

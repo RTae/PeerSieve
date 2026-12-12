@@ -15,8 +15,12 @@ import torch
 
 from src.logging_utils import get_logger
 from src.peer import PeerPayload, sync_device
+from src.sketch import COMMIT_BYTES, NONCE_BYTES, derive_revealed_round_seed
 
 logger = get_logger()
+
+MAX_JSON_FRAME_BYTES: int = 16 * 1024 * 1024
+MAX_TENSOR_FRAME_BYTES: int = 1024 * 1024 * 1024
 
 
 @dataclass
@@ -76,6 +80,7 @@ class LocalTransport:
         peer_id: int,
         neighbors: list[int],
         sketch: torch.Tensor,
+        active_recv_neighbors: list[int] | None = None,
     ) -> tuple[dict[int, torch.Tensor], float, float, float, int]:
         """Look up neighbor CountSketches staged for Stage 1 screening.
 
@@ -83,11 +88,14 @@ class LocalTransport:
             peer_id: Local peer ID.
             neighbors: Adjacent neighbor IDs to fetch sketches from.
             sketch: Outgoing CountSketch tensor for peer_id.
+            active_recv_neighbors: Optional subset of neighbors whose sketches are transferred
+                (when skipping OPEN-quarantined edges).
 
         Returns:
             Tuple of (neighbor_sketches, d2h_sec, net_sec, h2d_sec, sketch_bytes_recv).
         """
-        received = {j: self._round_sketches[j] for j in neighbors}
+        recv_list = neighbors if active_recv_neighbors is None else active_recv_neighbors
+        received = {j: self._round_sketches[j] for j in recv_list}
         sketch_bytes = sum(int(s.numel()) * 4 for s in received.values())
         return received, 0.0, 0.0, 0.0, sketch_bytes
 
@@ -102,6 +110,8 @@ class LocalTransport:
         peer_allow_send: dict[int, bool] | None = None,
         serve_map: dict[int, bool] | None = None,
         peer_wants: dict[int, bool] | None = None,
+        sketch_bytes_recv_override: int | None = None,
+        sketch_bytes_sent_override: int | None = None,
     ) -> tuple[dict[int, PeerPayload], TransportStats]:
         """Fetch only requested neighbor payloads and count selective wire bytes.
 
@@ -115,6 +125,8 @@ class LocalTransport:
             peer_allow_send: Optional map indicating whether each neighbor agrees to upload to peer_id.
             serve_map: Optional map indicating whether peer_id agrees to upload to each neighbor.
             peer_wants: Optional map indicating whether each neighbor requested peer_id's payload.
+            sketch_bytes_recv_override: Optional exact Stage 0+1+2 received control/sketch bytes.
+            sketch_bytes_sent_override: Optional exact Stage 0+1+2 sent control/sketch bytes.
 
         Returns:
             Tuple of (received payloads for accepted neighbors, TransportStats).
@@ -133,7 +145,9 @@ class LocalTransport:
             and not bool(peer_allow_send.get(j, True))
         )
         vec_mult = 2 if send_both_vectors else 1
-        sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
+        default_sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
+        sk_recv = default_sk_bytes if sketch_bytes_recv_override is None else sketch_bytes_recv_override
+        sk_sent = default_sk_bytes if sketch_bytes_sent_override is None else sketch_bytes_sent_override
         pl_recv = sum(p.payload_bytes() * vec_mult for p in received.values())
         if serve_map is not None and peer_wants is not None:
             sent_count = sum(1 for j in neighbors if bool(peer_wants.get(j, False)) and bool(serve_map.get(j, True)))
@@ -143,10 +157,10 @@ class LocalTransport:
             sent_count = len(received)
         pl_sent = payload.payload_bytes() * vec_mult * sent_count
         return received, TransportStats(
-            bytes_sent=sk_bytes + pl_sent,
-            bytes_recv=sk_bytes + pl_recv,
-            sketch_bytes_sent=sk_bytes,
-            sketch_bytes_recv=sk_bytes,
+            bytes_sent=sk_sent + pl_sent,
+            bytes_recv=sk_recv + pl_recv,
+            sketch_bytes_sent=sk_sent,
+            sketch_bytes_recv=sk_recv,
             payload_bytes_sent=pl_sent,
             payload_bytes_recv=pl_recv,
             peer_refused_ids=refused,
@@ -280,11 +294,12 @@ def send_json_frame(conn: socket.socket, obj: dict[str, object]) -> None:
     conn.sendall(raw)
 
 
-def recv_json_frame(conn: socket.socket) -> dict[str, object]:
+def recv_json_frame(conn: socket.socket, max_bytes: int = MAX_JSON_FRAME_BYTES) -> dict[str, object]:
     """Receive a length-prefixed UTF-8 JSON object from a connected socket.
 
     Args:
         conn: Connected stream socket.
+        max_bytes: Maximum allowed UTF-8 frame length in bytes.
 
     Returns:
         Decoded dictionary parsed from JSON.
@@ -292,6 +307,8 @@ def recv_json_frame(conn: socket.socket) -> dict[str, object]:
     hdr = bytearray(8)
     recv_exact(conn, memoryview(hdr))
     length = struct.unpack("!Q", hdr)[0]
+    if length > max_bytes:
+        raise ValueError(f"JSON frame length {length} exceeds maximum {max_bytes} bytes.")
     body = bytearray(length)
     recv_exact(conn, memoryview(body))
     return json.loads(body.decode("utf-8"))
@@ -313,11 +330,17 @@ def send_tensor_frame(conn: socket.socket, tensor: torch.Tensor) -> None:
     conn.sendall(raw)
 
 
-def recv_tensor_frame(conn: socket.socket) -> torch.Tensor:
+def recv_tensor_frame(
+    conn: socket.socket,
+    expected_bytes: int | None = None,
+    max_bytes: int = MAX_TENSOR_FRAME_BYTES,
+) -> torch.Tensor:
     """Receive a length-prefixed 1D FP32 CPU tensor from a connected socket.
 
     Args:
         conn: Connected stream socket.
+        expected_bytes: Optional exact expected byte count for the tensor payload.
+        max_bytes: Maximum allowed frame length in bytes.
 
     Returns:
         1D FP32 CPU tensor reconstructed from incoming wire bytes.
@@ -325,6 +348,12 @@ def recv_tensor_frame(conn: socket.socket) -> torch.Tensor:
     hdr = bytearray(8)
     recv_exact(conn, memoryview(hdr))
     n_bytes = struct.unpack("!Q", hdr)[0]
+    if n_bytes % 4 != 0:
+        raise ValueError(f"Expected 4-byte aligned tensor frame, got {n_bytes} bytes.")
+    if expected_bytes is not None and n_bytes != expected_bytes:
+        raise ValueError(f"Expected tensor frame of {expected_bytes} bytes, got {n_bytes} bytes.")
+    if n_bytes > max_bytes:
+        raise ValueError(f"Tensor frame length {n_bytes} exceeds maximum {max_bytes} bytes.")
     out = torch.empty(n_bytes // 4, dtype=torch.float32)
     recv_exact(conn, memoryview(out.view(torch.uint8).numpy()))
     return out
@@ -346,6 +375,7 @@ class TcpPeerTransport:
         ctrl_recv: dict[int, socket.socket],
         send_both_vectors: bool = True,
         sketch_elems: int = 0,
+        quant_wire_bytes_per_vec: int = 0,
     ) -> None:
         """Bind connected neighbor and control sockets and allocate host staging buffers.
 
@@ -361,6 +391,7 @@ class TcpPeerTransport:
             ctrl_recv: Incoming rank-0 control sockets keyed by peer ID.
             send_both_vectors: True to transmit post_model and update; False for post_model only.
             sketch_elems: Number of FP32 scalars per outgoing CountSketch (0 disables sketch buffers).
+            quant_wire_bytes_per_vec: Compressed byte size per vector (0 allocates FP32 buffers).
 
         Returns:
             None.
@@ -376,19 +407,43 @@ class TcpPeerTransport:
         self.ctrl_recv = ctrl_recv
         self.send_both_vectors = send_both_vectors
         self.sketch_elems = sketch_elems
+        self.quant_wire_bytes_per_vec = quant_wire_bytes_per_vec
 
         vec_mult = 2 if send_both_vectors else 1
         pin = device.type == "cuda"
-        self._send_host = torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
-        self._recv_hosts: dict[int, torch.Tensor] = {
-            nbr: torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
-            for nbr in self.neighbors
-        }
-        self._send_view = memoryview(self._send_host.view(torch.uint8).numpy())
-        self._recv_views = {
-            nbr: memoryview(buf.view(torch.uint8).numpy())
-            for nbr, buf in self._recv_hosts.items()
-        }
+        if quant_wire_bytes_per_vec > 0:
+            q_bytes = quant_wire_bytes_per_vec * vec_mult
+            self._send_host: torch.Tensor | None = None
+            self._recv_hosts: dict[int, torch.Tensor] = {}
+            self._send_view: memoryview | None = None
+            self._recv_views: dict[int, memoryview] = {}
+            self._q_send_hosts: dict[int, torch.Tensor] = {
+                nbr: torch.empty(q_bytes, dtype=torch.uint8, pin_memory=pin) for nbr in self.neighbors
+            }
+            self._q_recv_hosts: dict[int, torch.Tensor] = {
+                nbr: torch.empty(q_bytes, dtype=torch.uint8, pin_memory=pin) for nbr in self.neighbors
+            }
+            self._q_send_views: dict[int, memoryview] = {
+                nbr: memoryview(buf.numpy()) for nbr, buf in self._q_send_hosts.items()
+            }
+            self._q_recv_views: dict[int, memoryview] = {
+                nbr: memoryview(buf.numpy()) for nbr, buf in self._q_recv_hosts.items()
+            }
+        else:
+            self._send_host = torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
+            self._recv_hosts = {
+                nbr: torch.empty(param_count * vec_mult, dtype=torch.float32, pin_memory=pin)
+                for nbr in self.neighbors
+            }
+            self._send_view = memoryview(self._send_host.view(torch.uint8).numpy())
+            self._recv_views = {
+                nbr: memoryview(buf.view(torch.uint8).numpy())
+                for nbr, buf in self._recv_hosts.items()
+            }
+            self._q_send_hosts = {}
+            self._q_recv_hosts = {}
+            self._q_send_views = {}
+            self._q_recv_views = {}
         if sketch_elems > 0:
             self._sketch_send_host: torch.Tensor | None = torch.empty(
                 sketch_elems, dtype=torch.float32, pin_memory=pin
@@ -415,6 +470,9 @@ class TcpPeerTransport:
         Returns:
             Wire payload size in bytes for one directed neighbor transfer.
         """
+        if self.quant_wire_bytes_per_vec > 0:
+            return self.quant_wire_bytes_per_vec * (2 if self.send_both_vectors else 1)
+        assert self._send_view is not None
         return len(self._send_view)
 
     @classmethod
@@ -429,6 +487,7 @@ class TcpPeerTransport:
         send_both_vectors: bool = True,
         timeout_sec: float = 90.0,
         sketch_elems: int = 0,
+        quant_wire_bytes_per_vec: int = 0,
     ) -> TcpPeerTransport:
         """Establish topology-scoped data sockets and rank-0 control sockets over TCP.
 
@@ -442,6 +501,7 @@ class TcpPeerTransport:
             send_both_vectors: True to send post_model and update; False for post_model only.
             timeout_sec: Handshake and socket timeout in seconds.
             sketch_elems: Number of FP32 scalars per CountSketch (0 disables sketch buffers).
+            quant_wire_bytes_per_vec: Compressed byte size per vector (0 disables quant buffers).
 
         Returns:
             Connected TcpPeerTransport ready for round exchanges and barriers.
@@ -484,13 +544,20 @@ class TcpPeerTransport:
                     conn.settimeout(timeout_sec)
                     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     hdr = bytearray(5)
-                    recv_exact(conn, memoryview(hdr))
+                    try:
+                        recv_exact(conn, memoryview(hdr))
+                    except OSError:
+                        conn.close()
+                        continue
                     kind, src_rank = struct.unpack("!BI", hdr)
-                    if kind == 0:
+                    if kind == 0 and src_rank in expected_in_data and src_rank not in recv_conns:
                         recv_conns[src_rank] = conn
-                    else:
+                        accepted += 1
+                    elif kind == 1 and src_rank in expected_in_ctrl and src_rank not in ctrl_recv:
                         ctrl_recv[src_rank] = conn
-                    accepted += 1
+                        accepted += 1
+                    else:
+                        conn.close()
             except BaseException as exc:
                 if not stop_accept.is_set():
                     accept_errors.append(exc)
@@ -575,6 +642,7 @@ class TcpPeerTransport:
             ctrl_recv=ctrl_recv,
             send_both_vectors=send_both_vectors,
             sketch_elems=sketch_elems,
+            quant_wire_bytes_per_vec=quant_wire_bytes_per_vec,
         )
 
     @classmethod
@@ -585,6 +653,7 @@ class TcpPeerTransport:
         device: torch.device,
         send_both_vectors: bool = True,
         sketch_elems: int = 0,
+        quant_wire_bytes_per_vec: int = 0,
     ) -> list[TcpPeerTransport]:
         """Build an offline group of TcpPeerTransports backed by Unix socketpairs for tests.
 
@@ -594,6 +663,7 @@ class TcpPeerTransport:
             device: Compute device for the test peers.
             send_both_vectors: True to send post_model and update; False for post_model only.
             sketch_elems: Number of FP32 scalars per CountSketch (0 disables sketch buffers).
+            quant_wire_bytes_per_vec: Compressed byte size per vector (0 allocates FP32 buffers).
 
         Returns:
             List of connected TcpPeerTransport instances, indexed by rank.
@@ -630,6 +700,7 @@ class TcpPeerTransport:
                 ctrl_recv=ctrl_recv_maps[r],
                 send_both_vectors=send_both_vectors,
                 sketch_elems=sketch_elems,
+                quant_wire_bytes_per_vec=quant_wire_bytes_per_vec,
             )
             for r in range(world_size)
         ]
@@ -678,8 +749,9 @@ class TcpPeerTransport:
         """
         if self.rank == 0:
             out = [local_tensor.detach().float().cpu()]
+            expected = self.param_count * 4
             for src in range(1, self.world_size):
-                out.append(recv_tensor_frame(self.ctrl_recv[src]))
+                out.append(recv_tensor_frame(self.ctrl_recv[src], expected_bytes=expected))
             return out
         send_tensor_frame(self.ctrl_send[0], local_tensor)
         return None
@@ -750,6 +822,8 @@ class TcpPeerTransport:
         Returns:
             Synchronized device-to-host staging duration in seconds.
         """
+        if self._send_host is None:
+            raise RuntimeError("TcpPeerTransport FP32 send buffer is not allocated when quant_wire_bytes_per_vec > 0.")
         sync_device(self.device)
         t_d2h0 = time.perf_counter()
         if self.send_both_vectors:
@@ -784,79 +858,149 @@ class TcpPeerTransport:
         sync_device(self.device)
         return received, time.perf_counter() - t_h2d0
 
+    def commit_reveal_round(
+        self,
+        neighbors: list[int],
+        commits_to_neighbors: dict[int, bytes],
+        local_nonce: bytes,
+        base_seed: int,
+        round_idx: int,
+    ) -> tuple[dict[int, bytes], dict[int, bytes], int, float]:
+        """Run Stage 0 commit-then-reveal over neighbor and control sockets to derive an unpredictable seed.
+
+        Phase 0a exchanges 32-byte SHA-256 payload commitments with every neighbor followed by a barrier
+        so every peer locks in its payload before any nonce is disclosed. Phase 0b reveals 32-byte nonces
+        across neighbors and derives the shared 64-bit round hash seed from all peer nonces.
+
+        Args:
+            neighbors: Graph neighbor IDs for this peer.
+            commits_to_neighbors: Map of neighbor ID to 32-byte SHA-256 commitment digest.
+            local_nonce: 32-byte random nonce generated by this peer for round_idx.
+            base_seed: Base CountSketch seed.
+            round_idx: Zero-based round index.
+
+        Returns:
+            Tuple of (neighbor_commits, neighbor_nonces, revealed_round_seed, net_commit_sec).
+        """
+        if len(local_nonce) != NONCE_BYTES:
+            raise ValueError(f"Expected {NONCE_BYTES}-byte local_nonce, got {len(local_nonce)}.")
+
+        t0 = time.perf_counter()
+        # Phase 0a: lock in 32-byte SHA-256 commitments before revealing any nonces.
+        commit_recv_bufs = {j: bytearray(COMMIT_BYTES) for j in neighbors}
+        commit_send_tasks = [
+            (self.send_conns[j], commits_to_neighbors.get(j, bytes(COMMIT_BYTES))) for j in neighbors
+        ]
+        commit_recv_tasks = [(self.recv_conns[j], memoryview(commit_recv_bufs[j])) for j in neighbors]
+        self._run_socket_transfers(commit_send_tasks, commit_recv_tasks)
+        self.barrier()
+
+        # Phase 0b: reveal 32-byte nonces over neighbor links and collect all world nonces for shared seed.
+        nonce_recv_bufs = {j: bytearray(NONCE_BYTES) for j in neighbors}
+        nonce_send_tasks = [(self.send_conns[j], local_nonce) for j in neighbors]
+        nonce_recv_tasks = [(self.recv_conns[j], memoryview(nonce_recv_bufs[j])) for j in neighbors]
+        self._run_socket_transfers(nonce_send_tasks, nonce_recv_tasks)
+        nbr_commits = {j: bytes(commit_recv_bufs[j]) for j in neighbors}
+        nbr_nonces = {j: bytes(nonce_recv_bufs[j]) for j in neighbors}
+
+        # Aggregate all world_size nonces via rank-0 control channel and broadcast all nonces back
+        # so every peer verifies its neighbors' nonces and computes round_seed locally.
+        if self.rank == 0:
+            all_nonces_blob = bytearray(self.world_size * NONCE_BYTES)
+            all_nonces_blob[:NONCE_BYTES] = local_nonce
+            mv_all = memoryview(all_nonces_blob)
+            for src in range(1, self.world_size):
+                recv_exact(self.ctrl_recv[src], mv_all[src * NONCE_BYTES : (src + 1) * NONCE_BYTES])
+            for dst in range(1, self.world_size):
+                self.ctrl_send[dst].sendall(all_nonces_blob)
+        else:
+            self.ctrl_send[0].sendall(local_nonce)
+            all_nonces_blob = bytearray(self.world_size * NONCE_BYTES)
+            recv_exact(self.ctrl_recv[0], memoryview(all_nonces_blob))
+
+        all_nonces = {
+            pid: bytes(all_nonces_blob[pid * NONCE_BYTES : (pid + 1) * NONCE_BYTES])
+            for pid in range(self.world_size)
+        }
+        for j in neighbors:
+            if all_nonces[j] != nbr_nonces[j]:
+                raise RuntimeError(f"Rank {self.rank} observed mismatched revealed nonce from neighbor {j}.")
+        round_seed = derive_revealed_round_seed(base_seed, round_idx, all_nonces)
+        return nbr_commits, nbr_nonces, round_seed, time.perf_counter() - t0
+
     def exchange_sketches(
         self,
         peer_id: int,
         neighbors: list[int],
         sketch: torch.Tensor,
+        send_targets: list[int] | None = None,
+        recv_sources: list[int] | None = None,
     ) -> tuple[dict[int, torch.Tensor], float, float, float, int]:
-        """Exchange fixed-size CountSketch advertisements with all neighbors (Stage 1).
+        """Exchange fixed-size CountSketch advertisements along active (non-quarantined) edges (Stage 1).
 
         Args:
             peer_id: Local peer rank.
             neighbors: Graph neighbor IDs for this peer.
             sketch: Outgoing FP32 CountSketch tensor of shape (rows, width).
+            send_targets: Optional subset of neighbors to upload sketches to (defaults to all neighbors).
+            recv_sources: Optional subset of neighbors to download sketches from (defaults to all neighbors).
 
         Returns:
             Tuple of (neighbor_sketches, d2h_sec, net_sketch_sec, h2d_sec, sketch_bytes_recv).
         """
         if self.sketch_elems <= 0 or self._sketch_send_host is None or self._sketch_send_view is None:
             raise RuntimeError("TcpPeerTransport was initialized with sketch_elems=0.")
+        tx_list = neighbors if send_targets is None else send_targets
+        rx_list = neighbors if recv_sources is None else recv_sources
         sketch_shape = sketch.shape
-        sync_device(self.device)
-        t_d2h0 = time.perf_counter()
-        self._sketch_send_host.copy_(sketch.detach().reshape(-1).float(), non_blocking=False)
-        sync_device(self.device)
-        d2h_sec = time.perf_counter() - t_d2h0
+
+        d2h_sec = 0.0
+        if tx_list:
+            sync_device(self.device)
+            t_d2h0 = time.perf_counter()
+            self._sketch_send_host.copy_(sketch.detach().reshape(-1).float(), non_blocking=False)
+            sync_device(self.device)
+            d2h_sec = time.perf_counter() - t_d2h0
 
         self.barrier()
         t_net0 = time.perf_counter()
-        send_tasks = [(self.send_conns[j], self._sketch_send_view) for j in neighbors]
-        recv_tasks = [(self.recv_conns[j], self._sketch_recv_views[j]) for j in neighbors]
-        self._run_socket_transfers(send_tasks, recv_tasks)
+        if tx_list or rx_list:
+            send_tasks = [(self.send_conns[j], self._sketch_send_view) for j in tx_list]
+            recv_tasks = [(self.recv_conns[j], self._sketch_recv_views[j]) for j in rx_list]
+            self._run_socket_transfers(send_tasks, recv_tasks)
         net_sketch_sec = time.perf_counter() - t_net0
 
-        sync_device(self.device)
-        t_h2d0 = time.perf_counter()
-        neighbor_sketches = {
-            j: self._sketch_recv_hosts[j].to(self.device, copy=True, non_blocking=False).view(sketch_shape)
-            for j in neighbors
-        }
-        sync_device(self.device)
-        h2d_sec = time.perf_counter() - t_h2d0
+        h2d_sec = 0.0
+        neighbor_sketches: dict[int, torch.Tensor] = {}
+        if rx_list:
+            sync_device(self.device)
+            t_h2d0 = time.perf_counter()
+            neighbor_sketches = {
+                j: self._sketch_recv_hosts[j].to(self.device, copy=True, non_blocking=False).view(sketch_shape)
+                for j in rx_list
+            }
+            sync_device(self.device)
+            h2d_sec = time.perf_counter() - t_h2d0
 
-        sketch_bytes = len(self._sketch_send_view) * len(neighbors)
+        sketch_bytes = len(self._sketch_send_view) * len(rx_list)
         return neighbor_sketches, d2h_sec, net_sketch_sec, h2d_sec, sketch_bytes
 
-    def pull_payloads(
+    def negotiate_pull(
         self,
-        peer_id: int,
         neighbors: list[int],
-        payload: PeerPayload,
         request_map: dict[int, bool],
-        sketch_d2h_sec: float = 0.0,
-        sketch_net_sec: float = 0.0,
-        sketch_h2d_sec: float = 0.0,
-        sketch_bytes_per_nbr: int = 0,
         serve_map: dict[int, bool] | None = None,
-    ) -> tuple[dict[int, PeerPayload], TransportStats]:
-        """Exchange 1-byte pull/serve decisions and transfer payloads along mutually enabled edges.
+    ) -> tuple[list[int], list[int], float, frozenset[int]]:
+        """Exchange 1-byte pull/serve bits and return mutually enabled send/recv neighbor lists.
 
         Args:
-            peer_id: Local peer rank.
             neighbors: Graph neighbor IDs for this peer.
-            payload: Outgoing PeerPayload on device (staged only if at least one neighbor receives it).
-            request_map: Map of neighbor ID to True (pull) or False (skip).
-            sketch_d2h_sec: Stage 1 D2H staging time in seconds.
-            sketch_net_sec: Stage 1 TCP sketch exchange time in seconds.
-            sketch_h2d_sec: Stage 1 H2D copy time in seconds.
-            sketch_bytes_per_nbr: CountSketch byte size per neighbor from Stage 1.
+            request_map: Map of neighbor ID to True (want to receive) or False (skip).
             serve_map: Optional map of neighbor ID to whether peer_id agrees to upload to it.
 
         Returns:
-            Tuple of (received PeerPayloads for mutually enabled edges, TransportStats).
+            Tuple of (send_targets, recv_sources, net_ctrl_sec, peer_refused_ids).
         """
-        # Stage 2: pack 2 control bits (bit 0 = want_recv, bit 1 = will_send) per neighbor socket.
         will_send_map = {
             j: (True if serve_map is None else bool(serve_map.get(j, True)))
             for j in neighbors
@@ -872,14 +1016,51 @@ class TcpPeerTransport:
         dec_recv_tasks = [(self.recv_conns[j], memoryview(dec_recv_bufs[j])) for j in neighbors]
         t_dec0 = time.perf_counter()
         self._run_socket_transfers(dec_send_tasks, dec_recv_tasks)
-        net_sketch_sec = sketch_net_sec + (time.perf_counter() - t_dec0)
+        net_ctrl_sec = time.perf_counter() - t_dec0
         peer_wants_mine = {j: bool(dec_recv_bufs[j][0] & 1) for j in neighbors}
         peer_will_send = {j: bool(dec_recv_bufs[j][0] & 2) for j in neighbors}
-
-        # Stage 3: transfer full payloads strictly along mutually enabled directed edges.
         send_targets = [j for j in neighbors if peer_wants_mine[j] and will_send_map[j]]
         recv_sources = [j for j in neighbors if request_map.get(j, False) and peer_will_send[j]]
         refused = frozenset(j for j in neighbors if request_map.get(j, False) and not peer_will_send[j])
+        return send_targets, recv_sources, net_ctrl_sec, refused
+
+    def pull_payloads(
+        self,
+        peer_id: int,
+        neighbors: list[int],
+        payload: PeerPayload,
+        request_map: dict[int, bool],
+        sketch_d2h_sec: float = 0.0,
+        sketch_net_sec: float = 0.0,
+        sketch_h2d_sec: float = 0.0,
+        sketch_bytes_per_nbr: int = 0,
+        serve_map: dict[int, bool] | None = None,
+        sketch_bytes_recv_override: int | None = None,
+        sketch_bytes_sent_override: int | None = None,
+    ) -> tuple[dict[int, PeerPayload], TransportStats]:
+        """Exchange 1-byte pull/serve decisions and transfer payloads along mutually enabled edges.
+
+        Args:
+            peer_id: Local peer rank.
+            neighbors: Graph neighbor IDs for this peer.
+            payload: Outgoing PeerPayload on device (staged only if at least one neighbor receives it).
+            request_map: Map of neighbor ID to True (pull) or False (skip).
+            sketch_d2h_sec: Stage 1 D2H staging time in seconds.
+            sketch_net_sec: Stage 1 TCP sketch exchange time in seconds.
+            sketch_h2d_sec: Stage 1 H2D copy time in seconds.
+            sketch_bytes_per_nbr: CountSketch byte size per neighbor from Stage 1.
+            serve_map: Optional map of neighbor ID to whether peer_id agrees to upload to it.
+            sketch_bytes_recv_override: Optional exact Stage 0+1+2 received control/sketch bytes.
+            sketch_bytes_sent_override: Optional exact Stage 0+1+2 sent control/sketch bytes.
+
+        Returns:
+            Tuple of (received PeerPayloads for mutually enabled edges, TransportStats).
+        """
+        assert self._send_view is not None
+        send_targets, recv_sources, net_ctrl_sec, refused = self.negotiate_pull(
+            neighbors, request_map, serve_map=serve_map
+        )
+        net_sketch_sec = sketch_net_sec + net_ctrl_sec
         payload_d2h_sec = self._stage_payload_to_host(payload) if send_targets else 0.0
 
         self.barrier()
@@ -895,23 +1076,106 @@ class TcpPeerTransport:
         else:
             received, payload_h2d_sec = {}, 0.0
 
-        sk_bytes = len(neighbors) * (sketch_bytes_per_nbr + 1)
+        default_sk = len(neighbors) * (sketch_bytes_per_nbr + 1)
+        sk_recv = default_sk if sketch_bytes_recv_override is None else sketch_bytes_recv_override
+        sk_sent = default_sk if sketch_bytes_sent_override is None else sketch_bytes_sent_override
         wire_bytes = len(self._send_view)
         pl_sent = wire_bytes * len(send_targets)
         pl_recv = wire_bytes * len(recv_sources)
         return received, TransportStats(
-            bytes_sent=sk_bytes + pl_sent,
-            bytes_recv=sk_bytes + pl_recv,
+            bytes_sent=sk_sent + pl_sent,
+            bytes_recv=sk_recv + pl_recv,
             d2h_sec=sketch_d2h_sec + payload_d2h_sec,
             net_sec=net_sketch_sec + net_payload_sec,
             h2d_sec=sketch_h2d_sec + payload_h2d_sec,
-            sketch_bytes_sent=sk_bytes,
-            sketch_bytes_recv=sk_bytes,
+            sketch_bytes_sent=sk_sent,
+            sketch_bytes_recv=sk_recv,
             payload_bytes_sent=pl_sent,
             payload_bytes_recv=pl_recv,
             net_sketch_sec=net_sketch_sec,
             net_payload_sec=net_payload_sec,
             peer_refused_ids=refused,
+        )
+
+    def exchange_compressed(
+        self,
+        send_targets: list[int],
+        recv_sources: list[int],
+        compressed_send_map: dict[int, torch.Tensor],
+        sketch_d2h_sec: float = 0.0,
+        sketch_net_sec: float = 0.0,
+        sketch_h2d_sec: float = 0.0,
+        sketch_bytes_per_nbr: int = 0,
+        peer_refused_ids: frozenset[int] = frozenset(),
+        sketch_bytes_recv_override: int | None = None,
+        sketch_bytes_sent_override: int | None = None,
+    ) -> tuple[dict[int, torch.Tensor], TransportStats]:
+        """Stage per-edge compressed wire buffers to host, transfer concurrently over TCP, and copy to device.
+
+        Args:
+            send_targets: Neighbor peer IDs to upload compressed buffers to.
+            recv_sources: Neighbor peer IDs to download compressed buffers from.
+            compressed_send_map: Map of neighbor ID to packed uint8 wire tensor for send_targets.
+            sketch_d2h_sec: Optional Stage 1 D2H staging duration in seconds.
+            sketch_net_sec: Optional Stage 0+1+2 TCP duration in seconds.
+            sketch_h2d_sec: Optional Stage 1 H2D copy duration in seconds.
+            sketch_bytes_per_nbr: CountSketch byte size per neighbor (0 when screening is disabled).
+            peer_refused_ids: Requested neighbors that refused upload under their own quarantine.
+            sketch_bytes_recv_override: Optional exact Stage 0+1+2 received control/sketch bytes.
+            sketch_bytes_sent_override: Optional exact Stage 0+1+2 sent control/sketch bytes.
+
+        Returns:
+            Tuple of ({neighbor_id: received uint8 tensor on device}, TransportStats).
+        """
+        if self.quant_wire_bytes_per_vec <= 0:
+            raise RuntimeError("TcpPeerTransport was initialized with quant_wire_bytes_per_vec=0.")
+
+        payload_d2h_sec = 0.0
+        if send_targets:
+            sync_device(self.device)
+            t_d2h0 = time.perf_counter()
+            for j in send_targets:
+                self._q_send_hosts[j].copy_(compressed_send_map[j].detach().reshape(-1), non_blocking=False)
+            sync_device(self.device)
+            payload_d2h_sec = time.perf_counter() - t_d2h0
+
+        self.barrier()
+        t_net0 = time.perf_counter()
+        if send_targets or recv_sources:
+            send_tasks = [(self.send_conns[j], self._q_send_views[j]) for j in send_targets]
+            recv_tasks = [(self.recv_conns[j], self._q_recv_views[j]) for j in recv_sources]
+            self._run_socket_transfers(send_tasks, recv_tasks)
+        net_payload_sec = time.perf_counter() - t_net0
+
+        received_wire: dict[int, torch.Tensor] = {}
+        payload_h2d_sec = 0.0
+        if recv_sources:
+            sync_device(self.device)
+            t_h2d0 = time.perf_counter()
+            for j in recv_sources:
+                received_wire[j] = self._q_recv_hosts[j].to(self.device, copy=True, non_blocking=False)
+            sync_device(self.device)
+            payload_h2d_sec = time.perf_counter() - t_h2d0
+
+        default_sk = len(self.neighbors) * (sketch_bytes_per_nbr + 1) if sketch_bytes_per_nbr > 0 else 0
+        sk_recv = default_sk if sketch_bytes_recv_override is None else sketch_bytes_recv_override
+        sk_sent = default_sk if sketch_bytes_sent_override is None else sketch_bytes_sent_override
+        wire_bytes = self.wire_bytes_per_neighbor
+        pl_sent = wire_bytes * len(send_targets)
+        pl_recv = wire_bytes * len(recv_sources)
+        return received_wire, TransportStats(
+            bytes_sent=sk_sent + pl_sent,
+            bytes_recv=sk_recv + pl_recv,
+            d2h_sec=sketch_d2h_sec + payload_d2h_sec,
+            net_sec=sketch_net_sec + net_payload_sec,
+            h2d_sec=sketch_h2d_sec + payload_h2d_sec,
+            sketch_bytes_sent=sk_sent,
+            sketch_bytes_recv=sk_recv,
+            payload_bytes_sent=pl_sent,
+            payload_bytes_recv=pl_recv,
+            net_sketch_sec=sketch_net_sec,
+            net_payload_sec=net_payload_sec,
+            peer_refused_ids=peer_refused_ids,
         )
 
     def exchange(
@@ -930,6 +1194,7 @@ class TcpPeerTransport:
         Returns:
             Tuple of (map from neighbor ID to received PeerPayload on device, TransportStats with timings).
         """
+        assert self._send_view is not None
         d2h_sec = self._stage_payload_to_host(payload)
 
         self.barrier()

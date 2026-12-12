@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 import typer
 
 from experiments.phase1.suites import SUITES, build_suite_runs
-from src.distributed import run_distributed_experiment
+from src.distributed import _resolve_distributed_rank, run_distributed_experiment
 from src.logging_utils import configure_logging, get_logger
 from src.simulator import ExperimentConfig, prepare_dataset, run_experiment
 from src.transport import run_transfer_benchmark
@@ -22,7 +22,16 @@ DatasetChoice = Literal["cifar10", "synthetic"]
 ValSplitChoice = Literal["local", "iid"]
 ModelChoice = Literal["cnn2x2", "cnn2x2_gn", "resnet18_pretrained", "resnet18_scratch"]
 TopologyChoice = Literal["ring", "random", "small_world"]
-AttackChoice = Literal["none", "label_flip", "label_flip_all", "model_poison", "random_noise", "sketch_spoof"]
+AttackChoice = Literal[
+    "none",
+    "label_flip",
+    "label_flip_all",
+    "model_poison",
+    "random_noise",
+    "sketch_spoof",
+    "adaptive_sketch_spoof",
+    "alie",
+]
 ValGradSignChoice = Literal["descent", "ascent"]
 DeltaModeChoice = Literal["sender", "receiver"]
 DeviceChoice = Literal["auto", "cpu", "cuda", "mps"]
@@ -64,6 +73,10 @@ _TAG_ENCODED_FIELDS: frozenset[str] = frozenset(
         "val_grad_sign",
         "trustgraph_delta_mode",
         "sketch_enabled",
+        "quant_enabled",
+        "quant_mode",
+        "quant_bits",
+        "quant_error_feedback",
     }
 )
 _TAG_RUNTIME_FIELDS: frozenset[str] = frozenset(
@@ -199,10 +212,20 @@ def _run_tag(cfg: ExperimentConfig) -> str:
     )
     delta_suffix = "_rxdelta" if cfg.trustgraph_delta_mode == "receiver" else ""
     sketch_suffix = "_sketch" if cfg.sketch_enabled else ""
+    if cfg.quant_enabled:
+        if cfg.quant_mode == "topk":
+            q_label = "topk"
+        elif cfg.quant_mode == "block_q8":
+            q_label = "q8"
+        else:
+            q_label = f"q{cfg.quant_bits}"
+        quant_suffix = f"_{q_label}" + ("" if cfg.quant_error_feedback else "_noef")
+    else:
+        quant_suffix = ""
     return (
         f"{cfg.dataset}_{cfg.model_name}_{cfg.topology}_{cfg.attack}"
         f"_byz{int(round(cfg.byzantine_frac * 100))}{node_tag}{extra_tag}"
-        f"_{cfg.aggregator}_{cfg.val_grad_sign}{delta_suffix}{sketch_suffix}"
+        f"_{cfg.aggregator}_{cfg.val_grad_sign}{delta_suffix}{sketch_suffix}{quant_suffix}"
     )
 
 
@@ -223,6 +246,9 @@ def _direct_overrides(
     no_download: bool,
     device: DeviceChoice | None,
     eval_every: int | None,
+    quant_enabled: bool | None = None,
+    quant_block_size: int | None = None,
+    quant_error_feedback: bool | None = None,
 ) -> dict[str, object]:
     """Assemble the CLI direct override mapping passed into _resolve_config.
 
@@ -243,6 +269,9 @@ def _direct_overrides(
         no_download: Disable automatic CIFAR-10 download when True.
         device: Optional compute device override.
         eval_every: Optional evaluation cadence override.
+        quant_enabled: Optional 4-bit block quantization enable override.
+        quant_block_size: Optional 4-bit quantization block size override.
+        quant_error_feedback: Optional residual error-feedback override.
 
     Returns:
         Dictionary of ExperimentConfig field names to override values or None.
@@ -261,6 +290,9 @@ def _direct_overrides(
         "trustgraph_delta_mode": delta_mode,
         "sketch_enabled": sketch_enabled,
         "sketch_margin": sketch_margin,
+        "quant_enabled": quant_enabled,
+        "quant_block_size": quant_block_size,
+        "quant_error_feedback": quant_error_feedback,
         "download_data": False if no_download else None,
         "device": device,
         "eval_every": eval_every,
@@ -369,11 +401,16 @@ def _execute_suite(
 
     # Assign jobs to shards before checking skip_existing so parallel workers keep fixed indices.
     assigned_jobs = [job for idx, job in enumerate(all_jobs) if idx % num_shards == shard_index]
+    summaries_by_key: dict[tuple[int, str], dict[str, object]] = {}
     shard_jobs: list[tuple[int, str, ExperimentConfig]] = []
     skipped = 0
     for seed, run_name, cfg in assigned_jobs:
-        out_dir = suite_root / run_name / f"seed_{seed}"
-        if skip_existing and (out_dir / "summary.json").exists():
+        summary_path = suite_root / run_name / f"seed_{seed}" / "summary.json"
+        if skip_existing and summary_path.exists():
+            with open(summary_path, encoding="utf-8") as f:
+                s = dict(json.load(f))
+            s["run_name"] = run_name
+            summaries_by_key[(seed, run_name)] = s
             skipped += 1
             continue
         shard_jobs.append((seed, run_name, cfg))
@@ -387,9 +424,12 @@ def _execute_suite(
         skipped,
     )
 
-    summaries: list[dict[str, object]] = []
     data_cache: dict[tuple[int, str, float, int, int, float], object] = {}
+    last_seed: int | None = None
     for job_idx, (seed, run_name, cfg) in enumerate(shard_jobs, start=1):
+        if last_seed is not None and seed != last_seed:
+            data_cache.clear()
+        last_seed = seed
         cache_key = (seed, cfg.val_split, cfg.alpha_dir, cfg.n_nodes, cfg.samples_per_node, cfg.val_frac)
         if cache_key not in data_cache:
             data_cache[cache_key] = prepare_dataset(cfg)
@@ -399,8 +439,9 @@ def _execute_suite(
         res = run_experiment(run_cfg, preloaded_data=data_cache[cache_key])
         s = dict(res["summary"])
         s["run_name"] = run_name
-        summaries.append(s)
+        summaries_by_key[(seed, run_name)] = s
 
+    summaries = [summaries_by_key[(seed, run_name)] for seed, run_name, _ in assigned_jobs]
     summary_name = "suite_summaries.json" if num_shards == 1 else f"suite_summaries_shard{shard_index}.json"
     with open(suite_root / summary_name, "w", encoding="utf-8") as f:
         json.dump(summaries, f, indent=2)
@@ -408,8 +449,8 @@ def _execute_suite(
     logger.info("Suite '{}' shard {}/{} summary", suite, shard_index, num_shards)
     logger.info("{:44s} {:>5s} {:>9s} {:>9s} {:>9s} {:>8s} {:>8s} {:>8s}", "Run", "Seed", "FinalAcc", "ConsAcc", "FPR(cum)", "ByzAcc", "CosBen", "CosByz")
     for s in summaries:
-        cb = f"{float(s['mean_benign_score']):+.3f}" if s["mean_benign_score"] is not None else "   n/a"
-        cm = f"{float(s['mean_byz_score']):+.3f}" if s["mean_byz_score"] is not None else "   n/a"
+        cb = f"{float(s['mean_benign_score']):+.3f}" if s.get("mean_benign_score") is not None else "   n/a"
+        cm = f"{float(s['mean_byz_score']):+.3f}" if s.get("mean_byz_score") is not None else "   n/a"
         logger.info(
             "{:44s} {:5d} {:8.2f}% {:8.2f}% {:8.2f}% {:7.2f}% {:>8s} {:>8s}",
             str(s["run_name"]),
@@ -442,9 +483,11 @@ def _execute_distributed(
     Returns:
         None.
     """
-    tag = _run_tag(base_cfg)
+    _, world_size, _ = _resolve_distributed_rank()
+    run_cfg = replace(base_cfg, n_nodes=world_size)
+    tag = _run_tag(run_cfg)
     out_dir = output_root / "distributed" / tag / f"seed_{seed}"
-    cfg = replace(base_cfg, seed=seed, output_dir=str(out_dir))
+    cfg = replace(run_cfg, seed=seed, output_dir=str(out_dir))
     res = run_distributed_experiment(cfg, iface=dist_iface, base_port=dist_port)
     if res is not None:
         s = res["summary"]
@@ -525,6 +568,9 @@ def build_cli_app(
         delta_mode: Annotated[DeltaModeChoice | None, typer.Option("--delta-mode", "--trustgraph-delta-mode", help="Scoring anchor: 'sender' (2 vectors) or 'receiver' (rxdelta, 1 vector).", rich_help_panel="Core Options")] = None,
         sketch_enabled: Annotated[bool | None, typer.Option("--sketch/--no-sketch", help=sketch_help, rich_help_panel="Core Options")] = None,
         sketch_margin: Annotated[float | None, typer.Option("--sketch-margin", min=0.0, help="Margin subtracted from tau during CountSketch screening.", rich_help_panel="Core Options")] = None,
+        quant_enabled: Annotated[bool | None, typer.Option("--quant/--no-quant", help="Enable or disable 4-bit block compression.", rich_help_panel="Core Options")] = None,
+        quant_block_size: Annotated[int | None, typer.Option("--quant-block-size", min=16, help="Block size for 4-bit quantization.", rich_help_panel="Core Options")] = None,
+        quant_error_feedback: Annotated[bool | None, typer.Option("--quant-ef/--no-quant-ef", help="Enable or disable residual error feedback for 4-bit compression.", rich_help_panel="Core Options")] = None,
         no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Execution & Logging")] = False,
         seeds: Annotated[list[str] | None, typer.Option("--seed", "--seeds", help="Random seed(s); repeat or comma-separate (default: 42).", rich_help_panel="Execution & Logging")] = None,
         device: Annotated[DeviceChoice | None, typer.Option(help="Compute device ('auto', 'cpu', 'cuda', or 'mps').", rich_help_panel="Execution & Logging")] = None,
@@ -554,6 +600,9 @@ def build_cli_app(
                 delta_mode=delta_mode,
                 sketch_enabled=sketch_enabled,
                 sketch_margin=sketch_margin,
+                quant_enabled=quant_enabled,
+                quant_block_size=quant_block_size,
+                quant_error_feedback=quant_error_feedback,
                 no_download=no_download,
                 device=device,
                 eval_every=eval_every,
@@ -620,6 +669,9 @@ def build_cli_app(
         delta_mode: Annotated[DeltaModeChoice | None, typer.Option("--delta-mode", "--trustgraph-delta-mode", help="Wire/scoring anchor: 'sender' (89.45 MB/nbr) or 'receiver' (44.73 MB/nbr).", rich_help_panel="Core Options")] = None,
         sketch_enabled: Annotated[bool | None, typer.Option("--sketch/--no-sketch", help=sketch_help, rich_help_panel="Core Options")] = None,
         sketch_margin: Annotated[float | None, typer.Option("--sketch-margin", min=0.0, help="Margin subtracted from tau during CountSketch screening.", rich_help_panel="Core Options")] = None,
+        quant_enabled: Annotated[bool | None, typer.Option("--quant/--no-quant", help="Enable or disable 4-bit block compression.", rich_help_panel="Core Options")] = None,
+        quant_block_size: Annotated[int | None, typer.Option("--quant-block-size", min=16, help="Block size for 4-bit quantization.", rich_help_panel="Core Options")] = None,
+        quant_error_feedback: Annotated[bool | None, typer.Option("--quant-ef/--no-quant-ef", help="Enable or disable residual error feedback for 4-bit compression.", rich_help_panel="Core Options")] = None,
         dist_iface: Annotated[str | None, typer.Option(help="Linux NIC name for inter-node TCP (e.g. 'enp68s0f0'; default loopback).", rich_help_panel="Distributed TCP")] = None,
         dist_port: Annotated[int, typer.Option(min=1024, max=65535, help="Base TCP port; rank r listens on dist_port + r.", rich_help_panel="Distributed TCP")] = 29600,
         no_download: Annotated[bool, typer.Option("--no-download", help="Disable automatic CIFAR-10 download.", rich_help_panel="Execution & Logging")] = False,
@@ -650,6 +702,9 @@ def build_cli_app(
                 delta_mode=delta_mode,
                 sketch_enabled=sketch_enabled,
                 sketch_margin=sketch_margin,
+                quant_enabled=quant_enabled,
+                quant_block_size=quant_block_size,
+                quant_error_feedback=quant_error_feedback,
                 no_download=no_download,
                 device=device,
                 eval_every=eval_every,
