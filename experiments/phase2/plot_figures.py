@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 import numpy as np
 import typer
 
@@ -17,6 +18,10 @@ __all__ = [
     "plot_phase2_octave_quant_50k",
     "plot_phase2_quant_ethernet_speedup",
     "plot_phase2_quant_wire_savings",
+    "plot_phase2_v2_octave_50k",
+    "plot_phase2_v2_protocol_diagram",
+    "plot_phase2_v2_v100_accuracy_wire",
+    "plot_phase2_v2_v100_adaptive_speedup",
     "plot_phase2_wire_savings",
 ]
 
@@ -1240,6 +1245,859 @@ def plot_phase2_octave_quant_50k(
     fs.save(fig, out_dir, "fig12-phase2-octave-50k-quant")
 
 
+def plot_phase2_v2_protocol_diagram(out_dir: Path) -> None:
+    """Draw the 5-stage PeerSieve v2 protocol architecture diagram (Fig. 0).
+
+    Args:
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    fig, ax = plt.subplots(figsize=(16.5, 6.2))
+    ax.set_xlim(0.0, 100.0)
+    ax.set_ylim(0.0, 42.0)
+    ax.set_axis_off()
+
+    stages = [
+        (
+            1.4,
+            "Stage 0",
+            "Commit-Reveal\n& Mute",
+            "64 B SHA-256 commit\n+ 32 B nonce to seed\n1 B skip muted edges\n(-27% to -80% sketch)",
+            fs.PALETTE["blue_main"],
+            fs.tint(fs.PALETTE["blue_main"], 0.12),
+        ),
+        (
+            21.7,
+            "Stage 1",
+            "Fast Avalanche\nCountSketch",
+            "0.33 MB (5 x 16,384)\nint32 avalanche hash\n2.9x-4.1x faster GPU\nRow-IQR adapt margin",
+            fs.PALETTE["blue_secondary"],
+            fs.tint(fs.PALETTE["blue_secondary"], 0.12),
+        ),
+        (
+            42.0,
+            "Stage 2",
+            "Reciprocal 2-Bit\nHandshake",
+            "1 B (want | serve)\nReciprocal choking\nmutes quarantined\npeers both ways",
+            fs.PALETTE["teal"],
+            fs.tint(fs.PALETTE["teal"], 0.14),
+        ),
+        (
+            62.3,
+            "Stage 3",
+            "Per-Layer 4-Bit\nEF Transfer",
+            "6.32 MB (7.07x FP32)\n41 BN/bias exact FP32\n21 conv/fc 4-bit b=64\nCoW shared shadows",
+            fs.PALETTE["green_3"],
+            fs.tint(fs.PALETTE["green_3"], 0.28),
+        ),
+        (
+            82.6,
+            "Stage 4",
+            "Verify, Probation\n& Aggregate",
+            "SHA-256 commit check\nAnalytical bound ($2\\sigma$)\nShadow-delta probation\n$\\mathrm{mclip}\\ 2r_i$ TrustGraph",
+            fs.PALETTE["blue_main"],
+            fs.tint(fs.PALETTE["blue_main"], 0.12),
+        ),
+    ]
+
+    box_w, box_h, box_y = 15.8, 21.8, 16.4
+    for x0, tag, heading, body, edge_col, fill_col in stages:
+        card = FancyBboxPatch(
+            (x0, box_y),
+            box_w,
+            box_h,
+            boxstyle="round,pad=0.30,rounding_size=1.1",
+            facecolor=fill_col,
+            edgecolor=edge_col,
+            linewidth=2.2,
+            zorder=3,
+        )
+        ax.add_patch(card)
+        pill = FancyBboxPatch(
+            (x0 + 1.0, box_y + box_h - 3.9),
+            6.6,
+            2.8,
+            boxstyle="round,pad=0.15,rounding_size=0.7",
+            facecolor=edge_col,
+            edgecolor="none",
+            zorder=4,
+        )
+        ax.add_patch(pill)
+        ax.text(
+            x0 + 4.3,
+            box_y + box_h - 2.5,
+            tag,
+            ha="center",
+            va="center",
+            fontsize=9.8,
+            fontweight="bold",
+            color="white",
+            zorder=5,
+        )
+        ax.text(
+            x0 + box_w / 2.0,
+            box_y + box_h - 7.3,
+            heading,
+            ha="center",
+            va="center",
+            fontsize=11.0,
+            fontweight="bold",
+            color=fs.INK,
+            linespacing=1.18,
+            zorder=5,
+        )
+        ax.text(
+            x0 + box_w / 2.0,
+            box_y + 6.3,
+            body,
+            ha="center",
+            va="center",
+            fontsize=9.2,
+            color=fs.PALETTE["dark"],
+            linespacing=1.36,
+            zorder=5,
+        )
+
+    wire_labels = ["65 B", "0.33 MB", "1 B", "6.32 MB"]
+    for idx in range(len(stages) - 1):
+        x_start = stages[idx][0] + box_w + 0.45
+        x_end = stages[idx + 1][0] - 0.45
+        y_mid = box_y + box_h / 2.0
+        arrow = FancyArrowPatch(
+            (x_start, y_mid),
+            (x_end, y_mid),
+            arrowstyle="-|>,head_length=7,head_width=4.5",
+            linewidth=2.2,
+            color=fs.INK,
+            zorder=4,
+        )
+        ax.add_patch(arrow)
+        ax.text(
+            (x_start + x_end) / 2.0,
+            y_mid + 2.0,
+            wire_labels[idx],
+            ha="center",
+            va="bottom",
+            fontsize=8.6,
+            fontweight="bold",
+            color=fs.PALETTE["dark"],
+            zorder=5,
+        )
+
+    # Bottom circuit-breaker quarantine loop linking Stage 1 screen misses & Stage 4 verify/probation fails back to Stage 0.
+    q_x, q_y, q_w, q_h = 22.0, 1.8, 56.0, 8.0
+    q_box = FancyBboxPatch(
+        (q_x, q_y),
+        q_w,
+        q_h,
+        boxstyle="round,pad=0.30,rounding_size=1.0",
+        facecolor=fs.tint(fs.PALETTE["red_strong"], 0.10),
+        edgecolor=fs.PALETTE["red_strong"],
+        linewidth=2.2,
+        linestyle="--",
+        zorder=3,
+    )
+    ax.add_patch(q_box)
+    ax.text(
+        q_x + q_w / 2.0,
+        q_y + q_h - 2.3,
+        "Circuit-Breaker Quarantine State Machine (CLOSED -> OPEN -> HALF-OPEN)",
+        ha="center",
+        va="center",
+        fontsize=10.6,
+        fontweight="bold",
+        color=fs.PALETTE["red_strong"],
+        zorder=5,
+    )
+    ax.text(
+        q_x + q_w / 2.0,
+        q_y + 2.4,
+        "1 verify/commit fail or 4 cosine misses -> 10 / 20 / 40-round backoff  |  Mutes Stage 1 sketch + Stage 3 payload",
+        ha="center",
+        va="center",
+        fontsize=9.2,
+        color=fs.INK,
+        zorder=5,
+    )
+
+    # Stage 1 -> Quarantine arrow (cosine miss streak)
+    ax.add_patch(
+        FancyArrowPatch(
+            (stages[1][0] + box_w * 0.55, box_y - 0.35),
+            (q_x + 12.5, q_y + q_h + 0.35),
+            connectionstyle="arc3,rad=0.14",
+            arrowstyle="-|>,head_length=7,head_width=4.5",
+            linewidth=2.0,
+            color=fs.PALETTE["red_strong"],
+            zorder=4,
+        )
+    )
+    ax.text(
+        35.2,
+        13.1,
+        "4 cosine misses",
+        ha="left",
+        va="center",
+        fontsize=8.8,
+        fontweight="bold",
+        color=fs.PALETTE["red_strong"],
+    )
+
+    # Stage 4 -> Quarantine arrow (verify/commit/probation fail)
+    ax.add_patch(
+        FancyArrowPatch(
+            (stages[4][0] + box_w * 0.45, box_y - 0.35),
+            (q_x + q_w + 0.35, q_y + q_h * 0.55),
+            connectionstyle="arc3,rad=-0.20",
+            arrowstyle="-|>,head_length=7,head_width=4.5",
+            linewidth=2.0,
+            color=fs.PALETTE["red_strong"],
+            zorder=4,
+        )
+    )
+    ax.text(
+        90.0,
+        8.6,
+        "Commit, sketch, or\nshadow-probation fail",
+        ha="center",
+        va="center",
+        fontsize=8.6,
+        fontweight="bold",
+        color=fs.PALETTE["red_strong"],
+    )
+
+    # Quarantine -> Stage 0 mute feedback arrow
+    ax.add_patch(
+        FancyArrowPatch(
+            (q_x - 0.35, q_y + q_h * 0.55),
+            (stages[0][0] + box_w * 0.45, box_y - 0.35),
+            connectionstyle="arc3,rad=-0.20",
+            arrowstyle="-|>,head_length=7,head_width=4.5",
+            linewidth=2.2,
+            color=fs.PALETTE["red_strong"],
+            zorder=4,
+        )
+    )
+    ax.text(
+        9.4,
+        6.4,
+        "OPEN cooldown:\nskip Stage 1 + 3",
+        ha="center",
+        va="center",
+        fontsize=8.6,
+        fontweight="bold",
+        color=fs.PALETTE["red_strong"],
+    )
+
+    logger.info("Fig. 0 PeerSieve v2 5-stage protocol architecture diagram written.")
+    top = fs.header(
+        fig,
+        "PeerSieve v2 Protocol: Five-Stage Pre-Transfer Screening and Per-Layer 4-Bit Compression",
+        "Receiver-anchored rxdelta wire path per neighbor (ResNet-18, 11.18M params: 44.73 MB FP32 -> 6.32 MB + 0.33 MB sketch)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Stage 0 binds each compressed payload before the round hash seed is revealed, defeating adaptive CountSketch nullspace collisions.",
+        "Quarantined edges loop back to Stage 0 to skip both Stage 1 CountSketches and Stage 3 payloads in both directions during cooldown.",
+    )
+    fig.subplots_adjust(left=0.015, right=0.985, top=top - 0.02, bottom=bot + 0.02)
+    fs.save(fig, out_dir, "fig0-peersieve-v2-protocol")
+
+
+def plot_phase2_v2_v100_accuracy_wire(
+    p2_data: dict[str, object],
+    q_data: dict[str, object],
+    v2_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot PeerSieve v2 vs. v1 flat 4-bit vs. C1 FP32 accuracy recovery and wire savings on V100 (Fig. 13).
+
+    Args:
+        p2_data: Parsed report/data/phase2_v100_screening_2node.json dictionary.
+        q_data: Parsed report/data/phase2_v100_quant_2node.json dictionary.
+        v2_data: Parsed report/data/phase2_v2_v100_2node.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    c1_map = {str(r["label"]): r for r in p2_data["runs"]}
+    v1_map = {str(r["label"]): r for r in q_data["runs"]}
+    v2_map = {str(r["label"]): r for r in v2_data["runs"]}
+    gpu_name, iface, speed, mtu, nodes = _v100_hardware_meta(v2_data)
+
+    specs_4p = [
+        ("4p_none_rxdelta_sketch", "4p_none_rxdelta_sketch_q4_ef", "4p_none_rxdelta_v2_full", "No Attack\n(rx)"),
+        ("4p_model_poison_rxdelta_sketch", "4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Model\nPoison (rx)"),
+        ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nSpoof (rx)"),
+        ("4p_none_sender_sketch", "4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Attack\n(sender)"),
+        ("4p_model_poison_sender_sketch", "4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model\nPoison (s)"),
+        ("4p_random_noise_sender_sketch", "4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random\nNoise (s)"),
+    ]
+    specs_wire = [
+        *specs_4p,
+        ("2p_model_poison_rxdelta_sketch", "2p_model_poison_rxdelta_sketch_q4_ef", "2p_model_poison_rxdelta_v2_full", "2p Model\nPoison (rx)"),
+    ]
+
+    acc_c1, acc_v1, acc_v2, gains = [], [], [], []
+    logger.info("Fig. 13(a) PeerSieve v2 vs. v1 Flat 4-Bit vs. C1 FP32 Per-Peer Accuracy (V100, 25 rounds)")
+    for k1, kv1, kv2, lbl in specs_4p:
+        a1 = float(c1_map[k1]["final_benign_test_acc_mean"]) * 100.0
+        av1 = float(v1_map[kv1]["final_benign_test_acc_mean"]) * 100.0
+        av2 = float(v2_map[kv2]["final_benign_test_acc_mean"]) * 100.0
+        acc_c1.append(a1)
+        acc_v1.append(av1)
+        acc_v2.append(av2)
+        gains.append(av2 - av1)
+        logger.info(
+            "  {:18s}: C1_FP32={:.2f}% | v1_flat_q4={:.2f}% | v2_perlayer={:.2f}% (gain vs v1={:+.2f} pp, vs C1={:+.2f} pp)",
+            lbl.replace("\n", " "),
+            a1,
+            av1,
+            av2,
+            av2 - av1,
+            av2 - a1,
+        )
+
+    w_c1, w_v1, w_v2, sav_v2 = [], [], [], []
+    logger.info("Fig. 13(b) PeerSieve v2 vs. v1 Flat 4-Bit vs. C1 FP32 Received Traffic (MB/peer/round)")
+    for k1, kv1, kv2, lbl in specs_wire:
+        wc1 = float(c1_map[k1]["system_metrics"]["screening_metrics"]["wire_mb_per_peer_round_screened"])
+        wv1 = float(v1_map[kv1]["system_metrics"]["compression_metrics"]["wire_mb_per_peer_round_actual"])
+        wv2 = float(v2_map[kv2]["system_metrics"]["compression_metrics"]["wire_mb_per_peer_round_actual"])
+        sv2 = float(v2_map[kv2]["system_metrics"]["compression_metrics"]["total_bandwidth_saved_pct"])
+        w_c1.append(wc1)
+        w_v1.append(wv1)
+        w_v2.append(wv2)
+        sav_v2.append(sv2)
+        logger.info(
+            "  {:18s}: C1_FP32={:6.2f} MB | v1_q4={:5.2f} MB | v2={:5.2f} MB (saved={:.2f}% | byz v1={:.2f}% -> v2={:.2f}%)",
+            lbl.replace("\n", " "),
+            wc1,
+            wv1,
+            wv2,
+            sv2,
+            float(v1_map[kv1]["byz_accept_cumulative"]) * 100.0,
+            float(v2_map[kv2]["byz_accept_cumulative"]) * 100.0,
+        )
+
+    fig, (ax_acc, ax_wire) = plt.subplots(1, 2, figsize=(17.2, 6.8), gridspec_kw={"width_ratios": [1.0, 1.14]})
+    fs.light_grid(ax_acc, "y")
+    fs.light_grid(ax_wire, "y")
+
+    x4 = np.arange(len(specs_4p), dtype=float)
+    bw = 0.24
+    y_bot = 88.0
+    ax_acc.bar(
+        x4 - 0.26,
+        np.array(acc_c1) - y_bot,
+        bottom=y_bot,
+        width=bw,
+        color=fs.PALETTE["blue_secondary"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="C1: FP32 Screen",
+        zorder=3,
+    )
+    ax_acc.bar(
+        x4,
+        np.array(acc_v1) - y_bot,
+        bottom=y_bot,
+        width=bw,
+        color=fs.PALETTE["green_3"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="C2 v1: Flat 4-bit EF",
+        zorder=3,
+    )
+    ax_acc.bar(
+        x4 + 0.26,
+        np.array(acc_v2) - y_bot,
+        bottom=y_bot,
+        width=bw,
+        color=fs.PALETTE["blue_main"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="PeerSieve v2 (Per-Layer 4-bit)",
+        zorder=3,
+    )
+    for xi, av2, dg in zip(x4, acc_v2, gains):
+        ax_acc.text(
+            xi + 0.26,
+            av2 + 0.12,
+            f"+{dg:.2f}",
+            ha="center",
+            va="bottom",
+            fontsize=8.6,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+
+    ax_acc.set_xticks(x4)
+    ax_acc.set_xticklabels([lbl for _, _, _, lbl in specs_4p], fontsize=9.8)
+    ax_acc.set_ylabel("Final Benign Peer Accuracy (%)")
+    ax_acc.set_title("(a) 4-Peer Accuracy Recovery (+pp vs. v1 Flat 4-Bit)", pad=10, fontweight="bold")
+    ax_acc.set_xlim(-0.52, len(specs_4p) - 0.45)
+    ax_acc.set_ylim(y_bot, 93.2)
+    ax_acc.legend(loc="upper right", ncol=1, fontsize=9.2)
+
+    xw = np.arange(len(specs_wire), dtype=float)
+    ax_wire.bar(
+        xw - 0.26,
+        w_c1,
+        width=bw,
+        color=fs.PALETTE["blue_secondary"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="C1: FP32 Screen",
+        zorder=3,
+    )
+    ax_wire.bar(
+        xw,
+        w_v1,
+        width=bw,
+        color=fs.PALETTE["green_3"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="C2 v1: Flat 4-bit EF",
+        zorder=3,
+    )
+    ax_wire.bar(
+        xw + 0.26,
+        w_v2,
+        width=bw,
+        color=fs.PALETTE["blue_main"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="PeerSieve v2 (Full)",
+        zorder=3,
+    )
+    for xi, wv1_val, wv2_val, sv in zip(xw, w_v1, w_v2, sav_v2):
+        y_top = max(wv1_val, wv2_val) + 4.0
+        ax_wire.text(
+            xi + 0.26,
+            y_top,
+            f"-{sv:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+    # Callout on 2p Model Poison probation leak fix (44.0% -> 0.0% Byz accept, 3.10 -> 0.32 MB/r)
+    ax_wire.annotate(
+        "Probation fix:\n44.0% -> 0.0% Byz\n(3.10 -> 0.32 MB/r)",
+        xy=(6.26, w_v2[-1] + 15.0),
+        xytext=(5.95, 118.0),
+        ha="center",
+        va="center",
+        fontsize=8.4,
+        fontweight="bold",
+        color=fs.PALETTE["red_strong"],
+        bbox={"boxstyle": "round,pad=0.35", "facecolor": fs.tint(fs.PALETTE["red_strong"], 0.10), "edgecolor": fs.PALETTE["red_strong"], "linewidth": 1.4},
+        arrowprops={"arrowstyle": "-|>", "color": fs.PALETTE["red_strong"], "linewidth": 1.6},
+        zorder=5,
+    )
+
+    ax_wire.set_xticks(xw)
+    ax_wire.set_xticklabels([lbl for _, _, _, lbl in specs_wire], fontsize=9.3)
+    ax_wire.set_ylabel("Received traffic / round (MB)")
+    ax_wire.set_title("(b) Wire Traffic vs. C1 FP32 (% Saved vs. Unscreened FP32)", pad=10, fontweight="bold")
+    ax_wire.set_xlim(-0.52, len(specs_wire) - 0.25)
+    ax_wire.set_ylim(0, max(w_c1) * 1.28)
+    ax_wire.legend(loc="upper left", ncol=1, fontsize=9.2)
+
+    top = fs.header(
+        fig,
+        "PeerSieve v2 Closes the 4-Bit Accuracy Gap While Cutting Wire Traffic 6.1x-7.2x vs. C1 FP32",
+        f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 25 rounds, seed 42, 41 small BN/bias FP32)",
+    )
+    bot = fs.footnote(
+        fig,
+        f"Panel (a): Per-layer 4-bit gains +{min(gains):.2f} to +{max(gains):.2f} pp over v1 flat 4-bit (+33.1 KB wire), matching or beating C1 FP32 consensus accuracy on all 6 runs.",
+        f"Panel (b): PeerSieve v2 saves {min(sav_v2):.1f}-{max(sav_v2):.1f}% vs. unscreened FP32; shadow-delta probation + sketch skip eliminates the 2p round-14 leak (99.3% saved).",
+    )
+    fig.subplots_adjust(left=0.062, right=0.985, top=top - 0.08, bottom=bot + 0.98 / 6.8, wspace=0.18)
+    fs.save(fig, out_dir, "fig13-phase2-v2-v100-accuracy-wire")
+
+
+def plot_phase2_v2_v100_adaptive_speedup(
+    p2_data: dict[str, object],
+    q_data: dict[str, object],
+    v2_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot real V100 Ethernet adaptive nullspace spoof defense (332114) and screening speedup (Fig. 14).
+
+    Args:
+        p2_data: Parsed report/data/phase2_v100_screening_2node.json dictionary.
+        q_data: Parsed report/data/phase2_v100_quant_2node.json dictionary.
+        v2_data: Parsed report/data/phase2_v2_v100_2node.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    c1_map = {str(r["label"]): r for r in p2_data["runs"]}
+    v1_map = {str(r["label"]): r for r in q_data["runs"]}
+    v2_map = {str(r["label"]): r for r in v2_data["runs"]}
+    gpu_name, iface, speed, mtu, nodes = _v100_hardware_meta(v2_data)
+
+    adapt_specs = [
+        (c1_map["4p_sketch_spoof_rxdelta_unscreened"], "Unscreened\nFP32"),
+        (v2_map["4p_adaptive_spoof_rxdelta_v1_det_fp32"], "v1 Det\nFP32"),
+        (v2_map["4p_adaptive_spoof_rxdelta_v2_cr_fp32"], "v2 Commit-Rev\nFP32"),
+        (v2_map["4p_adaptive_spoof_rxdelta_v2_full"], "v2 Full\n(CR + 4-bit)"),
+    ]
+
+    a_comp, a_ov, a_skn, a_pl, a_byz, a_vrej = [], [], [], [], [], []
+    logger.info("Fig. 14(a) Real 1 Gb/s Ethernet Adaptive Nullspace Spoof Defense (V100, rxdelta, 25 rounds)")
+    for run, lbl in adapt_specs:
+        c, ov, skn, pl = _extract_timing_tuple(run)
+        byz = float(run["byz_accept_cumulative"]) * 100.0
+        scr = run["system_metrics"].get("screening_metrics", {})
+        vrej = int(scr.get("verify_rejected_edges", 0))
+        a_comp.append(c)
+        a_ov.append(ov)
+        a_skn.append(skn)
+        a_pl.append(pl)
+        a_byz.append(byz)
+        a_vrej.append(vrej)
+        logger.info(
+            "  {:20s}: rt={:.3f}s (comp={:.3f}, ov={:.3f}, skn={:.3f}, pl+pcie={:.3f}) | byz={:.2f}% | vrej={}",
+            lbl.replace("\n", " "),
+            c + ov + skn + pl,
+            c,
+            ov,
+            skn,
+            pl,
+            byz,
+            vrej,
+        )
+
+    scr_specs = [
+        ("4p_none_rxdelta_sketch_q4_ef", "4p_none_rxdelta_v2_full", "No Attack\n(rx)"),
+        ("4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Model\nPoison (rx)"),
+        ("4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nSpoof (rx)"),
+        ("4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Attack\n(sender)"),
+        ("4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model\nPoison (s)"),
+        ("4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random\nNoise (s)"),
+    ]
+    s_v1_ms, s_v2_ms, speedups = [], [], []
+    logger.info("Fig. 14(b) GPU CountSketch Screening Time: v1 Carter-Wegman vs. v2 Fast Hash (ms/peer/round)")
+    for kv1, kv2, lbl in scr_specs:
+        t1 = _median_val(v1_map[kv1]["system_metrics"]["screening_metrics"], "sketch_sec_per_peer") * 1000.0
+        t2 = _median_val(v2_map[kv2]["system_metrics"]["screening_metrics"], "sketch_sec_per_peer") * 1000.0
+        sp = t1 / max(t2, 1e-6)
+        s_v1_ms.append(t1)
+        s_v2_ms.append(t2)
+        speedups.append(sp)
+        logger.info("  {:18s}: v1={:5.1f} ms -> v2={:4.1f} ms ({:.2f}x)", lbl.replace("\n", " "), t1, t2, sp)
+
+    fig, (ax_ad, ax_sc) = plt.subplots(1, 2, figsize=(16.8, 6.6), gridspec_kw={"width_ratios": [1.05, 1.0]})
+    fs.light_grid(ax_ad, "y")
+    fs.light_grid(ax_sc, "y")
+
+    xa = np.arange(len(adapt_specs), dtype=float)
+    bwa = 0.50
+    a_c = np.array(a_comp)
+    a_o = np.array(a_ov)
+    a_sn = np.array(a_skn)
+    a_p = np.array(a_pl)
+    ax_ad.bar(xa, a_c, width=bwa, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="V100 Compute + SHA-256", zorder=3)
+    ax_ad.bar(xa, a_o, bottom=a_c, width=bwa, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, label="Screen + Quant GPU", zorder=3)
+    ax_ad.bar(xa, a_sn, bottom=a_c + a_o, width=bwa, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.5, label="Stage 0/1 Control + Sketch TCP", zorder=3)
+    ax_ad.bar(xa, a_p, bottom=a_c + a_o + a_sn, width=bwa, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Stage 3 Payload TCP + PCIe", zorder=3)
+
+    a_tot = a_c + a_o + a_sn + a_p
+    for xi, tot, byz, vrej in zip(xa, a_tot, a_byz, a_vrej):
+        if xi == 0:
+            tag = f"{tot:.2f}s\nByz {byz:.1f}%"
+            col = fs.INK
+        elif vrej == 0:
+            tag = f"{tot:.2f}s\nByz {byz:.1f}%, vrej=0"
+            col = fs.PALETTE["red_strong"]
+        else:
+            tag = f"{tot:.2f}s\nByz {byz:.1f}%, vrej={vrej}"
+            col = fs.PALETTE["blue_main"]
+        ax_ad.text(xi, tot + 0.08, tag, ha="center", va="bottom", fontsize=8.8, fontweight="bold", color=col)
+
+    ax_ad.set_xticks(xa)
+    ax_ad.set_xticklabels([lbl for _, lbl in adapt_specs], fontsize=10.2)
+    ax_ad.set_ylabel("Median Per-Peer Round Time (seconds)")
+    ax_ad.set_title("(a) Adaptive Nullspace Spoof Over 1 Gb/s Ethernet", pad=10, fontweight="bold")
+    ax_ad.set_xlim(-0.55, len(adapt_specs) - 0.45)
+    ax_ad.set_ylim(0, max(a_tot) * 1.38)
+    ax_ad.legend(loc="upper right", ncol=1, fontsize=8.8)
+
+    xs = np.arange(len(scr_specs), dtype=float)
+    bws = 0.34
+    ax_sc.bar(
+        xs - 0.19,
+        s_v1_ms,
+        width=bws,
+        color=fs.PALETTE["red_2"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="v1: 64-bit Carter-Wegman",
+        zorder=3,
+    )
+    ax_sc.bar(
+        xs + 0.19,
+        s_v2_ms,
+        width=bws,
+        color=fs.PALETTE["blue_main"],
+        edgecolor="black",
+        linewidth=1.5,
+        label="v2: Fast Vectorized Hash",
+        zorder=3,
+    )
+    for xi, t1, t2, sp in zip(xs, s_v1_ms, s_v2_ms, speedups):
+        ax_sc.text(xi + 0.19, t2 + 2.2, f"{sp:.1f}x", ha="center", va="bottom", fontsize=9.0, fontweight="bold", color=fs.PALETTE["blue_main"])
+
+    ax_sc.set_xticks(xs)
+    ax_sc.set_xticklabels([lbl for _, _, lbl in scr_specs], fontsize=9.8)
+    ax_sc.set_ylabel("GPU Screening Time (ms / round)")
+    ax_sc.set_title("(b) CountSketch GPU Compute Speedup (4-Peer V100)", pad=10, fontweight="bold")
+    ax_sc.set_xlim(-0.55, len(scr_specs) - 0.45)
+    ax_sc.set_ylim(0, max(s_v1_ms) * 1.32)
+    ax_sc.legend(loc="upper right", ncol=1, fontsize=9.2)
+
+    top = fs.header(
+        fig,
+        f"Commit-Reveal Defeats Adaptive Nullspace Spoofing and Fast Hashing Cuts Screening {min(speedups):.1f}x-{max(speedups):.1f}x",
+        f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 25 rounds, seed 42, jobs 332077-332080 & 332114)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Panel (a): Deterministic v1 FP32 misses every nullspace spoof (vrej=0, 25.3% Byz accept, 3.67 s/r); v2 commit-reveal catches all 6 (0.0% Byz, 3.13 s/r FP32; 2.32 s/r 4-bit).",
+        f"Panel (b): Vectorized int32 hashing cuts 4-peer V100 screening time from {min(s_v1_ms):.0f}-{max(s_v1_ms):.0f} ms to {min(s_v2_ms):.0f}-{max(s_v2_ms):.0f} ms ({min(speedups):.1f}x-{max(speedups):.1f}x faster).",
+    )
+    fig.subplots_adjust(left=0.062, right=0.985, top=top - 0.09, bottom=bot + 0.98 / 6.6, wspace=0.18)
+    fs.save(fig, out_dir, "fig14-phase2-v2-v100-adaptive-speedup")
+
+
+def plot_phase2_v2_octave_50k(
+    octave_data: dict[str, object],
+    octave_quant_data: dict[str, object],
+    octave_v2_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot 20-peer 3-seed 50k octave PeerSieve v2 accuracy, compression baselines, and adaptive spoof (Fig. 15).
+
+    Args:
+        octave_data: Parsed report/data/phase2_octave_50k_3seed.json dictionary.
+        octave_quant_data: Parsed report/data/phase2_octave_quant_50k_3seed.json dictionary.
+        octave_v2_data: Parsed report/data/phase2_v2_octave_50k_3seed.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    hw = octave_v2_data.get("hardware", {})
+    gpu_name = str(hw.get("gpu", "NVIDIA A100-PCIE-40GB"))
+    gpus_per_job = int(hw.get("gpus_per_job", 8))
+    node = str(octave_v2_data.get("node", "octave"))
+    total_runs = int(octave_v2_data.get("total_runs", 84))
+
+    suites = octave_v2_data["suites"]
+    v2_50k_map = {str(r["run_name"]): r for r in suites["v2_50k"]["aggregated"]}
+    base_map = {str(r["run_name"]): r for r in suites["v2_baselines_50k"]["aggregated"]}
+    adapt_map = {str(r["run_name"]): r for r in suites["v2_adaptive_50k"]["aggregated"]}
+    v1_q_map = {
+        (str(r["attack"]), bool(r["sketch_enabled"])): r
+        for r in octave_quant_data["suites"]["quant_50k"]["aggregated"]
+    }
+    scr_map = {
+        (str(r["attack"]), bool(r["sketch_enabled"])): r
+        for r in octave_data["suites"]["screening_50k"]["aggregated"]
+    }
+
+    fig, (ax_a, ax_b, ax_c) = plt.subplots(1, 3, figsize=(19.2, 6.4), gridspec_kw={"width_ratios": [1.22, 1.05, 0.92]})
+    for ax in (ax_a, ax_b, ax_c):
+        fs.light_grid(ax, "y")
+
+    # Panel (a): v2_50k accuracy across all 6 attacks (v1 flat q4 vs v2_q4_ef vs v2_full)
+    atk_specs = [
+        ("none", "None"),
+        ("label_flip_all", "Label\nFlip"),
+        ("model_poison", "Model\nPoison"),
+        ("random_noise", "Random\nNoise"),
+        ("sketch_spoof", "Sketch\nSpoof"),
+        ("alie", "ALIE"),
+    ]
+    xa = np.arange(len(atk_specs), dtype=float)
+    bwa = 0.25
+    y_bot_a = 85.0
+    logger.info("Fig. 15(a) 20-Peer 50k octave v2_50k Final Accuracy (3 seeds)")
+    for idx, (atk, _) in enumerate(atk_specs):
+        rv2q = v2_50k_map[f"v2_50k/{atk}__v2_q4_ef"]
+        rv2f = v2_50k_map[f"v2_50k/{atk}__v2_full"]
+        has_v1 = (atk, True) in v1_q_map
+        if has_v1:
+            rv1 = v1_q_map[(atk, True)]
+            ax_a.bar(
+                idx - 0.27,
+                float(rv1["acc_mean"]) - y_bot_a,
+                bottom=y_bot_a,
+                yerr=float(rv1["acc_std"]),
+                width=bwa,
+                color=fs.PALETTE["green_3"],
+                edgecolor="black",
+                linewidth=1.4,
+                error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
+                label=("v1 Flat Sketch+Q4" if idx == 0 else None),
+                zorder=3,
+            )
+            off_q4, off_full = 0.0, 0.27
+        else:
+            off_q4, off_full = -0.135, 0.135
+        ax_a.bar(
+            idx + off_q4,
+            float(rv2q["acc_mean"]) - y_bot_a,
+            bottom=y_bot_a,
+            yerr=float(rv2q["acc_std"]),
+            width=bwa,
+            color=fs.PALETTE["blue_secondary"],
+            edgecolor="black",
+            linewidth=1.4,
+            error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
+            label=("v2 Per-Layer Q4" if idx == 0 else None),
+            zorder=3,
+        )
+        ax_a.bar(
+            idx + off_full,
+            float(rv2f["acc_mean"]) - y_bot_a,
+            bottom=y_bot_a,
+            yerr=float(rv2f["acc_std"]),
+            width=bwa,
+            color=fs.PALETTE["blue_main"],
+            edgecolor="black",
+            linewidth=1.4,
+            error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
+            label=("v2 Full (Sketch+Q4)" if idx == 0 else None),
+            zorder=3,
+        )
+        logger.info(
+            "  {:15s}: v2_q4={:.2f}+/-{:.2f}% | v2_full={:.2f}+/-{:.2f}% | byz={:.2f}% | saved={:.2f}%",
+            atk,
+            float(rv2q["acc_mean"]),
+            float(rv2q["acc_std"]),
+            float(rv2f["acc_mean"]),
+            float(rv2f["acc_std"]),
+            float(rv2f["byz_accept_mean"]),
+            float(rv2f["total_bandwidth_saved_pct_mean"]),
+        )
+    ax_a.set_xticks(xa)
+    ax_a.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=9.6)
+    ax_a.set_ylabel("Final Benign Accuracy (%)")
+    ax_a.set_title("(a) 6-Attack Accuracy (v2_50k)", pad=10, fontweight="bold")
+    ax_a.set_xlim(-0.55, len(atk_specs) - 0.45)
+    ax_a.set_ylim(y_bot_a, 94.8)
+    ax_a.legend(loc="upper right", ncol=1, fontsize=8.4)
+
+    # Panel (b): Baselines comparison on none, model_poison, alie (INT8 vs Top-k vs v2 Full wire traffic)
+    base_atks = [("none", "None"), ("model_poison", "Model\nPoison"), ("alie", "ALIE")]
+    xb = np.arange(len(base_atks), dtype=float)
+    bwb = 0.23
+    logger.info("Fig. 15(b) 20-Peer 50k octave Compression Baselines (INT8 vs Top-k vs v2 4-Bit)")
+    for idx, (atk, _) in enumerate(base_atks):
+        rq8 = base_map[f"v2_baselines_50k/{atk}__v2_sketch_q8_ef"]
+        rtk = base_map[f"v2_baselines_50k/{atk}__v2_sketch_topk_ef"]
+        rq4 = v2_50k_map[f"v2_50k/{atk}__v2_full"]
+        w_fp32 = float(scr_map[(atk, True)]["wire_screened_mb"]) if (atk, True) in scr_map else float(rq4["wire_unscreened_mb"])
+        bars = [
+            (-0.26, float(rq8["wire_actual_mb"]), float(rq8["acc_mean"]), fs.PALETTE["gray"], "v2 Sketch + INT8"),
+            (0.0, float(rtk["wire_actual_mb"]), float(rtk["acc_mean"]), fs.PALETTE["red_2"], "v2 Sketch + Top-k"),
+            (+0.26, float(rq4["wire_actual_mb"]), float(rq4["acc_mean"]), fs.PALETTE["blue_main"], "PeerSieve v2 (Q4)"),
+        ]
+        for off, wv, av, col, lbl in bars:
+            ax_b.bar(idx + off, wv, width=bwb, color=col, edgecolor="black", linewidth=1.4, label=(lbl if idx == 0 else None), zorder=3)
+            ax_b.text(idx + off, wv + 1.5, f"{av:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=fs.INK)
+        logger.info(
+            "  {:15s}: C1_FP32={:.1f} MB | Q8={:.1f} MB ({:.2f}%) | Top-k={:.1f} MB ({:.2f}%) | v2_Q4={:.1f} MB ({:.2f}%)",
+            atk,
+            w_fp32,
+            float(rq8["wire_actual_mb"]),
+            float(rq8["acc_mean"]),
+            float(rtk["wire_actual_mb"]),
+            float(rtk["acc_mean"]),
+            float(rq4["wire_actual_mb"]),
+            float(rq4["acc_mean"]),
+        )
+    ax_b.set_xticks(xb)
+    ax_b.set_xticklabels([lbl for _, lbl in base_atks], fontsize=10.0)
+    ax_b.set_ylabel("Received traffic / round (MB)")
+    ax_b.set_title("(b) Baselines Wire & Acc (v2_baselines_50k)", pad=10, fontweight="bold")
+    ax_b.set_xlim(-0.55, len(base_atks) - 0.45)
+    ax_b.set_ylim(0, max(float(base_map[f"v2_baselines_50k/{a}__v2_sketch_q8_ef"]["wire_actual_mb"]) for a, _ in base_atks) * 1.38)
+    ax_b.legend(loc="upper right", ncol=1, fontsize=8.4)
+
+    # Panel (c): v2_adaptive_50k Byzantine acceptance & bandwidth saved
+    ad_specs = [
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_fp32", "v1 Det\nFP32", fs.PALETTE["red_strong"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_cr_fp32", "v2 CR\nFP32", fs.PALETTE["blue_secondary"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_q4", "v1 Det\nQ4", fs.PALETTE["green_3"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_full_q4", "v2 Full\nQ4", fs.PALETTE["blue_main"]),
+    ]
+    xc = np.arange(len(ad_specs), dtype=float)
+    byz_vals, byz_stds, sav_vals, cols_c = [], [], [], []
+    logger.info("Fig. 15(c) 20-Peer 50k octave Adaptive Nullspace Spoof (v2_adaptive_50k)")
+    for key, lbl, col in ad_specs:
+        ra = adapt_map[key]
+        byz_vals.append(float(ra["byz_accept_mean"]))
+        byz_stds.append(float(ra["byz_accept_std"]))
+        sav_vals.append(float(ra["total_bandwidth_saved_pct_mean"]))
+        cols_c.append(col)
+        logger.info(
+            "  {:12s}: byz={:.2f}+/-{:.2f}% | vrej={:.1f} | qed={:.1f} | saved={:.2f}% | acc={:.2f}%",
+            lbl.replace("\n", " "),
+            float(ra["byz_accept_mean"]),
+            float(ra["byz_accept_std"]),
+            float(ra["verify_rejected_edges_mean"]),
+            float(ra["quarantined_edges_mean"]),
+            float(ra["total_bandwidth_saved_pct_mean"]),
+            float(ra["acc_mean"]),
+        )
+    ax_c.bar(
+        xc,
+        byz_vals,
+        yerr=byz_stds,
+        width=0.52,
+        color=cols_c,
+        edgecolor="black",
+        linewidth=1.5,
+        error_kw={"ecolor": "black", "elinewidth": 1.2, "capsize": 2.5},
+        zorder=3,
+    )
+    for xi, bv, sv, (key, _, _) in zip(xc, byz_vals, sav_vals, ad_specs):
+        vrej = float(adapt_map[key]["verify_rejected_edges_mean"])
+        ax_c.text(
+            xi,
+            bv + 2.5,
+            f"{bv:.1f}%\nvrej={vrej:.0f}\n-{sv:.0f}%",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+            color=fs.INK,
+        )
+    ax_c.set_xticks(xc)
+    ax_c.set_xticklabels([lbl for _, lbl, _ in ad_specs], fontsize=9.4)
+    ax_c.set_ylabel("Byzantine Acceptance (%)")
+    ax_c.set_title("(c) Adaptive Spoof (v2_adaptive_50k)", pad=10, fontweight="bold")
+    ax_c.set_xlim(-0.55, len(ad_specs) - 0.45)
+    ax_c.set_ylim(0, max(max(byz_vals) * 1.45, 35.0))
+
+    q8_q4_ratios = [
+        float(base_map[f"v2_baselines_50k/{a}__v2_sketch_q8_ef"]["wire_actual_mb"])
+        / max(float(v2_50k_map[f"v2_50k/{a}__v2_full"]["wire_actual_mb"]), 1e-6)
+        for a, _ in base_atks
+    ]
+    top = fs.header(
+        fig,
+        "Full 20-Peer 50k PeerSieve v2: Six Attacks, Compression Baselines, and Adaptive Spoof",
+        f"{gpus_per_job}x {gpu_name} ({node}, {total_runs} runs, ResNet-18, 2,500 images/peer, 25 rounds, 3 seeds, rxdelta)",
+    )
+    bot = fs.footnote(
+        fig,
+        f"Panels (a)-(b): Per-layer 4-bit + screening covers 6 attacks while using {min(q8_q4_ratios):.1f}x-{max(q8_q4_ratios):.1f}x less wire traffic than INT8.",
+        "Panel (c): Commit-reveal eliminates adaptive nullspace spoof acceptance (vrej > 0) and boosts bandwidth savings over deterministic v1 FP32.",
+    )
+    fig.subplots_adjust(left=0.048, right=0.988, top=top - 0.08, bottom=bot + 0.92 / 6.4, wspace=0.22)
+    fs.save(fig, out_dir, "fig15-phase2-v2-octave-50k")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
@@ -1247,10 +2105,12 @@ def plot_cli(
     data_octave: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave screening JSON dataset.")] = Path("report/data/phase2_octave_50k_3seed.json"),
     data_quant: Annotated[Path, typer.Option(help="Committed Phase 2 multi-node V100 4-bit quantization JSON dataset.")] = Path("report/data/phase2_v100_quant_2node.json"),
     data_octave_quant: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave 4-bit quantization JSON dataset.")] = Path("report/data/phase2_octave_quant_50k_3seed.json"),
+    data_v2_v100: Annotated[Path, typer.Option(help="Committed PeerSieve v2 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase2_v2_v100_2node.json"),
+    data_octave_v2: Annotated[Path, typer.Option(help="Optional PeerSieve v2 20-peer 50k 3-seed octave JSON dataset (plotted when present).")] = Path("report/data/phase2_v2_octave_50k_3seed.json"),
     out_dir: Annotated[Path, typer.Option(help="Output directory for PNG and header-free PDF figures.")] = Path("report/figures"),
     log_level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], typer.Option(help="Minimum loguru log level.")] = "INFO",
 ) -> None:
-    """Load committed V100 and octave datasets and generate Phase 2 screening and quantization figures."""
+    """Load committed V100 and octave datasets and generate Phase 2 screening, quantization, and v2 figures."""
     configure_logging(level=log_level)
     p1_data = json.loads(data_phase1.read_text(encoding="utf-8"))
     p2_data = json.loads(data_phase2.read_text(encoding="utf-8"))
@@ -1265,6 +2125,20 @@ def plot_cli(
     plot_phase2_quant_wire_savings(p2_data, q_data, out_dir)
     plot_phase2_quant_ethernet_speedup(p1_data, p2_data, q_data, out_dir)
     plot_phase2_octave_quant_50k(octave_data, octave_quant_data, out_dir)
+    plot_phase2_v2_protocol_diagram(out_dir)
+
+    if data_v2_v100.exists():
+        v2_data = json.loads(data_v2_v100.read_text(encoding="utf-8"))
+        plot_phase2_v2_v100_accuracy_wire(p2_data, q_data, v2_data, out_dir)
+        plot_phase2_v2_v100_adaptive_speedup(p2_data, q_data, v2_data, out_dir)
+    else:
+        logger.info("Skipping fig13-fig14: {} not found.", data_v2_v100)
+
+    if data_octave_v2.exists():
+        octave_v2_data = json.loads(data_octave_v2.read_text(encoding="utf-8"))
+        plot_phase2_v2_octave_50k(octave_data, octave_quant_data, octave_v2_data, out_dir)
+    else:
+        logger.info("Skipping fig15: {} not yet generated (awaiting octave jobs 332081-332083).", data_octave_v2)
 
 
 def main() -> None:

@@ -8,6 +8,8 @@ This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., 
 | [report/phase1/motivation_report.md](report/phase1/motivation_report.md) | Real multi-node V100 `1 Gb/s` Ethernet bandwidth and round-time bottlenecks (`fig5`, `fig6`) |
 | [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening on V100 Ethernet and 20-peer 50k `octave` (`fig7`–`fig9`) |
 | [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | 4-bit block compression and CountSketch + 4-bit EF on V100 Ethernet and 20-peer 50k `octave` (`fig10`–`fig12`) |
+| [report/phase2/v2_report.md](report/phase2/v2_report.md) | PeerSieve v2 unified commit-reveal screening and per-layer 4-bit compression (`fig0`, `fig13`–`fig14`; `fig15` ready for `octave`) |
+| [report/paper_draft.md](report/paper_draft.md) | Consolidated systems paper manuscript combining Phase 1 motivation and PeerSieve v2 evaluation |
 | [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md) | Full 50k/10k suites, Slurm commands, and figure reproduction steps |
 
 ## Quick start
@@ -57,7 +59,7 @@ Every completed run writes four files inside its output directory:
 # Log a Markdown summary table for any output folder (add --out table.md to save it)
 uv run python -m experiments.phase1.summarize outputs/phase1_smoke --title "Smoke Check"
 
-# Rebuild all 6 Phase 1 figures (`fig1`–`fig6`) and 6 Phase 2 figures (`fig7`–`fig12`) in report/figures/ from report/data/
+# Rebuild all 6 Phase 1 figures (`fig1`–`fig6`) and Phase 2 figures (`fig0`, `fig7`–`fig14`, plus `fig15` once octave v2 JSON exists) in report/figures/ from report/data/
 uv run python -m experiments.phase1.plot_figures
 uv run python -m experiments.phase2.plot_figures
 ```
@@ -170,9 +172,9 @@ uv run python -m experiments.phase1.summarize outputs/phase1_50k \
 | `--job-id`, `--commit` | `None` | Optional Slurm job ID and git hash metadata for exported JSON |
 | `--log-level` | `INFO` | Minimum `loguru` log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
-### 3. Figure builders (`experiments.phase1.plot_figures` and `experiments.phase2.plot_figures`)
+### 3. Figure builders and v2 exporter (`experiments.phase1.plot_figures`, `experiments.phase2.plot_figures`, and `experiments.phase2.export_v2_octave`)
 
-Reads the committed JSON datasets under `report/data/` and writes all 12 PNG (300 dpi) and header-free PDF figures (`fig1`–`fig6` from Phase 1, `fig7`–`fig12` from Phase 2) to `report/figures/`.
+Reads the committed JSON datasets under `report/data/` and writes PNG (300 dpi) and header-free PDF figures (`fig1`–`fig6` from Phase 1; `fig0`, `fig7`–`fig14` from Phase 2, plus `fig15` when `phase2_v2_octave_50k_3seed.json` is present) to `report/figures/`.
 
 ```bash
 uv run python -m experiments.phase1.plot_figures \
@@ -187,7 +189,15 @@ uv run python -m experiments.phase2.plot_figures \
   --data-octave report/data/phase2_octave_50k_3seed.json \
   --data-quant report/data/phase2_v100_quant_2node.json \
   --data-octave-quant report/data/phase2_octave_quant_50k_3seed.json \
+  --data-v2-v100 report/data/phase2_v2_v100_2node.json \
   --out-dir report/figures
+
+# Aggregate completed octave PeerSieve v2 runs into JSON + Markdown tables
+uv run python -m experiments.phase2.export_v2_octave \
+  --input-dir outputs/phase2_v2_octave \
+  --out-json report/data/phase2_v2_octave_50k_3seed.json \
+  --out-md outputs/phase2_v2_octave/v2_tables.md \
+  --slurm-jobs 332081,332082,332083
 ```
 
 For full Slurm scripts (`slurm_run.sh`), multi-node V100 Ethernet commands, and 10k/50k reproduction recipes, see [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md).
@@ -207,7 +217,7 @@ For full Slurm scripts (`slurm_run.sh`), multi-node V100 Ethernet commands, and 
 | `--samples-per-node` | int (`>= 10`) | Total train + validation samples per peer |
 | `--rounds` | int (`>= 1`) | Total communication rounds |
 | `--topology` | `ring`, `random`, `small_world` | Communication graph family |
-| `--attack` | `none`, `label_flip`, `label_flip_all`, `model_poison`, `random_noise`, `sketch_spoof` | Attack on malicious peers |
+| `--attack` | `none`, `label_flip`, `label_flip_all`, `model_poison`, `random_noise`, `sketch_spoof`, `adaptive_sketch_spoof`, `alie` | Attack on malicious peers |
 | `--byzantine-frac` | float (`0.0` to `1.0`) | Fraction of Byzantine peers |
 | `--val-split` | `local`, `iid` | Non-IID local shard validation vs. balanced validation |
 | `--val-grad-sign` | `descent`, `ascent` | Validation direction: `descent` ($-\nabla F_i$) or `ascent` ($+\nabla F_i$) |
@@ -241,8 +251,8 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 - Training: `lr`, `lr_schedule` (`constant` or `cosine`), `local_epochs`, `momentum`, `weight_decay`, `batch_size`, `augment`, `grad_clip_norm`, `val_grad_weight_decay`, `alpha_dir`, `val_frac`, `data_dir`
 - Topology and attacks: `er_p`, `ws_k`, `ws_p`, `byz_local_epochs`, `poison_lambda`, `noise_sigma`
 - TrustGraph scoring: `alpha`, `trustgraph_use_relu`, `trustgraph_metric` (`cosine` or `euclidean`), `trustgraph_score_threshold`, `trustgraph_clip_norm`, `trustgraph_clip_mode` (`update` or `model`), `trustgraph_clip_factor`
-- Pre-transfer CountSketch screening: `sketch_enabled`, `sketch_rows`, `sketch_width`, `sketch_margin`, `sketch_verify`, `sketch_verify_tol`, `sketch_reciprocal`, `sketch_quarantine_rounds`, `sketch_quarantine_streak`
-- 4-bit block compression: `quant_enabled`, `quant_bits`, `quant_block_size`, `quant_error_feedback`, `quant_verify_tol_floor`
+- Pre-transfer CountSketch screening: `sketch_enabled`, `sketch_rows`, `sketch_width`, `sketch_margin`, `sketch_verify`, `sketch_verify_tol`, `sketch_reciprocal`, `sketch_quarantine_rounds`, `sketch_quarantine_streak`, `sketch_commit_reveal`, `sketch_adaptive_margin_z`, `sketch_skip_quarantined`, `sketch_escalate_cosine_quarantine`, `sketch_shadow_probation_check`, `sketch_fast_hash`
+- Compression and error feedback: `quant_enabled`, `quant_mode` (`block_q4`, `block_q8`, or `topk`), `quant_bits`, `quant_block_size`, `quant_error_feedback`, `quant_verify_tol_floor`, `quant_preserve_small_tensors`, `quant_analytical_verify_bound`, `quant_analytical_verify_sigma`, `quant_topk_ratio`
 
 ### Named suites ([experiments/phase1/suites.py](experiments/phase1/suites.py) and [experiments/phase2/suites.py](experiments/phase2/suites.py))
 
@@ -263,6 +273,10 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 | `screening_margin_sweep` | `phase2` | 8 | `rxdelta` CountSketch margin sweep (`m` in `{0.0, 0.005, 0.01, 0.02}`) |
 | `quant_smoke` | `phase2` | 4 | Quick `rxdelta` `model_poison` sanity check comparing FP32, `q4_ef`, `q4_noef`, and `sketch+q4_ef` |
 | `quant_50k` | `phase2` | 10 | 20-peer 50k `rxdelta` comparison of `q4_ef` alone vs. `sketch+q4_ef` across 5 attacks |
+| `v2_smoke` | `phase2` | 4 | Quick PeerSieve v2 check (`v2_q4_ef`, `v2_full`, and `adaptive_sketch_spoof` `v1_det` vs. `v2_cr`) |
+| `v2_50k` | `phase2` | 12 | 20-peer 50k `rxdelta` PeerSieve v2 `v2_q4_ef` vs. `v2_full` across 6 attacks including `alie` |
+| `v2_baselines_50k` | `phase2` | 12 | 20-peer 50k `rxdelta` compression baselines (`block_q8` and matched-budget `topk`) across 3 attacks |
+| `v2_adaptive_50k` | `phase2` | 4 | 20-peer 50k `rxdelta` `adaptive_sketch_spoof` comparing `v1_det` vs. `v2_cr` in FP32 and 4-bit |
 
 ## Project structure
 
@@ -287,18 +301,20 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 │   └── transport.py                # LocalTransport, TcpPeerTransport, TransportStats, TCP benchmark
 ├── experiments/
 │   ├── phase1/                     # Reproduction CLI, suites, summarize, figstyle/figroles, Slurm runner
-│   └── phase2/                     # Screening and 4-bit compression suites, Phase 2 CLI runner, Fig. 7–12 plotter
+│   └── phase2/                     # Screening, 4-bit, and v2 suites, CLI runner, octave exporter, Fig. 0 & 7–15 plotter
 ├── tests/
 │   ├── src/                        # Unit and integration tests mirroring src/
 │   ├── experiments/phase1/         # Phase 1 CLI, suite, summary, and figure tests
-│   └── experiments/phase2/         # Phase 2 screening CLI, suite, and figure tests
+│   └── experiments/phase2/         # Phase 2 CLI, suite, v2 exporter, and figure tests
 └── report/
+    ├── paper_draft.md              # Consolidated systems paper draft combining Phase 1 and PeerSieve v2
     ├── phase1/                     # TrustGraph-DFL reproduction and V100 motivation reports
     ├── phase2/
     │   ├── quantization_report.md  # Phase 2 4-bit block compression + EF V100 and 50k report
-    │   └── screening_report.md     # Phase 2 CountSketch screening V100 and 50k report
-    ├── data/                       # Committed 50k, FPR, V100 screening/quant, and Phase 2 octave JSON datasets
-    └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig1`–`fig12`)
+    │   ├── screening_report.md     # Phase 2 CountSketch screening V100 and 50k report
+    │   └── v2_report.md            # PeerSieve v2 unified protocol V100 report and pre-octave audit
+    ├── data/                       # Committed 50k, FPR, V100 screening/quant/v2, and Phase 2 octave JSON datasets
+    └── figures/                    # 300 dpi PNG and header-free PDF figures (`fig0`, `fig1`–`fig14`)
 ```
 
 ## Development
