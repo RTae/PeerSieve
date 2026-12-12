@@ -1261,7 +1261,7 @@ def plot_phase2_v2_protocol_diagram(out_dir: Path) -> None:
             1.4,
             "Stage 0",
             "Commit-Reveal\n& Mute",
-            "64 B SHA-256 commit\n+ 32 B nonce to seed\n1 B skip muted edges\n(-27% to -80% sketch)",
+            "64 B SHA-256 commit\n+ 32 B nonce to seed\n1 B skip muted edges\n(-22% to -80% sketch)",
             fs.PALETTE["blue_main"],
             fs.tint(fs.PALETTE["blue_main"], 0.12),
         ),
@@ -1723,7 +1723,7 @@ def plot_phase2_v2_v100_adaptive_speedup(
     v2_data: dict[str, object],
     out_dir: Path,
 ) -> None:
-    """Plot real V100 Ethernet adaptive nullspace spoof defense (332114) and screening speedup (Fig. 14).
+    """Plot real V100 Ethernet adaptive nullspace spoof defense and screening speedup (Fig. 14).
 
     Args:
         p2_data: Parsed report/data/phase2_v100_screening_2node.json dictionary.
@@ -1859,7 +1859,7 @@ def plot_phase2_v2_v100_adaptive_speedup(
     top = fs.header(
         fig,
         f"Commit-Reveal Defeats Adaptive Nullspace Spoofing and Fast Hashing Cuts Screening {min(speedups):.1f}x-{max(speedups):.1f}x",
-        f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 25 rounds, seed 42, jobs 332077-332080 & 332114)",
+        f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
@@ -2060,24 +2060,26 @@ def plot_phase2_v2_octave_50k(
         error_kw={"ecolor": "black", "elinewidth": 1.2, "capsize": 2.5},
         zorder=3,
     )
-    for xi, bv, sv, (key, _, _) in zip(xc, byz_vals, sav_vals, ad_specs):
+    max_top_c = max(bv + bs for bv, bs in zip(byz_vals, byz_stds))
+    for xi, bv, bs, sv, (key, _, _) in zip(xc, byz_vals, byz_stds, sav_vals, ad_specs):
         vrej = float(adapt_map[key]["verify_rejected_edges_mean"])
+        col_txt = fs.PALETTE["red_strong"] if bv > 0.05 else fs.PALETTE["blue_main"]
         ax_c.text(
             xi,
-            bv + 2.5,
+            bv + bs + 1.4,
             f"{bv:.1f}%\nvrej={vrej:.0f}\n-{sv:.0f}%",
             ha="center",
             va="bottom",
-            fontsize=8.0,
+            fontsize=8.2,
             fontweight="bold",
-            color=fs.INK,
+            color=col_txt,
         )
     ax_c.set_xticks(xc)
     ax_c.set_xticklabels([lbl for _, lbl, _ in ad_specs], fontsize=9.4)
     ax_c.set_ylabel("Byzantine Acceptance (%)")
     ax_c.set_title("(c) Adaptive Spoof (v2_adaptive_50k)", pad=10, fontweight="bold")
     ax_c.set_xlim(-0.55, len(ad_specs) - 0.45)
-    ax_c.set_ylim(0, max(max(byz_vals) * 1.45, 35.0))
+    ax_c.set_ylim(0, max(max_top_c * 1.38, 42.0))
 
     q8_q4_ratios = [
         float(base_map[f"v2_baselines_50k/{a}__v2_sketch_q8_ef"]["wire_actual_mb"])
@@ -2138,7 +2140,7 @@ def plot_cli(
         octave_v2_data = json.loads(data_octave_v2.read_text(encoding="utf-8"))
         plot_phase2_v2_octave_50k(octave_data, octave_quant_data, octave_v2_data, out_dir)
     else:
-        logger.info("Skipping fig15: {} not yet generated (awaiting octave jobs 332081-332083).", data_octave_v2)
+        logger.info("Skipping fig15: {} not found.", data_octave_v2)
 
 
 def main() -> None:

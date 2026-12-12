@@ -8,8 +8,8 @@ This report tests [TrustGraph-DFL.pdf](../../TrustGraph-DFL.pdf) (Xu et al., CIB
 
 | Component | Configuration |
 |---|---|
-| Cluster node | `octave` |
-| GPUs | 8x NVIDIA A100-PCIE-40GB (`01:00.0` to `E1:00.0`, PCIe Gen4 x16 `SYS`) |
+| Compute server | Single 8-GPU server |
+| GPUs | 8x NVIDIA A100-PCIE-40GB (PCIe Gen4 x16) |
 | NVIDIA driver and CUDA | Driver `610.57.04`, CUDA `13.2` |
 | Software stack | Python `3.12.13`, PyTorch `2.15.0+cu132`, `torchvision 0.29.2`, `networkx 3.7` |
 

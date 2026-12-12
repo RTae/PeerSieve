@@ -43,8 +43,11 @@ def _opt_mean(vals: list[float | None]) -> float | None:
 
 def _parse_suite_and_run_name(summary_path: Path) -> tuple[str, str] | None:
     parts = summary_path.parts
-    for idx, part in enumerate(parts):
-        if part in V2_OCTAVE_SUITES and idx + 1 < len(parts):
+    # Match the deepest suite directory because `run.py suite` nests `<output_root>/<suite>/<run_name>`
+    # where `run_name` itself begins with `<suite>/<tag>`.
+    for idx in range(len(parts) - 2, -1, -1):
+        part = parts[idx]
+        if part in V2_OCTAVE_SUITES and parts[idx + 1] not in V2_OCTAVE_SUITES:
             tag = parts[idx + 1]
             return part, f"{part}/{tag}"
     return None

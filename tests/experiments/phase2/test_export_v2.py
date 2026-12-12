@@ -76,6 +76,8 @@ def populate_synthetic_v2_octave_outputs(root: Path, seeds: tuple[int, ...] = (4
     for suite_name in export_v2_octave.V2_OCTAVE_SUITES:
         for run_name, cfg in build_suite_runs(suite_name, ExperimentConfig()):
             for seed in seeds:
+                # Mirror `run.py suite` layout `<root>/<suite>/<run_name>/seed_<id>/summary.json`.
+                nested_root = root / suite_name
                 is_q8 = cfg.quant_enabled and cfg.quant_mode == "block_q8"
                 is_fp32 = not cfg.quant_enabled
                 if is_fp32:
@@ -91,7 +93,7 @@ def populate_synthetic_v2_octave_outputs(root: Path, seeds: tuple[int, ...] = (4
                 qed = 700 if (is_spoof and cfg.sketch_enabled and not is_adapt_det) else (450 if cfg.sketch_enabled and cfg.attack != "none" else 0)
                 acc = 0.919 if cfg.attack == "none" else (0.905 if cfg.quant_mode != "topk" else 0.892)
                 acc += 0.001 * (seed - 42)
-                _write_fake_summary(root, run_name, cfg, seed, acc=acc, byz_acc=byz_acc, wire_actual=wire, vrej=vrej, qed=qed)
+                _write_fake_summary(nested_root, run_name, cfg, seed, acc=acc, byz_acc=byz_acc, wire_actual=wire, vrej=vrej, qed=qed)
 
 
 def test_export_v2_octave_collects_all_suites_and_formats_markdown(tmp_path: Path) -> None:
