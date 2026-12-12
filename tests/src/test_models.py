@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from src.models import (
+    PretrainedResNet18CIFAR,
     augment_cifar_batch,
     build_model,
     compute_validation_gradient,
@@ -18,16 +19,34 @@ from src.models import (
 
 def test_build_model_and_frozen_batchnorm() -> None:
     gn_model = build_model("cnn2x2_gn")
-    xb = augment_cifar_batch(torch.randn(4, 3, 32, 32), generator=torch.Generator().manual_seed(0))
+    raw = torch.randn(4, 3, 32, 32)
+    xb = augment_cifar_batch(raw, generator=torch.Generator().manual_seed(0))
     assert xb.shape == (4, 3, 32, 32)
     assert gn_model(xb).shape == (4, 10)
 
-    rn = build_model("resnet18_scratch")
-    rn.train()
-    for mod in rn.modules():
+    # Vectorized augmentation matches reference per-image crop loop bit-for-bit.
+    ref_gen = torch.Generator().manual_seed(0)
+    out_ref = raw.clone()
+    flip_mask = torch.rand(4, generator=ref_gen, device="cpu") < 0.5
+    if bool(flip_mask.any()):
+        out_ref[flip_mask] = torch.flip(out_ref[flip_mask], dims=[3])
+    padded = torch.nn.functional.pad(out_ref, (4, 4, 4, 4), mode="reflect")
+    dy = torch.randint(0, 9, (4,), generator=ref_gen, device="cpu").tolist()
+    dx = torch.randint(0, 9, (4,), generator=ref_gen, device="cpu").tolist()
+    ref_cropped = torch.stack([padded[b, :, dy[b] : dy[b] + 32, dx[b] : dx[b] + 32] for b in range(4)], dim=0)
+    assert torch.equal(xb, ref_cropped)
+
+    # Scratch ResNet-18 keeps BatchNorm stats trainable; freeze_bn=True freezes them.
+    rn_scratch = build_model("resnet18_scratch")
+    rn_scratch.train()
+    assert any(mod.training is True for mod in rn_scratch.modules() if isinstance(mod, torch.nn.BatchNorm2d))
+    assert rn_scratch(xb).shape == (4, 10)
+
+    rn_frozen = PretrainedResNet18CIFAR(num_classes=10, pretrained=False, freeze_bn=True)
+    rn_frozen.train()
+    for mod in rn_frozen.modules():
         if isinstance(mod, torch.nn.BatchNorm2d):
             assert mod.training is False
-    assert rn(xb).shape == (4, 10)
 
     with pytest.raises(ValueError, match="Unknown model name"):
         build_model("vgg99")

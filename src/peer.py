@@ -15,6 +15,12 @@ from src.models import (
     train_local_epoch,
     vector_to_model,
 )
+from src.sketch import (
+    SketchConfig,
+    compute_countsketch,
+    screen_neighbor_sketches,
+    verify_sketch_match,
+)
 
 
 def sync_device(device: torch.device) -> None:
@@ -102,6 +108,12 @@ class PeerNode:
         self.x_val = x_val
         self.y_val = y_val
         self.device = device
+        self._cached_prev_sketch: tuple[int, torch.Tensor] | None = None
+        self._quarantine_until: dict[int, int] = {}
+        self._last_quarantined_ids: tuple[int, set[int]] | None = None
+        self._reject_streak: dict[int, int] = {}
+        self._quarantine_offenses: dict[int, int] = {}
+        self._probation_left: dict[int, int] = {}
 
     @property
     def param_count(self) -> int:
@@ -227,7 +239,7 @@ class PeerNode:
         if not self.is_byzantine or attack_cfg.name in {"none", "label_flip", "label_flip_all"}:
             return PeerPayload(sender_id=self.peer_id, post_model=step.post_model, update=step.update)
 
-        if attack_cfg.name == "model_poison":
+        if attack_cfg.name in {"model_poison", "sketch_spoof"}:
             mal_update = -attack_cfg.poison_lambda * step.update
             return PeerPayload(
                 sender_id=self.peer_id,
@@ -252,56 +264,289 @@ class PeerNode:
         raise ValueError(f"Unhandled attack name: {attack_cfg.name!r}")
 
     @torch.no_grad()
+    def prepare_decentralized_spoof_vec(
+        self,
+        step: LocalStepResult,
+        attack_cfg: AttackConfig,
+        delta_mode: str,
+    ) -> torch.Tensor | None:
+        """Return a benign-looking vector to advertise when executing sketch_spoof.
+
+        Args:
+            step: Output of local_step() for the current round.
+            attack_cfg: Configured attack settings.
+            delta_mode: Active scoring anchor ('sender' or 'receiver').
+
+        Returns:
+            Local benign vector to hash if attacker runs sketch_spoof, else None.
+        """
+        if not self.is_byzantine or attack_cfg.name != "sketch_spoof":
+            return None
+        return step.post_model if delta_mode == "receiver" else step.update
+
+    @torch.no_grad()
+    def compute_outgoing_sketch(
+        self,
+        payload: PeerPayload,
+        delta_mode: str,
+        sketch_cfg: SketchConfig,
+        round_idx: int,
+        spoof_vec: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, float]:
+        """Compute this peer's CountSketch advertisement and synchronized elapsed time.
+
+        Args:
+            payload: Outgoing PeerPayload built for this round.
+            delta_mode: Scoring anchor ('sender' hashes update; 'receiver' hashes post_model).
+            sketch_cfg: Validated SketchConfig specifying CountSketch dimensions and seed.
+            round_idx: Zero-based round index for salted hashing.
+            spoof_vec: Optional forged vector substituted for payload under sketch_spoof.
+
+        Returns:
+            Tuple of (FP32 sketch tensor of shape (rows, width), elapsed seconds).
+        """
+        vec = spoof_vec if spoof_vec is not None else (payload.post_model if delta_mode == "receiver" else payload.update)
+        sync_device(self.device)
+        t0 = time.perf_counter()
+        sketch = compute_countsketch(vec, sketch_cfg, round_idx)
+        sync_device(self.device)
+        return sketch, time.perf_counter() - t0
+
+    @torch.no_grad()
+    def screen_neighbors(
+        self,
+        step: LocalStepResult,
+        neighbor_sketches: dict[int, torch.Tensor],
+        agg_cfg: AggregatorConfig,
+        sketch_cfg: SketchConfig,
+        round_idx: int,
+    ) -> tuple[dict[int, bool], dict[int, float], float]:
+        """Estimate neighbor cosine scores from sketches and select which payloads to pull.
+
+        Args:
+            step: Output of local_step() for the current round.
+            neighbor_sketches: Map from neighbor ID to received CountSketch table.
+            agg_cfg: TrustGraph aggregation config providing val_grad_sign and score threshold.
+            sketch_cfg: CountSketch screening configuration.
+            round_idx: Zero-based round index matching incoming sketches.
+
+        Returns:
+            Tuple of (request_map {neighbor_id: bool}, est_scores {neighbor_id: float}, elapsed_sec).
+        """
+        if self.is_byzantine:
+            return {j: True for j in self.neighbors}, {}, 0.0
+        if step.val_grad is None:
+            raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
+
+        quarantined = {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
+        active_neighbors = [j for j in self.neighbors if j not in quarantined]
+        request_map = {j: False for j in self.neighbors}
+        est_scores: dict[int, float] = {}
+        self._cached_prev_sketch = None
+        self._last_quarantined_ids = (round_idx, quarantined)
+        if not active_neighbors:
+            return request_map, est_scores, 0.0
+
+        sync_device(self.device)
+        t0 = time.perf_counter()
+        ref_vec = -step.val_grad if agg_cfg.val_grad_sign == "descent" else step.val_grad
+        ref_sketch = compute_countsketch(ref_vec, sketch_cfg, round_idx)
+        self_prev_sketch = (
+            compute_countsketch(step.prev_model, sketch_cfg, round_idx)
+            if agg_cfg.trustgraph_delta_mode == "receiver"
+            else None
+        )
+        self._cached_prev_sketch = (round_idx, self_prev_sketch) if self_prev_sketch is not None else None
+        active_req, est_scores = screen_neighbor_sketches(
+            neighbor_ids=active_neighbors,
+            neighbor_sketches=neighbor_sketches,
+            ref_sketch=ref_sketch,
+            score_threshold=agg_cfg.trustgraph_score_threshold,
+            cfg=sketch_cfg,
+            self_prev_sketch=self_prev_sketch,
+        )
+        request_map.update(active_req)
+        sync_device(self.device)
+        return request_map, est_scores, time.perf_counter() - t0
+
+    def _enter_quarantine(
+        self,
+        neighbor_id: int,
+        round_idx: int,
+        quarantine_rounds: int,
+        *,
+        escalate: bool = True,
+    ) -> None:
+        """Place neighbor_id into OPEN quarantine with backoff (exponential on verify failures, capped on cosine streaks).
+
+        Args:
+            neighbor_id: Neighbor peer rank entering quarantine.
+            round_idx: Current zero-based round index.
+            quarantine_rounds: Base cooldown duration in rounds.
+            escalate: Whether to double cooldown on repeat offenses.
+
+        Returns:
+            None.
+        """
+        if escalate:
+            offenses = self._quarantine_offenses.get(neighbor_id, 0) + 1
+            self._quarantine_offenses[neighbor_id] = offenses
+            cooldown = quarantine_rounds * (1 << (offenses - 1))
+        else:
+            cooldown = quarantine_rounds
+        self._quarantine_until[neighbor_id] = round_idx + cooldown
+        self._reject_streak[neighbor_id] = 0
+        self._probation_left[neighbor_id] = 2
+
+    def build_serve_map(self, sketch_cfg: SketchConfig, round_idx: int) -> dict[int, bool]:
+        """Return per-neighbor upload permissions, refusing only quarantined peers.
+
+        Args:
+            sketch_cfg: CountSketch screening configuration controlling reciprocal blocking.
+            round_idx: Zero-based round index.
+
+        Returns:
+            Map from neighbor ID to True if uploads are allowed, False if quarantined.
+        """
+        if self.is_byzantine or not sketch_cfg.reciprocal:
+            return {j: True for j in self.neighbors}
+        return {j: (self._quarantine_until.get(j, -1) < round_idx) for j in self.neighbors}
+
+    @torch.no_grad()
     def aggregate_received(
         self,
         step: LocalStepResult,
         received: dict[int, PeerPayload],
         agg_cfg: AggregatorConfig,
         attack_name: str,
+        sketch_cfg: SketchConfig | None = None,
+        neighbor_sketches: dict[int, torch.Tensor] | None = None,
+        est_scores: dict[int, float] | None = None,
+        round_idx: int = 0,
+        peer_refused_ids: set[int] | frozenset[int] | None = None,
     ) -> tuple[AggregationResult | None, float]:
-        """Aggregate received neighbor payloads and update model_vec in-place.
+        """Verify and aggregate received neighbor payloads and update model_vec in-place.
 
         Args:
             step: Output of local_step() for the current round.
-            received: Map of neighbor ID to received PeerPayload.
+            received: Map of neighbor ID to received PeerPayload (pulled neighbors).
             agg_cfg: TrustGraph aggregation configuration.
             attack_name: Active attack name used to pick Byzantine state update behavior.
+            sketch_cfg: Optional SketchConfig for post-download commitment verification.
+            neighbor_sketches: Optional map of advertised neighbor CountSketches for verification.
+            est_scores: Optional map of Stage 1 estimated cosine scores for all neighbors.
+            round_idx: Zero-based round index for CountSketch verification.
+            peer_refused_ids: Optional set of neighbor IDs that refused upload due to their own quarantine.
 
         Returns:
             Tuple of (AggregationResult for benign peers or None for Byzantine peers, elapsed seconds).
         """
         sync_device(self.device)
         t0 = time.perf_counter()
+        cached_prev_sketch = self._cached_prev_sketch
+        self._cached_prev_sketch = None
+        cached_quarantined = self._last_quarantined_ids
+        self._last_quarantined_ids = None
 
         if not self.is_byzantine:
             if step.val_grad is None:
                 raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
-            nbr_posts = {j: received[j].post_model for j in self.neighbors}
-            nbr_updates = {j: received[j].update for j in self.neighbors}
-            res = aggregate_trustgraph(
+            pulled_ids = [j for j in self.neighbors if j in received]
+            screened_out_ids = {j for j in self.neighbors if j not in received}
+            quarantined_ids = (
+                set(cached_quarantined[1])
+                if (cached_quarantined is not None and cached_quarantined[0] == round_idx)
+                else set()
+            )
+            verify_rejected_ids: set[int] = set()
+            if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.verify and neighbor_sketches is not None:
+                prev_sketch = None
+                if agg_cfg.trustgraph_delta_mode == "receiver":
+                    if cached_prev_sketch is not None and cached_prev_sketch[0] == round_idx:
+                        prev_sketch = cached_prev_sketch[1]
+                    else:
+                        prev_sketch = compute_countsketch(step.prev_model, sketch_cfg, round_idx)
+                for j in pulled_ids:
+                    cand_vec = received[j].post_model if agg_cfg.trustgraph_delta_mode == "receiver" else received[j].update
+                    ok, _ = verify_sketch_match(
+                        cand_vec,
+                        neighbor_sketches[j],
+                        sketch_cfg,
+                        round_idx,
+                        self_prev_sketch=prev_sketch,
+                    )
+                    if not ok:
+                        verify_rejected_ids.add(j)
+
+            verified_ids = [j for j in pulled_ids if j not in verify_rejected_ids]
+            nbr_posts = {j: received[j].post_model for j in verified_ids}
+            nbr_updates = {j: received[j].update for j in verified_ids}
+            inner_res = aggregate_trustgraph(
                 self_post=step.post_model,
                 val_grad=step.val_grad,
-                neighbor_ids=self.neighbors,
+                neighbor_ids=verified_ids,
                 neighbor_posts=nbr_posts,
                 neighbor_updates=nbr_updates,
                 cfg=agg_cfg,
                 self_prev=step.prev_model,
                 self_update=step.update,
             )
+            weights = {j: inner_res.neighbor_weights.get(j, 0.0) for j in self.neighbors}
+            zero_frac = {j: inner_res.neighbor_zero_weight_frac.get(j, 1.0) for j in self.neighbors}
+            refused_ids = set(peer_refused_ids or ())
+            if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.quarantine_rounds > 0:
+                for j in self.neighbors:
+                    if j in quarantined_ids or j in refused_ids:
+                        continue
+                    if j in verify_rejected_ids:
+                        self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=True)
+                    elif zero_frac[j] >= 0.5:
+                        if self._probation_left.get(j, 0) > 0:
+                            has_verify_offense = self._quarantine_offenses.get(j, 0) > 0
+                            self._enter_quarantine(
+                                j, round_idx, sketch_cfg.quarantine_rounds, escalate=has_verify_offense
+                            )
+                        else:
+                            streak = self._reject_streak.get(j, 0) + 1
+                            self._reject_streak[j] = streak
+                            if sketch_cfg.quarantine_streak > 0 and streak >= sketch_cfg.quarantine_streak:
+                                self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=False)
+                    else:
+                        self._reject_streak[j] = 0
+                        prob_left = self._probation_left.get(j, 0)
+                        if prob_left > 0:
+                            prob_left -= 1
+                            self._probation_left[j] = prob_left
+                            if prob_left == 0:
+                                self._quarantine_offenses[j] = 0
+            scores = dict(inner_res.scores)
+            res = AggregationResult(
+                new_model=inner_res.new_model,
+                neighbor_weights=weights,
+                neighbor_zero_weight_frac=zero_frac,
+                scores=scores,
+                self_fallback=inner_res.self_fallback,
+                screened_out_ids=screened_out_ids,
+                verify_rejected_ids=verify_rejected_ids,
+                quarantined_ids=quarantined_ids,
+                peer_refused_ids=refused_ids,
+                sketch_scores=dict(est_scores or {}),
+            )
             self.model_vec = res.new_model
             sync_device(self.device)
             return res, time.perf_counter() - t0
 
-        if attack_name in {"label_flip", "label_flip_all"} and self.neighbors:
-            tensors = [step.post_model] + [received[j].post_model for j in self.neighbors]
+        avail_neighbors = [j for j in self.neighbors if j in received]
+        if attack_name in {"label_flip", "label_flip_all"} and avail_neighbors:
+            tensors = [step.post_model] + [received[j].post_model for j in avail_neighbors]
             self.model_vec = torch.stack(tensors, dim=0).mean(dim=0)
-        elif self.neighbors:
+        elif avail_neighbors:
             # Average with nearby neighbors and drop outlier payloads from other attackers.
             ref_norm = max(float(torch.linalg.vector_norm(step.update).item()), 1e-6)
             max_dist = 4.0 * ref_norm
             inliers = [
                 received[j].post_model
-                for j in self.neighbors
+                for j in avail_neighbors
                 if bool(torch.isfinite(received[j].post_model).all().item())
                 and float(torch.linalg.vector_norm(received[j].post_model - step.post_model).item()) <= max_dist
             ]

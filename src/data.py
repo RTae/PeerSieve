@@ -242,8 +242,10 @@ def _balanced_dirichlet_counts(
     col_targets = np.full(n_nodes, float(samples_per_node), dtype=np.float64)
 
     for _ in range(200):
-        weights *= (row_targets / weights.sum(axis=1))[:, None]
-        weights *= (col_targets / weights.sum(axis=0))[None, :]
+        row_sums = weights.sum(axis=1)
+        weights *= np.where(row_sums > 0.0, row_targets / np.where(row_sums > 0.0, row_sums, 1.0), 0.0)[:, None]
+        col_sums = weights.sum(axis=0)
+        weights *= np.where(col_sums > 0.0, col_targets / np.where(col_sums > 0.0, col_sums, 1.0), 0.0)[None, :]
 
     counts = np.floor(weights).astype(np.int64)
     remainders = weights - counts
@@ -315,6 +317,7 @@ def partition_dirichlet_balanced(
     val_split: str = "local",
     num_classes: int = 10,
     seed: int = 42,
+    only_rank: int | None = None,
 ) -> PartitionedDataset:
     """Split training data across peers with balanced Dirichlet non-IID skew and validation sets.
 
@@ -330,12 +333,15 @@ def partition_dirichlet_balanced(
         val_split: Either 'local' (non-IID shard holdout) or 'iid' (class-balanced validation).
         num_classes: Number of label classes.
         seed: Random seed for reproducible partitioning.
+        only_rank: Optional peer rank to materialize tensors for; other ranks receive empty shards.
 
     Returns:
         PartitionedDataset holding per-node train/val shards, test tensors, and class counts.
     """
     if val_split not in {"local", "iid"}:
         raise ValueError(f"Unknown val_split {val_split!r}; expected 'local' or 'iid'.")
+    if only_rank is not None and not (0 <= only_rank < n_nodes):
+        raise ValueError(f"only_rank must be in [0, {n_nodes - 1}], got {only_rank}.")
 
     rng = np.random.default_rng(seed)
     n_val = max(1, int(round(samples_per_node * val_frac))) if val_frac > 0 else 0
@@ -368,19 +374,26 @@ def partition_dirichlet_balanced(
             rng.shuffle(arr)
             val_indices.append(arr)
 
+    empty_x = x_train[:0].clone()
+    empty_y = y_train[:0].clone()
     nodes: list[NodeDataset] = []
     node_class_counts: list[list[int]] = []
     for i in range(n_nodes):
-        tr_idx = torch.from_numpy(train_indices[i])
-        va_idx = torch.from_numpy(val_indices[i])
-        nodes.append(
-            NodeDataset(
-                x_train=x_train[tr_idx].clone(),
-                y_train=y_train[tr_idx].clone(),
-                x_val=x_train[va_idx].clone(),
-                y_val=y_train[va_idx].clone(),
+        if only_rank is None or i == only_rank:
+            tr_idx = torch.from_numpy(train_indices[i])
+            va_idx = torch.from_numpy(val_indices[i])
+            nodes.append(
+                NodeDataset(
+                    x_train=x_train[tr_idx].clone(),
+                    y_train=y_train[tr_idx].clone(),
+                    x_val=x_train[va_idx].clone(),
+                    y_val=y_train[va_idx].clone(),
+                )
             )
-        )
+        else:
+            nodes.append(
+                NodeDataset(x_train=empty_x, y_train=empty_y, x_val=empty_x, y_val=empty_y)
+            )
         node_class_counts.append([int(counts[c, i]) for c in range(num_classes)])
 
     return PartitionedDataset(

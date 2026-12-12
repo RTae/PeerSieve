@@ -6,7 +6,12 @@ import threading
 import pytest
 import torch
 
-from src.distributed import _resolve_distributed_rank, run_distributed_peer
+from src.distributed import (
+    _register_and_discover_peers,
+    _resolve_distributed_rank,
+    _serialized_download_lock,
+    run_distributed_peer,
+)
 from src.models import build_model, model_to_vector
 from src.simulator import ExperimentConfig, prepare_dataset, seed_everything
 from src.topology import build_topology, select_byzantine_nodes
@@ -61,6 +66,15 @@ def test_distributed_peers_end_to_end_socketpair(tmp_path: Path) -> None:
         device=torch.device("cpu"),
         send_both_vectors=True,
     )
+    barrier_counts = [0] * world_size
+    for idx, tr in enumerate(transports):
+        orig_barrier = tr.barrier
+
+        def _counting_barrier(orig=orig_barrier, i=idx) -> None:
+            barrier_counts[i] += 1
+            orig()
+
+        tr.barrier = _counting_barrier  # type: ignore[method-assign]
 
     results: list[dict[str, object] | None] = [None] * world_size
     errors: list[BaseException] = []
@@ -90,6 +104,7 @@ def test_distributed_peers_end_to_end_socketpair(tmp_path: Path) -> None:
             tr.close()
 
     assert not errors, f"Distributed peer errors: {errors}"
+    assert barrier_counts == [1 + 2 * cfg.rounds] * world_size
     assert results[0] is not None
     assert all(results[r] is None for r in range(1, world_size))
     summary = results[0]["summary"]
@@ -185,3 +200,226 @@ def test_distributed_rxdelta_wire_bytes_and_adjacent_byzantine_stability(tmp_pat
     assert summary["wire_bytes_per_neighbor"] == param_count * 4
     expected_wire_mb = round((2 * param_count * 4) / 1e6, 2)
     assert summary["system_metrics"]["measured_transport_sec"]["wire_mb_per_peer_round"] == expected_wire_mb
+
+
+def _run_socketpair_distributed_case(cfg: ExperimentConfig) -> dict[str, object]:
+    """Run an in-memory multi-thread TcpPeerTransport experiment using Unix socketpairs."""
+    seed_everything(cfg.seed)
+    preloaded = prepare_dataset(cfg)
+    shared_init = model_to_vector(build_model(cfg.model_name))
+    graph = build_topology(cfg.topology, n_nodes=cfg.n_nodes, er_p=cfg.er_p, seed=cfg.seed)
+    param_count = int(shared_init.numel())
+    sketch_cfg = cfg.sketch_config()
+    send_both = cfg.trustgraph_delta_mode != "receiver"
+    transports = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={r: list(graph.neighbors(r)) for r in range(cfg.n_nodes)},
+        param_count=param_count,
+        device=torch.device("cpu"),
+        send_both_vectors=send_both,
+        sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
+    )
+
+    results: list[dict[str, object] | None] = [None] * cfg.n_nodes
+    errors: list[BaseException] = []
+
+    def _peer_worker(r: int) -> None:
+        try:
+            results[r] = run_distributed_peer(
+                cfg=cfg,
+                rank=r,
+                world_size=cfg.n_nodes,
+                local_rank=0,
+                transport=transports[r],
+                preloaded_data=preloaded,
+                init_vec=shared_init,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=_peer_worker, args=(r,)) for r in range(cfg.n_nodes)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60.0)
+    finally:
+        for tr in transports:
+            tr.close()
+
+    assert not errors, f"Distributed peer errors: {errors}"
+    assert results[0] is not None
+    assert all(results[r] is None for r in range(1, cfg.n_nodes))
+    return results[0]["summary"]
+
+
+def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> None:
+    """Verify two-stage CountSketch screening and spoof rejection over TcpPeerTransport."""
+    for delta_mode in ("receiver", "sender"):
+        cfg_mp = ExperimentConfig(
+            dataset="synthetic",
+            n_nodes=4,
+            samples_per_node=200,
+            alpha_dir=5.0,
+            val_split="iid",
+            rounds=4,
+            model_name="cnn2x2",
+            topology="random",
+            er_p=1.0,
+            byzantine_frac=0.25,
+            attack="model_poison",
+            aggregator="trustgraph",
+            val_grad_sign="descent",
+            trustgraph_clip_norm=True,
+            trustgraph_clip_mode="model",
+            trustgraph_delta_mode=delta_mode,
+            trustgraph_score_threshold=0.003,
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_margin=0.01,
+            sketch_verify=True,
+            sketch_verify_tol=0.05,
+            device="cpu",
+            eval_every=4,
+            seed=11,
+            output_dir=str(tmp_path / f"dist_mp_{delta_mode}"),
+            verbose=False,
+        )
+        summary = _run_socketpair_distributed_case(cfg_mp)
+        assert summary["had_nan"] is False
+        assert float(summary["byz_accept_cumulative"]) == 0.0
+        sm = summary["system_metrics"]
+        scr = sm["screening_metrics"]
+        assert scr["wire_mb_per_peer_round_screened"] < scr["wire_mb_per_peer_round_unscreened"]
+        assert float(scr["byz_screened_out_pct"]) > 50.0
+        assert "net_sketch_sec_per_peer" in sm["measured_transport_sec"]
+        assert "net_payload_sec_per_peer" in sm["measured_transport_sec"]
+
+    cfg_spoof = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=200,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=4,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.25,
+        attack="sketch_spoof",
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=0.003,
+        sketch_enabled=True,
+        sketch_rows=5,
+        sketch_width=4096,
+        sketch_margin=0.0,
+        sketch_verify=True,
+        sketch_verify_tol=0.05,
+        sketch_reciprocal=True,
+        sketch_quarantine_rounds=2,
+        device="cpu",
+        eval_every=4,
+        seed=11,
+        output_dir=str(tmp_path / "dist_spoof"),
+        verbose=False,
+    )
+    summary_spoof = _run_socketpair_distributed_case(cfg_spoof)
+    assert summary_spoof["had_nan"] is False
+    assert float(summary_spoof["byz_accept_cumulative"]) == 0.0
+    scr_spoof = summary_spoof["system_metrics"]["screening_metrics"]
+    assert int(scr_spoof["verify_rejected_edges"]) > 0
+    assert int(scr_spoof["quarantined_edges"]) > 0
+    assert float(scr_spoof["byz_screened_out_pct"]) > 30.0
+    assert float(scr_spoof["bandwidth_saved_pct"]) > 10.0
+
+
+def test_register_and_discover_peers_coord_cleanup_and_download_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    def _locked_worker(tag: str) -> None:
+        with _serialized_download_lock(tmp_path / "dl"):
+            events.append(f"enter_{tag}")
+            events.append(f"exit_{tag}")
+
+    t_dl0 = threading.Thread(target=_locked_worker, args=("a",))
+    t_dl1 = threading.Thread(target=_locked_worker, args=("b",))
+    t_dl0.start()
+    t_dl1.start()
+    t_dl0.join(timeout=5.0)
+    t_dl1.join(timeout=5.0)
+    assert events[:2] in (["enter_a", "exit_a"], ["enter_b", "exit_b"])
+    assert (tmp_path / "dl" / ".download.lock").exists()
+
+    coord = tmp_path / "coord"
+    disc: list[list[dict[str, object]] | None] = [None, None]
+    threads = [
+        threading.Thread(
+            target=lambda r=r: disc.__setitem__(
+                r, _register_and_discover_peers(r, 2, coord, None, 29800, torch.device("cpu"), timeout_sec=2.0)
+            )
+        )
+        for r in (0, 1)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert disc[0] is not None and disc[1] is not None
+    assert [ep["port"] for ep in disc[0]] == [29800, 29801]
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        _register_and_discover_peers(0, 2, tmp_path / "coord_timeout", None, 29800, torch.device("cpu"), timeout_sec=0.1)
+
+    # Owned coord_<nonce> directory is cleaned up after connect_tcp and on connect_tcp failure.
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=2,
+        samples_per_node=40,
+        rounds=1,
+        model_name="cnn2x2",
+        topology="ring",
+        byzantine_frac=0.0,
+        attack="none",
+        val_split="iid",
+        device="cpu",
+        eval_every=1,
+        seed=5,
+        output_dir=str(tmp_path / "owned_ok"),
+        verbose=False,
+    )
+    seed_everything(cfg.seed)
+    shared_init = model_to_vector(build_model(cfg.model_name))
+    group = TcpPeerTransport.build_socketpair_group(
+        graph_neighbors={0: [1], 1: [0]},
+        param_count=int(shared_init.numel()),
+        device=torch.device("cpu"),
+        send_both_vectors=True,
+    )
+    monkeypatch.setattr(TcpPeerTransport, "connect_tcp", classmethod(lambda cls, rank, **kwargs: group[rank]))
+    res_ok: list[object] = [None, None]
+    t0 = threading.Thread(
+        target=lambda: res_ok.__setitem__(0, run_distributed_peer(cfg, 0, 2, 0, init_vec=shared_init, base_port=29810))
+    )
+    t1 = threading.Thread(
+        target=lambda: res_ok.__setitem__(1, run_distributed_peer(cfg, 1, 2, 0, init_vec=shared_init, base_port=29810))
+    )
+    t0.start()
+    t1.start()
+    t0.join(timeout=30.0)
+    t1.join(timeout=30.0)
+    assert res_ok[0] is not None
+    assert not list((tmp_path / "owned_ok").glob("coord_*"))
+
+    monkeypatch.setattr(
+        TcpPeerTransport, "connect_tcp", classmethod(lambda cls, rank, **kwargs: (_ for _ in ()).throw(OSError("dial fail")))
+    )
+    cfg_fail = ExperimentConfig(**{**cfg.__dict__, "output_dir": str(tmp_path / "owned_fail")})
+    with pytest.raises(OSError, match="dial fail"):
+        run_distributed_peer(cfg_fail, 0, 1, 0, init_vec=shared_init, base_port=29820)
+    assert not list((tmp_path / "owned_fail").glob("coord_*"))

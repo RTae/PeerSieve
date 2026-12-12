@@ -1,0 +1,214 @@
+# PeerSieve contribution 1: pre-transfer CountSketch screening
+
+This report evaluates pre-transfer CountSketch screening, sketch-consistency verification, and exponential-backoff quarantine (structured as a circuit breaker) across two complementary testbeds: (1) multi-node V100 distributed training over 1 Gb/s Ethernet on `ja3` and `ja4` (`13` screened runs vs. `8` unscreened Phase 1 baselines from [motivation_report.md](../phase1/motivation_report.md)), and (2) full 20-peer, 3-seed 50k CIFAR-10 ResNet-18 evaluations on `octave` (`84` runs under `LocalTransport`, Slurm jobs `331670`–`331675`) covering `rxdelta`, strict `sender`, and screening margins.
+
+## Hardware, software, and protocol setup
+
+| Component | Configuration |
+|---|---|
+| Cluster nodes and Slurm jobs | `ja3` at `172.23.15.13` and `ja4` at `172.23.15.14`, Slurm jobs `330981`, `330982`, `330983`, `330990` (screened), and `329158` (unscreened baseline) |
+| GPUs | Two NVIDIA `Tesla V100-PCIE-16GB` GPUs on PCIe Gen3 x16 at `00000000:01:00.0`, 1 GPU per node |
+| Driver and CUDA runtime | NVIDIA driver 525.116.04, CUDA 11.8 runtime |
+| Software stack | Python 3.12.13, PyTorch `2.7.1+cu118`, `torchvision 0.22.1+cu118`, `networkx 3.7`, `typer 0.29.3` |
+| Ethernet NIC | `enp68s0f0`, 1000 Mb/s, MTU 1500 |
+| Training and defense setup | Pretrained ResNet-18 with 11,181,642 FP32 parameters, CIFAR-10 at 2,500 images per peer, `val=iid`, 25 rounds, seed 42 |
+| TrustGraph settings | Validation `descent`, $-\nabla F_i$, `grad_clip_norm=10.0`, receiver-bounded norm clipping (`mclip 2 r_i`), threshold $\tau = 0.003$, `alpha=0.5` |
+| Scoring anchors | Sender-anchored local updates (`sender`) at 89.45 MB per neighbor for two FP32 tensors, and receiver-anchored parameter displacements (`rxdelta`) at 44.73 MB per neighbor for one FP32 tensor |
+| CountSketch Stage 1 | 5 rows by 16,384 columns, 81,920 FP32 entries or 327.68 KB per neighbor, cached per-round 2-universal (Carter-Wegman) hash tables (modulo $2^{31}-1$), `sketch_margin=0.0` giving $\tau - \text{margin} = 0.003$ |
+| Sketch-consistency verification | Enabled with `verify=True`, subtraction of the receiver's cached round-start sketch in `rxdelta` mode, and `verify_tol=1e-3` on `330990` (`1afe021`) vs. `0.05` on `330981`–`330983` (`7e63532`) and baseline `329158` |
+| Exponential-backoff quarantine | Circuit-breaker state machine entering `OPEN` cooldown for `quarantine_rounds=10` after 1 verification failure or `quarantine_streak=4` consecutive rejections; bidirectional transfer suppression (reciprocal choking) during quarantine via 2-bit Stage 2 control; 2-round `HALF-OPEN` probation with exponential backoff (`10`, `20`, `40` rounds) on verification failures (preserved across Stage 1 probation skips on `330990`) and capped `10`-round cooldown on cosine-streak rejections |
+| Committed datasets | [phase2_v100_screening_2node.json](../data/phase2_v100_screening_2node.json), [phase2_octave_50k_3seed.json](../data/phase2_octave_50k_3seed.json), baseline [phase1_v100_distributed_2node.json](../data/phase1_v100_distributed_2node.json) |
+
+We keep all five methodological distinctions from Phase 1 in [reproduce_report.md](../phase1/reproduce_report.md).
+
+1. **Validation gradient sign.** Every run uses corrected `descent`, $-\nabla F_i$, instead of `ascent`, $+\nabla F_i$.
+2. **Magnitude control.** Every run enables `grad_clip_norm=10.0` during local SGD and receiver-bounded norm clipping (`mclip 2 r_i`).
+3. **Validation split.** Every run uses balanced `val=iid` with 250 stratified validation samples per peer instead of 10% local non-IID shards under `val=local`.
+4. **Reference anchor.** We evaluate both sender-anchored local updates (`sender`, $\theta_j^{t+1/2} - \theta_j^t$) and receiver-anchored parameter displacements (`rxdelta`, $\theta_j^{t+1/2} - \theta_i^t$). In `rxdelta` mode, CountSketch screening in [src/sketch.py](../../src/sketch.py) and sketch-consistency verification both subtract the receiver's cached round-start sketch before norm and cosine checks so a large base model norm $\|\theta_i^t\|$ does not mask forged update deltas.
+5. **Accuracy and defense metrics.** Every run reports benign per-peer accuracy `Final Acc`, consensus parameter-average accuracy `Cons Acc`, cumulative FPR, and cumulative Byzantine acceptance.
+
+### Threat model and experimental scope
+
+- **Non-adaptive sketch forgery:** Because [src/sketch.py](../../src/sketch.py) derives CountSketch hashes deterministically from public `(seed, round_idx)`, Stage 3 verification stops non-adaptive bait-and-switch forgery (`sketch_spoof`) rather than an adaptive adversary solving for a nullspace collision ($S_t x = S_t \delta_{\text{benign}}$); stopping adaptive collisions requires commit-then-reveal round seeds. On job `330990`, tightening `verify_tol = 1e-3` catches small-LR spoofs hidden behind cross-peer drift that `0.05` missed (observed on `330983`, where an earlier `rxdelta` spoof run leaked 4.00% at round 22), while reserving `0.05` headroom for 4-bit block quantization in the next stage.
+- **Single-tensor binding in `rxdelta`:** In `sender` mode, Stage 1/3 sketches, verification, and cosine scoring inspect only `update`, while aggregation averages `post_model` without an independent check that $\theta_j^{t+1/2} - \theta_j^t = \Delta_j^t$. Receiver-anchored `rxdelta` closes this two-vector split because one tensor (`post_model`) is sketched, verified, scored against $\theta_i^t$, and averaged.
+- **Local vs. omniscient attackers:** Multi-node V100 runs ([src/distributed.py](../../src/distributed.py)) use decentralized local attackers that drift on local data while quarantined, including 10-class `label_flip_all` at $E_b = 2$ for `4p_label_flip_sender_sketch`. By contrast, 20-peer 50k simulator suites ([src/simulator.py](../../src/simulator.py), [experiments/phase2/suites.py](../../experiments/phase2/suites.py)) keep Phase 1's stronger omniscient attacker anchored to the benign mean each round.
+
+## Metrics we measure
+
+Alongside accuracy, FPR, and Byzantine acceptance, we measure four screening and transport metrics per round.
+
+### Bandwidth savings
+
+Two-stage CountSketch screening cuts benign-peer receive traffic relative to downloading every neighbor's full FP32 payload every round:
+
+$$\text{Bandwidth savings (\%)} = 100 \times \left(1 - \frac{\text{Stage 1 CountSketch bytes} + \text{Stage 3 pulled payload bytes}}{\text{Unscreened full-payload bytes}}\right)$$
+
+Lower post-screening byte counts mean peers stop more rejected updates before TCP transfer. In 4-peer degree-3 runs, neighbors first exchange 0.33 MB CountSketches in Stage 1 for 0.98 MB per peer per round across 3 neighbors. Stage 2 exchanges 1-byte `(want_recv | will_send << 1)` control flags, and Stage 3 transfers full 89.45 MB `sender` payloads or 44.73 MB `rxdelta` payloads only along mutually enabled edges.
+
+### Pre-transfer rejection rates
+
+`Benign screened out` (benign pre-transfer false positive rate) and `Byzantine screened out` (Byzantine pre-transfer rejection rate / screening recall) measure the fraction of benign-to-benign or Byzantine-to-benign neighbor checks where peers skip Stage 3 download. A peer skips a neighbor when its Stage 1 CountSketch estimated cosine falls below $\tau - \text{margin} = 0.003$ or when `OPEN` quarantine is active.
+
+### Verification rejections and quarantined checks
+
+`Verify rejected` counts Stage 3 payloads that sketch-consistency verification rejects inside [src/peer.py](../../src/peer.py) when a downloaded tensor's CountSketch disagrees with the sender's Stage 1 sketch by more than `verify_tol` (`1e-3` on `330990`; `0.05` on `330981`–`330983`) in relative $L_2$ error. `Quarantined` counts directed neighbor checks that a peer skips during an active `OPEN` cooldown window without pulling or serving full tensors.
+
+### Measured per-peer round time
+
+Per-peer round time reports the median across 25 rounds of synchronized GPU compute, GPU screening and verification, host copies, and multi-node TCP exchange:
+
+$$\text{Round time} = \underbrace{t_{\text{train}} + t_{\text{val}} + t_{\text{agg}}}_{\text{V100 compute + verify}} + \underbrace{t_{\text{screen}}}_{\text{CountSketch screen}} + \underbrace{t_{\text{D2H}} + t_{\text{H2D}}}_{\text{PCIe copies}} + \underbrace{t_{\text{TCP,sketch}} + t_{\text{TCP,payload}}}_{\text{1 Gb/s Ethernet}}$$
+
+Inside `aggregate_received`, $t_{\text{agg}}$ includes the post-download `compute_countsketch` pass for sketch-consistency verification on every pulled payload. Both `compute_outgoing_sketch` and `screen_neighbors` reuse cached per-round hash tables.
+
+## 1. Bandwidth savings (Figure 7)
+
+Figure 7 compares unscreened and screened received traffic per peer per round (`Received traffic / round (MB)`) across matched 4-peer and 2-peer workloads. Under poisoning attacks, pre-transfer CountSketch screening with `sketch_margin=0.0` and circuit-breaker quarantine cuts benign receive traffic by 30.38% to 52.08% on 4-peer runs and 91.27% to 99.63% on 2-peer runs. Benign `4p_none_sender_sketch` cuts receive traffic by 34.30%.
+
+![Fig. 7 Pre-transfer CountSketch screening bandwidth savings on V100](../figures/fig7-phase2-v100-wire-savings.png)
+
+| V100 screened run (`ja3` and `ja4`, 25 rounds) | Peers / degree | Unscreened (MB/round) | Screened (MB/round) | Sketch + payload (MB/round) | Bandwidth saved (%) | 25-round total (GB, unscreened to screened) | Edges screened out (benign / Byzantine %) | Pulled / quarantined / verify rejected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `4p_none_sender_sketch` | 4 / 3 | 268.36 | 176.31 | 0.98 + 175.33 | 34.30 | 26.84 to 17.63 | 104/300 (34.7% / n/a) | 196 / 6 / 0 |
+| `4p_label_flip_sender_sketch` | 4 / 3 | 268.36 | 154.84 | 0.98 + 153.86 | 42.30 | 20.13 to 11.61 | 96/225 (31.3% / 65.3%) | 129 / 22 / 0 |
+| `4p_model_poison_sender_sketch` | 4 / 3 | 268.36 | 134.57 | 0.98 + 133.58 | 49.86 | 20.13 to 10.09 | 113/225 (25.3% / 100.0%) | 112 / 60 / 0 |
+| `4p_random_noise_sender_sketch` | 4 / 3 | 268.36 | 152.46 | 0.98 + 151.47 | 43.19 | 20.13 to 11.43 | 98/225 (20.0% / 90.7%) | 127 / 60 / 0 |
+| `4p_model_poison_rxdelta_sketch` | 4 / 3 | 134.18 | 93.42 | 0.98 + 92.43 | 30.38 | 10.06 to 7.01 | 70/225 (8.7% / 76.0%) | 155 / 40 / 0 |
+| `4p_none_rxdelta_sketch` | 4 / 3 | 134.18 | 128.90 | 0.98 + 127.92 | 3.93 | 13.42 to 12.89 | 14/300 (4.7% / n/a) | 286 / 0 / 0 |
+| `4p_sketch_spoof_rxdelta_sketch` | 4 / 3 | 134.18 | 85.67 | 0.98 + 84.68 | 36.16 | 10.06 to 6.42 | 83/225 (9.3% / 92.0%) | 142 / 69 / 6 |
+| `4p_sketch_spoof_sender_sketch` | 4 / 3 | 268.36 | 128.60 | 0.98 + 127.62 | 52.08 | 20.13 to 9.65 | 118/225 (32.7% / 92.0%) | 107 / 84 / 6 |
+| `2p_none_sender_sketch` | 2 / 1 | 89.45 | 62.94 | 0.33 + 62.62 | 29.63 | 4.47 to 3.15 | 15/50 (30.0% / n/a) | 35 / 0 / 0 |
+| `2p_model_poison_sender_sketch` | 2 / 1 | 89.45 | 0.33 | 0.33 + 0.00 | 99.63 | 2.24 to 0.01 | 25/25 (n/a / 100.0%) | 0 / 20 / 0 |
+| `2p_model_poison_rxdelta_sketch` | 2 / 1 | 44.73 | 0.33 | 0.33 + 0.00 | 99.27 | 1.12 to 0.01 | 25/25 (n/a / 100.0%) | 0 / 20 / 0 |
+| `2p_sketch_spoof_rxdelta_sketch` | 2 / 1 | 44.73 | 3.91 | 0.33 + 3.58 | 91.27 | 1.12 to 0.10 | 23/25 (n/a / 92.0%) | 2 / 23 / 2 |
+
+Under `sketch_margin=0.0`, Stage 1 drops half of zero-cosine Gaussian noise updates with `noise_sigma=0.5`, whose expected cosine is 0.000 against the 0.003 threshold. Exact Stage 3 scoring rejects the remaining noise updates that pass Stage 1, with 7 post-fetch rejections (`pulled_rejected=7`). After 4 consecutive failed checks, circuit-breaker quarantine skips the attacker during cooldown across 60 quarantined checks in 4-peer runs. Screening and quarantine cut Byzantine downloads by 90.7% and drop 25-round traffic from 20.13 GB to 11.43 GB (43.19% saved).
+
+Earlier without quarantine, a sketch-forgery (bait-and-switch) attacker (`sketch_spoof`) forced full payload transfers every round. Benign peers pulled 75 of 75 checks in 4-peer `rxdelta` and 25 of 25 in 2-peer `rxdelta` for -0.73% net savings. With circuit-breaker quarantine enabled, the first sketch-consistency failure triggers exponential cooldowns of 10, 20, and 40 rounds. Across 25 rounds, peers pull 6 forged updates in 4-peer `rxdelta`, 6 in 4-peer `sender`, and 2 in 2-peer `rxdelta`, while skipping 69, 84, and 23 quarantined checks. Byzantine pre-transfer rejection rates reach 92.0%, and bandwidth savings reach 36.16% in 4-peer `rxdelta`, 52.08% in 4-peer `sender`, and 91.27% in 2-peer `rxdelta`, where 25-round volume drops from 1.12 GB to 0.10 GB.
+
+Combining `rxdelta` with screening gives the lowest absolute 4-peer traffic. In `4p_sketch_spoof_rxdelta_sketch`, screening skips 92.0% of Byzantine checks across 69 quarantined checks and drops receive traffic to 85.67 MB per peer per round (`6.42 GB` over 25 rounds, 68.1% below Phase 1's 268.36 MB `sender` baseline). In `4p_model_poison_rxdelta_sketch`, screening skips 76.0% of Byzantine checks across 40 quarantined checks (with `93.42 MB/round`, or `7.01 GB` total, still 65.2% below Phase 1 `sender`). In `2p_model_poison_sender_sketch` and `2p_model_poison_rxdelta_sketch`, peer 0 skips all 25 payload downloads at Stage 1 (including round 14 probation), cutting traffic by 99.63% (`2.24` to `0.01 GB`) and 99.27% (`1.12` to `0.01 GB`) at `0.33 MB` per round. Because only quarantined peers lose mutual uploads under bidirectional transfer suppression during quarantine, benign `4p_none_rxdelta_sketch` and `2p_none_sender_sketch` record 0 quarantines and save 3.93% and 29.63%. Benign `4p_none_sender_sketch` records 6 self-quarantined checks (and 4 neighbor-refused edges) out of 300 and saves 34.30% at 91.03% accuracy.
+
+## 2. Real 1 Gb/s Ethernet round time and screening overhead (Figure 8)
+
+Figure 8 compares median per-peer round time across matched Phase 1 unscreened and Phase 2 screened V100 runs over 1 Gb/s Ethernet on `enp68s0f0`.
+
+![Fig. 8 Per-peer round time breakdown over 1 Gb/s Ethernet](../figures/fig8-phase2-v100-ethernet-speedup.png)
+
+| V100 run (`ja3` and `ja4`, 25 rounds) | Mode | Compute (s) | Screen (s) | Sketch TCP (s) | Payload TCP (s) | PCIe `D2H+H2D` (s) | Total TCP median [min..max] (s) | Round time (s) | Wall (s) |
+|---|---|---:|---:|---:|---:|---:|---|---:|---:|
+| `4p_none` (`sender`) | Unscreened / screened | 2.099 / 2.120 | 0.000 / 0.091 | 0.000 / 0.013 | 3.082 / 2.271 | 0.050 / 0.035 | 3.082 [3.06..3.08] / 2.283 [1.51..3.10] | 5.231 / 4.529 (-13.4%) | 148.2 / 161.4 |
+| `4p_label_flip` (`sender`) | Unscreened / screened | 2.087 / 2.114 | 0.000 / 0.087 | 0.000 / 0.014 | 3.083 / 2.313 | 0.050 / 0.030 | 3.083 [3.04..3.09] / 2.326 [1.52..3.10] | 5.220 / 4.557 (-12.7%) | 164.4 / 160.3 |
+| `4p_model_poison` (`sender`) | Unscreened / screened | 2.058 / 2.095 | 0.000 / 0.075 | 0.000 / 0.014 | 3.082 / 1.538 | 0.048 / 0.027 | 3.082 [3.05..3.09] / 1.551 [0.55..3.05] | 5.188 / 3.748 (-27.8%) | 147.8 / 125.2 |
+| `4p_random_noise` (`sender`) | Unscreened / screened | 2.063 / 2.084 | 0.000 / 0.089 | 0.000 / 0.014 | 3.082 / 1.538 | 0.051 / 0.033 | 3.082 [3.07..3.09] / 1.551 [0.77..3.10] | 5.196 / 3.759 (-27.7%) | 148.0 / 117.3 |
+| `4p_model_poison` (`rxdelta`) | Unscreened / screened | 2.062 / 2.105 | 0.000 / 0.082 | 0.000 / 0.016 | 1.541 / 1.456 | 0.025 / 0.018 | 1.541 [1.52..1.54] / 1.472 [0.78..1.56] | 3.628 / 3.677 (+1.3%) | 108.8 / 109.1 |
+| `4p_none` (`rxdelta`) | Screened only | 2.135 | 0.099 | 0.012 | 1.541 | 0.024 | 1.553 [1.12..1.59] | 3.812 | 117.4 |
+| `4p_sketch_spoof` (`rxdelta`) | Unscreened / screened | 2.061 / 2.098 | 0.000 / 0.082 | 0.000 / 0.015 | 1.541 / 0.769 | 0.024 / 0.016 | 1.541 [1.51..1.54] / 0.784 [0.39..1.55] | 3.627 / 2.981 (-17.8%) | 108.8 / 98.0 |
+| `4p_sketch_spoof` (`sender`) | Screened only | 2.093 | 0.074 | 0.014 | 1.538 | 0.026 | 1.552 [0.52..3.24] | 3.745 | 120.3 |
+| `2p_none` (`sender`) | Unscreened / screened | 0.941 / 0.926 | 0.000 / 0.042 | 0.000 / 0.004 | 0.766 / 0.765 | 0.015 / 0.014 | 0.766 [0.77..0.87] / 0.769 [0.00..0.93] | 1.722 / 1.751 (+1.7%) | 71.3 / 56.1 |
+| `2p_model_poison` (`sender`) | Unscreened / screened | 0.935 / 0.919 | 0.000 / 0.038 | 0.000 / 0.005 | 0.766 / 0.000 | 0.014 / 0.000 | 0.766 [0.77..0.92] / 0.005 [0.00..0.75] | 1.715 / 0.962 (-43.9%) | 56.1 / 44.7 |
+| `2p_model_poison` (`rxdelta`) | Unscreened / screened | 0.940 / 0.924 | 0.000 / 0.038 | 0.000 / 0.005 | 0.385 / 0.000 | 0.008 / 0.000 | 0.385 [0.38..0.41] / 0.005 [0.00..0.37] | 1.333 / 0.967 (-27.4%) | 46.6 / 43.1 |
+| `2p_sketch_spoof` (`rxdelta`) | Screened only | 0.926 | 0.038 | 0.004 | 0.000 | 0.000 | 0.005 [0.00..0.45] | 0.969 | 41.3 |
+
+*All timing rows report per-round medians across 25 rounds under end-of-round barrier synchronization, and Compute sums training, validation gradient, and aggregation times. In `4p_sketch_spoof` with `rxdelta`, payload TCP plus PCIe copy time equals 0.786 s from 0.769 s plus 0.016 s (unrounded `0.7856 s`), and sums with compute, screening, and sketch TCP to 2.981 s total round time. `Wall (s)` includes test evaluation and round-0 CUDA JIT startup (accounting for Phase 1's `2p_none_sender` 14.88 s round-0 spike vs. 1.16 s in Phase 2).*
+
+Cached 2-universal hashing keeps screening compute small. Computing and screening 5 by 16,384 CountSketches over 11.18 million ResNet-18 weights takes 0.038 to 0.042 s on an unshared V100 in 2-peer runs and 0.074 to 0.099 s on a shared V100 in 4-peer runs with 2 peers per card. Exchanging Stage 1 sketches and Stage 2 control bytes takes 0.004 to 0.005 s in 2-peer runs and 0.012 to 0.016 s in 4-peer runs. Post-download verification inside aggregation time ($t_{\text{agg}}$) adds 0.000 to 0.005 s in 2-peer runs and 0.010 to 0.030 s in 4-peer runs. Peak allocated VRAM ranges from 1.79 to 2.04 GiB compared with 1.67 to 1.88 GiB in Phase 1 because peers cache one round's `int16` and `int8` hash-table tensors on CUDA.
+
+With an end-of-round barrier enforcing lockstep GPU contention (`2.084` to `2.135 s` `Compute` across all 4-peer runs), bidirectional transfer suppression during quarantine still cuts median TCP time in half on every quarantined 4-peer strong attack. Median TCP time drops from 3.082 s to 1.551 s (-49.7%) on `sender` `model_poison`, from 3.082 s to 1.551 s (-49.7%) on `random_noise`, and from 1.541 s to 0.784 s (-49.1%) on `rxdelta` `sketch_spoof`, cutting median round time by 17.8% to 27.8% and 25-round wall time from 147.8 s to 125.2 s, from 148.0 s to 117.3 s, and from 108.8 s to 98.0 s. Under `4p_model_poison` with `rxdelta`, clearing probation on round 14 keeps Stage 3 open for late rounds, trimming median TCP time by 4.5% (`1.541 s` to `1.472 s`, `+1.3%` net round time after `0.098 s` screening overhead). Benign `4p_none` (`sender`) cuts median TCP time by 25.9% (`3.082 s` to `2.283 s`) and round time by 13.4%.
+
+In all three 2-peer attack runs (`2p_model_poison_sender_sketch`, `2p_model_poison_rxdelta_sketch`, and `2p_sketch_spoof_rxdelta_sketch`), peer 0 quarantines peer 1 for 20 to 23 of 25 rounds. Median Stage 3 payload TCP and PCIe copy times both drop to 0.000 s, total TCP drops to 0.005 s (-98.7% to -99.4%), and round time falls by 43.9% (`1.715 s` to `0.962 s`) in `sender` `model_poison` and 27.4% (`1.333 s` to `0.967 s`) in `rxdelta` `model_poison`.
+
+## 3. Defense accuracy, circuit-breaker quarantine, and sketch-consistency verification
+
+The table below summarizes all 13 multi-node V100 runs at seed 42.
+
+| V100 run (seed 42, 25 rounds) | Slurm job | Per-peer accuracy (%) | Consensus accuracy (%) | FPR (%) | Byzantine accept (%) | Quarantined / verify rejected | Cosines (benign / Byzantine) | `NaN` |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `4p_none_sender_sketch` | 330981 | 91.03 | 91.78 | 35.47 | 0.00 | 6 / 0 | +0.096 / n/a | False |
+| `4p_label_flip_sender_sketch` | 330981 | 90.74 | 91.40 | 34.00 | 30.67 | 22 / 0 | +0.133 / +0.028 | False |
+| `4p_model_poison_sender_sketch` | 330990 | 89.26 | 91.19 | 25.33 | 0.00 | 60 / 0 | +0.130 / n/a | False |
+| `4p_random_noise_sender_sketch` | 330982 | 90.40 | 91.07 | 20.00 | 0.00 | 60 / 0 | +0.127 / -0.000 | False |
+| `4p_model_poison_rxdelta_sketch` | 330982 | 90.73 | 90.98 | 9.33 | 21.33 | 40 / 0 | +0.125 / +0.021 | False |
+| `4p_none_rxdelta_sketch` | 330982 | 91.68 | 92.07 | 5.33 | 0.00 | 0 / 0 | +0.105 / n/a | False |
+| `4p_sketch_spoof_rxdelta_unscreened` | 329158 | 90.87 | 91.10 | 9.33 | 5.33 | 0 / 0 | +0.103 / -0.069 | False |
+| `4p_sketch_spoof_rxdelta_sketch` | 330990 | 90.89 | 91.21 | 9.33 | 0.00 | 69 / 6 | +0.128 / n/a | False |
+| `4p_sketch_spoof_sender_sketch` | 330983 | 90.37 | 91.25 | 29.58 | 0.00 | 84 / 6 | +0.097 / n/a | False |
+| `2p_none_sender_sketch` | 330983 | 89.24 | 90.66 | 34.00 | 0.00 | 0 / 0 | +0.111 / n/a | False |
+| `2p_model_poison_sender_sketch` | 330983 | 81.70 | 81.70 | 0.00 | 0.00 | 20 / 0 | n/a / n/a | False |
+| `2p_model_poison_rxdelta_sketch` | 330983 | 82.09 | 82.09 | 0.00 | 0.00 | 20 / 0 | n/a / n/a | False |
+| `2p_sketch_spoof_rxdelta_sketch` | 330982 | 82.20 | 82.20 | 0.00 | 0.00 | 23 / 2 | n/a / n/a | False |
+
+*Exact Stage 3 cosines exclude neighbors skipped in Stage 1, rejected by verification, or quarantined (`n/a` when no Byzantine payload reached exact Stage 3 scoring). Jobs `330990` ran `verify_tol=1e-3` (`1afe021`) with verification escalation preserved across Stage 1 probation skips; jobs `330981`–`330983` ran `verify_tol=0.05` (`7e63532`), and baseline `329158` is from `ae9246f`.*
+
+Across all 8 screened 4-peer runs, per-peer accuracy ranges from 89.26% to 91.68%, with 90.98% to 92.07% consensus accuracy. These accuracies match or exceed unscreened Phase 1 baselines of 90.47% to 91.17% per peer. Keeping unquarantined honest peers free to exchange weights avoids honest-peer isolation. Benign `4p_none_rxdelta_sketch` reaches 91.68% per-peer accuracy with 5.33% FPR and 0 quarantines, and `4p_none_sender_sketch` reaches 91.03% with 91.78% consensus accuracy.
+
+Unscreened `4p_sketch_spoof_rxdelta_unscreened` accepts 5.33% of forged updates into benign models. With screening enabled, round 0 sketch-consistency verification catches the first sketch-forgery (bait-and-switch) update because subtracting the receiver's cached round-start sketch exposes small forged deltas masked by $\|\theta_i^t\|$. Quarantine then opens with 10, 20, and 40-round backoff. Repeat forgers trigger quarantine again during probation across 6 verification checks in 4-peer `rxdelta`, 6 in 4-peer `sender`, and 2 in 2-peer `rxdelta`. All three `sketch_spoof` runs stay at 0.00% Byzantine acceptance.
+
+In `2p_model_poison` (`sender` and `rxdelta`), peer 0 drops Byzantine peer 1 at Stage 1 across rounds 0 to 3, quarantines it for rounds 4 to 13, rejects its round 14 probation advertisement at Stage 1 without downloading a payload (`0` pulled edges, only peer 0's outgoing upload crosses on round 14), and re-quarantines peer 1 for rounds 15 to 24. Both `2p_model_poison` runs hold cumulative Byzantine acceptance at 0.00% with 99.27% to 99.63% bandwidth saved (`0.962` and `0.967 s` round time, `81.70%` and `82.09%` local-only accuracy). In `4p_model_poison_rxdelta_sketch`, isolating peer 3 for rounds 4 to 13 under a capped 10-round cosine cooldown lets its drifted checkpoint clear `HALF-OPEN` probation on two benign peers at round 14 (`+0.021` mean exact Byzantine cosine), resulting in 21.33% cumulative Byzantine acceptance while receiver-bounded norm clipping (`mclip 2 r_i`) and positive cosine alignment still preserve 90.73% per-peer accuracy (90.98% consensus).
+
+## 4. Full 20-peer, 3-seed 50k evaluation (`octave`, 4×A100)
+
+To measure convergence accuracy, receiver-anchored (`rxdelta`) vs. strict `sender` FPR, Byzantine acceptance against omniscient attackers, wire-byte savings, and margin sensitivity across multiple seeds without single-node loopback timing artifacts, we ran all three 50k ResNet-18 suites in [experiments/phase2/suites.py](../../experiments/phase2/suites.py) on `octave` (`84` runs across seeds `42`, `43`, `44`, `0` `NaN` runs) using `LocalTransport`. Per our single-node methodology, `octave` reports only network-invariant metrics and wire volumes; physical `1 Gb/s` Ethernet wall-clock timings remain solely in Section 2 (`ja3` and `ja4`).
+
+| Component | Configuration |
+|---|---|
+| Cluster jobs and commit | Slurm jobs `331670`–`331675` (`-p a100 -A a100`, all `COMPLETED` exit `0:0`, `MaxRSS` `8.76`–`15.04 GB`, `00:11:36`–`00:33:04` wall), commit `3bc75dd` |
+| GPUs | Four `NVIDIA A100-PCIE-40GB` cards per job (PCIe Gen4 x16, buses `25:00.0, 61:00.0, 81:00.0, E1:00.0` on `331670`–`331672`; `01:00.0, 81:00.0, A1:00.0, E1:00.0` on `331673`–`331675`) |
+| Software stack | Driver `610.57.04`, CUDA `13.2`, Python `3.12.13`, PyTorch `2.15.0+cu132`, `torchvision 0.29.2+cu132`, `networkx 3.7`, `typer 0.29.3`, `loguru 0.8.0` |
+| Topology and workload | 20 peers on Erdős–Rényi random graph (`er_p=0.3`), 2,500 images/peer, `val=iid`, `descent` ($-\nabla F_i$), `grad_clip_norm=10.0`, `mclip 2 r_i`, $\tau=0.003$, 25 rounds, `verify_tol=1e-3`, `30%` omniscient Byzantine peers (`6` of `20` on attacks; `0` on `none`), run times `203.81`–`509.98 s` (median `282.63 s`) |
+
+![Fig. 9 Full 20-peer 3-seed 50k CountSketch screening and margin sweep on octave](../figures/fig9-phase2-octave-50k-screening.png)
+
+### 4.1 Receiver-anchored `rxdelta` screening across 5 attacks (Figure 9a, Table 4)
+
+| `screening_50k` (`rxdelta`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz Accept (%) | Wire (MB/round, unscr -> scr) | BW Saved (%) | Screened Out (ben / byz %) | Pulled / Quar / VerifyRej | `NaN` |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| `none` (`0%`, unscreened) | 91.95 ± 0.19 | 93.04 ± 0.23 | 7.60 ± 1.03 | 0.00 | 289.23 -> 289.23 | 0.00 | 0.00 / n/a | 3233.3 / 0.0 / 0.0 | 0/3 |
+| `none` (`0%`, screened) | 91.93 ± 0.13 | 92.99 ± 0.21 | 10.50 ± 1.71 | 0.00 | 289.23 -> 263.71 | 8.79 ± 1.87 | 9.53 / n/a | 2924.3 / 33.3 / 0.0 | 0/3 |
+| `label_flip_all` ($E_b=2$, unscreened) | 90.50 ± 0.79 | 92.51 ± 0.30 | 7.36 ± 0.73 | 69.71 ± 9.05 | 274.75 -> 274.75 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `label_flip_all` ($E_b=2$, screened) | 90.49 ± 0.80 | 92.50 ± 0.28 | 10.38 ± 1.46 | 60.83 ± 10.87 | 274.75 -> 218.96 | 20.22 ± 5.27 | 10.59 / 36.19 | 1697.7 / 102.7 / 0.0 | 0/3 |
+| `model_poison` ($\lambda=10$, unscreened) | 90.37 ± 0.74 | 91.75 ± 0.47 | 9.06 ± 0.59 | 46.11 ± 6.55 | 274.75 -> 274.75 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `model_poison` ($\lambda=10$, screened) | 90.87 ± 0.51 | 92.29 ± 0.33 | 12.93 ± 0.48 | 20.49 ± 4.88 | 274.75 -> 172.70 | 36.98 ± 6.02 | 12.43 / 78.55 | 1335.7 / 510.0 / 0.0 | 0/3 |
+| `random_noise` ($\sigma=0.5$, unscreened) | 90.72 ± 0.79 | 92.52 ± 0.39 | 9.22 ± 0.90 | 0.00 | 274.75 -> 274.75 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `random_noise` ($\sigma=0.5$, screened) | 90.58 ± 0.80 | 92.44 ± 0.33 | 12.29 ± 1.10 | 0.00 | 274.75 -> 157.62 | 42.58 ± 5.81 | 11.35 / 95.63 | 1217.7 / 666.3 / 0.0 | 0/3 |
+| `sketch_spoof` (unscreened) | 90.37 ± 0.74 | 91.75 ± 0.47 | 9.06 ± 0.59 | 46.11 ± 6.55 | 274.75 -> 274.75 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `sketch_spoof` (screened) | 90.58 ± 0.80 | 92.44 ± 0.33 | 12.29 ± 1.10 | 0.00 | 274.75 -> 161.54 | 41.17 ± 5.36 | 11.35 / 92.00 | 1248.3 / 764.3 / 65.3 | 0/3 |
+
+Under `rxdelta`, CountSketch screening and quarantine preserve benign `Final Acc` (`91.93%` vs. `91.95%` on `none`, `92.99%` vs. `93.04%` `Cons Acc`) while cutting wire traffic by `20.22%` to `42.58%` across attacks (`157.62`–`218.96` MB/round). Against persistent omniscient `model_poison`, quarantine cuts Byzantine acceptance more than in half (`46.11%` -> `20.49%`) and **raises** both `Final Acc` (`90.37%` -> `90.87%`) and `Cons Acc` (`91.75%` -> `92.29%`). Against `sketch_spoof` with receiver round-start sketch subtraction and `verify_tol=1e-3`, Stage 3 verification rejects forged payloads (`65.3` mean rejections), drives exponential quarantine (`764.3` skipped checks, `92.00%` Byzantine screened out), eliminates Byzantine acceptance (`46.11%` -> `0.00%`), lifts `Cons Acc` (`91.75%` -> `92.44%`), and saves `41.17%` wire (`161.54` MB/round). *(Benign `none` has `20` benign nodes vs. `14` on `30%`-Byzantine runs, explaining `289.23` vs. `274.75` MB/round unscreened traffic across benign incoming edges.)*
+
+### 4.2 Strict `sender` screening vs. `rxdelta` (Figure 9a, Table 5)
+
+| `screening_50k_sender` (`sender`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz Accept (%) | Wire (MB/round, unscr -> scr) | BW Saved (%) | Screened Out (ben / byz %) | Pulled / Quar / VerifyRej | `NaN` |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| `none` (`0%`, unscreened) | 91.38 ± 0.19 | 92.91 ± 0.31 | 42.00 ± 2.83 | 0.00 | 578.47 -> 578.47 | 0.00 | 0.00 / n/a | 3233.3 / 0.0 / 0.0 | 0/3 |
+| `none` (`0%`, screened) | 90.53 ± 0.32 | 92.74 ± 0.19 | 53.73 ± 3.73 | 0.00 | 578.46 -> 276.44 | 51.91 ± 4.01 | 52.28 / n/a | 1533.3 / 721.3 / 0.0 | 0/3 |
+| `label_flip_all` ($E_b=2$, unscreened) | 89.21 ± 1.25 | 92.45 ± 0.24 | 37.98 ± 1.58 | 40.74 ± 7.50 | 549.50 -> 549.50 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `label_flip_all` ($E_b=2$, screened) | 88.55 ± 1.41 | 92.39 ± 0.22 | 48.22 ± 3.41 | 29.42 ± 10.34 | 549.50 -> 248.05 | 54.60 ± 6.61 | 46.40 / 67.33 | 962.7 / 542.7 / 0.0 | 0/3 |
+| `model_poison` ($\lambda=10$, unscreened) | 89.36 ± 0.90 | 91.67 ± 0.42 | 42.82 ± 3.30 | 31.43 ± 1.34 | 549.50 -> 549.50 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `model_poison` ($\lambda=10$, screened) | 86.36 ± 1.52 | 91.63 ± 0.31 | 56.68 ± 6.24 | 5.89 ± 3.09 | 549.50 -> 170.27 | 68.82 ± 5.06 | 55.76 / 92.31 | 658.3 / 927.7 / 0.0 | 0/3 |
+| `random_noise` ($\sigma=0.5$, unscreened) | 89.01 ± 1.22 | 92.32 ± 0.29 | 40.65 ± 3.39 | 0.00 | 549.50 -> 549.50 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `random_noise` ($\sigma=0.5$, screened) | 87.30 ± 1.74 | 92.09 ± 0.29 | 53.34 ± 3.31 | 0.00 | 549.50 -> 176.49 | 67.79 ± 5.09 | 51.75 / 95.58 | 682.7 / 941.3 / 0.0 | 0/3 |
+| `sketch_spoof` (unscreened) | 89.36 ± 0.90 | 91.67 ± 0.42 | 42.82 ± 3.30 | 31.43 ± 1.34 | 549.50 -> 549.50 | 0.00 | 0.00 / 0.00 | 2150.0 / 0.0 / 0.0 | 0/3 |
+| `sketch_spoof` (screened) | 87.30 ± 1.74 | 92.09 ± 0.29 | 53.34 ± 3.31 | 0.00 | 549.50 -> 183.13 | 66.58 ± 4.83 | 51.75 / 92.42 | 708.7 / 1039.3 / 61.7 | 0/3 |
+
+Strict `sender` scoring achieves higher relative bandwidth savings (`51.91%` to `68.82%`) and cuts `model_poison` Byzantine acceptance (`31.43%` -> `5.89%`) and `sketch_spoof` (`31.43%` -> `0.00%`), because `sender` cosines carry much higher variance (`37.98%`–`42.82%` unscreened FPR). However, CountSketch variance (`sketch_margin=0.0`) pushes benign screened-out rates to `46.40%`–`55.76%` (`721.3` quarantined checks on `none` vs. `33.3` in `rxdelta`), triggering reciprocal choking between honest peers that reduces per-peer `Final Acc` (`91.38%` -> `90.53%` on `none`, `89.36%` -> `86.36%` on `model_poison`) while `Cons Acc` remains high (`91.63%`–`92.74%`). Pairing screening with `rxdelta` avoids honest-peer quarantine and yields **equal or lower absolute wire traffic** (`157.62`–`263.71` vs. `170.27`–`276.44` MB/round) alongside `+1.40` to `+4.51 pp` higher `Final Acc`.
+
+### 4.3 `rxdelta` screening margin sweep (Figure 9b, Table 6)
+
+| `screening_margin_sweep` (`rxdelta`, 3 seeds) | Margin ($\tau - m$) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz Accept (%) | Wire (MB/round, unscr -> scr) | BW Saved (%) | Screened Out (ben / byz %) | Pulled / Quar |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| `none` (`m000`) | 0.000 (+0.003) | 91.93 ± 0.13 | 92.99 ± 0.21 | 10.50 ± 1.71 | 0.00 | 289.23 -> 263.71 | 8.79 ± 1.87 | 9.53 / n/a | 2924.3 / 33.3 |
+| `none` (`m005`) | 0.005 (-0.002) | 91.93 ± 0.20 | 93.00 ± 0.24 | 10.15 ± 0.94 | 0.00 | 289.23 -> 265.95 | 8.06 ± 0.67 | 8.79 / n/a | 2949.3 / 36.0 |
+| `none` (`m010`) | 0.010 (-0.007) | 91.96 ± 0.18 | 93.02 ± 0.27 | 8.59 ± 0.88 | 0.00 | 289.23 -> 272.00 | 5.92 ± 0.91 | 6.65 / n/a | 3017.0 / 28.7 |
+| `none` (`m020`) | 0.020 (-0.017) | 91.93 ± 0.14 | 93.07 ± 0.22 | 7.98 ± 0.78 | 0.00 | 289.23 -> 277.60 | 4.02 ± 0.59 | 4.75 / n/a | 3079.7 / 29.3 |
+| `model_poison` (`m000`) | 0.000 (+0.003) | 90.87 ± 0.51 | 92.29 ± 0.33 | 12.93 ± 0.48 | 20.49 ± 4.88 | 274.75 -> 172.70 | 36.98 ± 6.02 | 12.43 / 78.55 | 1335.7 / 510.0 |
+| `model_poison` (`m005`) | 0.005 (-0.002) | 90.66 ± 0.76 | 92.22 ± 0.47 | 12.15 ± 1.19 | 21.59 ± 4.48 | 274.75 -> 177.09 | 35.35 ± 6.16 | 11.29 / 76.37 | 1370.0 / 504.0 |
+| `model_poison` (`m010`) | 0.010 (-0.007) | 90.58 ± 0.80 | 92.24 ± 0.44 | 11.25 ± 0.60 | 22.95 ± 4.87 | 274.75 -> 183.39 | 33.10 ± 5.31 | 9.42 / 73.32 | 1419.3 / 484.0 |
+| `model_poison` (`m020`) | 0.020 (-0.017) | 90.85 ± 0.61 | 92.22 ± 0.37 | 9.28 ± 0.23 | 22.34 ± 3.53 | 274.75 -> 192.34 | 29.86 ± 5.24 | 4.94 / 72.19 | 1489.3 / 472.7 |
+
+Because Stage 3 always re-scores pulled updates using exact $\tau = 0.003$, widening `sketch_margin` from `0.000` to `0.020` in `rxdelta` acts purely as a false-positive safety knob: it cuts benign Stage 1 rejections more than in half (`9.53%` -> `4.75%` on `none`, `12.43%` -> `4.94%` on `model_poison`), brings cumulative FPR down to the unscreened baseline (`7.98%` vs. `7.60%` on `none`; `9.28%` vs. `9.06%` on `model_poison`), and preserves both accuracy (`91.93%` and `90.85%`) and low Byzantine acceptance (`20.49%` vs. `22.34%`), trading `7.12 pp` of wire savings (`36.98%` -> `29.86%`) for near-zero Stage 1 false positives.
+
+## 5. Measurement limits and next contribution
+
+The multi-node V100 measurements (Sections 1–3) test 2-peer and 4-peer complete graphs at seed 42 within the 10-minute `open` partition limit on `ja3` and `ja4`, where 4-peer complete graphs place 2 peers per card (`2/3` cross-node Ethernet edges, `1/3` intra-node). Section 4 supplies the full 20-peer, 3-seed `octave` evaluation (`84` runs) under `LocalTransport` for convergence, FPR, Byzantine acceptance, wire volume, and margin sensitivity without loopback timing extrapolation.
+
+CountSketch screening and circuit-breaker quarantine cut quarantined 4-peer V100 attack TCP times by 49% to 50% and save `36.98%` to `42.58%` wire volume (`66.58%` to `68.82%` in `sender`) across 20 peers at 50k scale, yet transferring accepted neighbor models over 1 Gb/s Ethernet still takes 0.77 to 2.31 s of Stage 3 payload TCP (0.78 to 2.33 s total TCP) per round in 4-peer attack runs, or 26% to 51% of round time, and 2.27 s (`2.28 s` total TCP) under `4p_none_sender`. Compressing each remaining Stage 3 FP32 tensor via 4-bit block quantization with residual error feedback targets that remaining Ethernet cost.

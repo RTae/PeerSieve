@@ -18,6 +18,7 @@ from src.simulator import (
     run_experiment,
     should_eval,
 )
+from src.transport import LocalTransport
 
 
 def test_learning_rate_schedule_and_eval_cadence() -> None:
@@ -119,3 +120,109 @@ def test_simulator_logs_system_cost_metrics(tmp_path: Path) -> None:
     assert "System Cost Summary" in md and "model_poison" in md
     exported = export_system_metrics_json(tmp_path, tmp_path / "system_metrics.json", job_id="123", commit="abc")
     assert exported["total_runs"] == 1 and len(exported["runs"][0]["curves"]["round_wasted_pct"]) == 4
+
+
+def test_simulator_sketch_screening_and_commitment_verification() -> None:
+    base_kwargs = dict(
+        dataset="synthetic",
+        n_nodes=10,
+        samples_per_node=200,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=6,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=0.5,
+        byzantine_frac=0.3,
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=0.003,
+        sketch_enabled=True,
+        sketch_rows=5,
+        sketch_width=4096,
+        sketch_margin=0.0,
+        sketch_verify=True,
+        sketch_verify_tol=0.05,
+        sketch_reciprocal=True,
+        sketch_quarantine_rounds=2,
+        device="cpu",
+        eval_every=6,
+        seed=11,
+        verbose=False,
+    )
+
+    out_mp = run_experiment(ExperimentConfig(attack="model_poison", **base_kwargs))
+    sm_mp = out_mp["summary"]["system_metrics"]["screening_metrics"]
+    assert out_mp["summary"]["had_nan"] is False
+    assert float(out_mp["summary"]["byz_accept_cumulative"]) == 0.0
+    assert float(sm_mp["byz_screened_out_pct"]) > 50.0
+    assert float(sm_mp["bandwidth_saved_pct"]) > 0.0
+    assert sm_mp["reciprocal"] is True
+    assert int(sm_mp["verify_rejected_edges"]) == 0
+
+    out_sp = run_experiment(ExperimentConfig(attack="sketch_spoof", **base_kwargs))
+    sm_sp = out_sp["summary"]["system_metrics"]["screening_metrics"]
+    assert out_sp["summary"]["had_nan"] is False
+    assert float(out_sp["summary"]["byz_accept_cumulative"]) == 0.0
+    assert int(sm_sp["verify_rejected_edges"]) > 0
+    assert int(sm_sp["quarantined_edges"]) > 0
+    assert float(sm_sp["byz_screened_out_pct"]) > 30.0
+    assert float(sm_sp["bandwidth_saved_pct"]) > 10.0
+    assert int(sm_sp["quarantine_rounds"]) == 2
+
+
+def test_sketch_rejects_euclidean_or_no_relu() -> None:
+    with pytest.raises(ValueError, match="cosine"):
+        ExperimentConfig(sketch_enabled=True, trustgraph_metric="euclidean").sketch_config()
+    with pytest.raises(ValueError, match="trustgraph_use_relu"):
+        ExperimentConfig(sketch_enabled=True, trustgraph_use_relu=False).sketch_config()
+
+
+def test_simulator_quarantined_label_flip_attacker_stops_receiving(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int, dict[int, bool] | None]] = []
+    orig_pull = LocalTransport.pull_payloads
+
+    def _spy_pull(self, peer_id, neighbors, payload, request_map, **kwargs):
+        calls.append((peer_id, kwargs.get("peer_allow_send")))
+        return orig_pull(self, peer_id, neighbors, payload, request_map, **kwargs)
+
+    monkeypatch.setattr(LocalTransport, "pull_payloads", _spy_pull)
+
+    out = run_experiment(
+        ExperimentConfig(
+            dataset="synthetic",
+            n_nodes=4,
+            samples_per_node=80,
+            alpha_dir=0.5,
+            val_split="iid",
+            rounds=3,
+            model_name="cnn2x2",
+            topology="random",
+            er_p=1.0,
+            byzantine_frac=0.25,
+            attack="label_flip_all",
+            byz_local_epochs=2,
+            aggregator="trustgraph",
+            val_grad_sign="descent",
+            trustgraph_clip_norm=True,
+            trustgraph_clip_mode="model",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_reciprocal=True,
+            sketch_quarantine_rounds=5,
+            sketch_quarantine_streak=1,
+            device="cpu",
+            eval_every=3,
+            seed=11,
+            verbose=False,
+        )
+    )
+    byz_ids = set(out["summary"]["topology"]["byzantine_ids"])
+    byz_calls = [allow for pid, allow in calls if pid in byz_ids]
+    assert len(byz_calls) == 3
+    assert any(allow is not None and not all(allow.values()) for allow in byz_calls)
