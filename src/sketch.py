@@ -13,6 +13,7 @@ import torch
 MERSENNE_PRIME: int = (1 << 31) - 1
 COMMIT_BYTES: int = 32
 NONCE_BYTES: int = 32
+_INT32_AVALANCHE_MUL: int = 0x27D4EB2D  # 668265261: odd Murmur3/xxHash32 mixer fitting positive signed int32.
 
 _HASH_PLAN_CACHE: OrderedDict[tuple[int, int, int, int, int, str, int, bool], tuple[torch.Tensor, torch.Tensor]] = (
     OrderedDict()
@@ -297,6 +298,10 @@ def _get_round_hash_plan(
                 idx = torch.arange(start, end, dtype=torch.int32, device=device)
                 for r, (a, b) in enumerate(params_fast):
                     h = idx.mul(a).add_(b)
+                    # Mix sequential indices with a pure-int32 avalanche pass to eliminate lattice gaps.
+                    h.bitwise_xor_(h >> 16)
+                    h.mul_(_INT32_AVALANCHE_MUL)
+                    h.bitwise_xor_(h >> 15)
                     buckets[r, start:end] = ((h >> shift_b) & mask).add_(r * width)
                     signs[r, start:end] = (((h >> shift_s) & 1).mul_(2).sub_(1)).to(torch.int8)
         else:

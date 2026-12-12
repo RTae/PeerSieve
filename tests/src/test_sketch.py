@@ -275,3 +275,19 @@ def test_v2_sketch_batch_adjoint_commit_reveal_and_adaptive_margin() -> None:
     )
     assert ok_strict is False
     assert ok_bounded is True
+
+
+def test_fast_hash_avalanche_eliminates_lattice_bucket_gaps() -> None:
+    from src.sketch import _get_round_hash_plan
+
+    clear_sketch_cache()
+    n = 200_000
+    rows, width = 5, 1024
+    for round_idx in range(5):
+        buckets, _ = _get_round_hash_plan(
+            n, rows, width, 5042, round_idx, torch.device("cpu"), chunk_size=65_536, fast_hash=True
+        )
+        counts = torch.bincount(buckets.reshape(-1).to(torch.int64), minlength=rows * width)
+        assert int((counts == 0).sum().item()) == 0
+        assert int(counts.min().item()) > 100
+        assert int(counts.max().item()) < 300

@@ -314,6 +314,7 @@ def _build_v2_baselines_50k(base: ExperimentConfig) -> list[tuple[str, Experimen
         "quant_error_feedback": True,
         "quant_preserve_small_tensors": False,
         "quant_analytical_verify_bound": False,
+        "quant_verify_tol_floor": 0.80,
     }
     for atk in ("none", "model_poison", "alie"):
         runs.append((f"v2_baselines_50k/{atk}__q8_ef", replace(base_50k, attack=atk, sketch_enabled=False, **q8_kw)))

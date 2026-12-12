@@ -68,6 +68,8 @@ def test_phase2_suite_counts_and_uniqueness() -> None:
     v2_base = dict(build_suite_runs("v2_baselines_50k", ExperimentConfig()))
     assert v2_base["v2_baselines_50k/model_poison__q8_ef"].quant_mode == "block_q8"
     assert v2_base["v2_baselines_50k/model_poison__topk_ef"].quant_mode == "topk"
+    assert v2_base["v2_baselines_50k/model_poison__topk_ef"].quant_verify_tol_floor == 0.80
+    assert v2_base["v2_baselines_50k/model_poison__v2_sketch_topk_ef"].quant_verify_tol_floor == 0.80
 
     v2_adapt = dict(build_suite_runs("v2_adaptive_50k", ExperimentConfig()))
     assert v2_adapt["v2_adaptive_50k/adaptive_sketch_spoof__v1_det_fp32"].sketch_commit_reveal is False

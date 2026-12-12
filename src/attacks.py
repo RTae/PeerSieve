@@ -110,24 +110,29 @@ def craft_nullspace_collision(
     if rhs_norm == 0.0:
         return p_vec.clone()
 
+    # Jacobi preconditioner inv_diag = 1 / diag(S_t S_t^T) = 1 / bucket_counts keeps CG well-conditioned.
+    diag = torch.full_like(rhs, float(n) / float(sketch_cfg.width))
+    inv_diag = 1.0 / torch.clamp(diag, min=1.0)
     y = torch.zeros_like(rhs)
     r = rhs.clone()
-    p = r.clone()
-    rs_old = float((r * r).sum().item())
+    z = inv_diag * r
+    p = z.clone()
+    rz_old = float((r * z).sum().item())
     for _ in range(max_iters):
         st_p = transpose_countsketch(p, n, sketch_cfg, round_idx, round_seed=round_seed)
         ap = compute_countsketch(st_p, sketch_cfg, round_idx, round_seed=round_seed)
         denom = float((p * ap).sum().item())
         if denom <= 1e-18:
             break
-        alpha = rs_old / denom
+        alpha = rz_old / denom
         y.add_(p, alpha=alpha)
         r.add_(ap, alpha=-alpha)
-        rs_new = float((r * r).sum().item())
-        if math.sqrt(max(rs_new, 0.0)) / rhs_norm <= rel_tol:
+        if float(torch.linalg.vector_norm(r).item()) / rhs_norm <= rel_tol:
             break
-        p = r + (rs_new / max(rs_old, 1e-18)) * p
-        rs_old = rs_new
+        z = inv_diag * r
+        rz_new = float((r * z).sum().item())
+        p = z + (rz_new / max(rz_old, 1e-18)) * p
+        rz_old = rz_new
 
     correction = transpose_countsketch(y, n, sketch_cfg, round_idx, round_seed=round_seed)
     return b_vec + (delta - correction)
