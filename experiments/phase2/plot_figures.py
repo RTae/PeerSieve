@@ -368,7 +368,7 @@ def plot_phase2_ethernet_speedup(
         ("p1:2p_none_sender", "2p_none_sender_sketch", "No Attack\n(sender)"),
         ("p1:2p_model_poison_sender", "2p_model_poison_sender_sketch", "Model Poison\n(sender)"),
         ("p1:2p_model_poison_rxdelta", "2p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
-        (None, "2p_sketch_spoof_rxdelta_sketch", "Sketch Forgery\n(rxdelta, scr.)"),
+        (None, "2p_sketch_spoof_rxdelta_sketch", "Sketch Forgery\n(rxdelta, C1 only)"),
     ]
     rows_2p: list[tuple[str | None, str, tuple[float, float, float, float], tuple[float, float, float, float] | None]] = []
     ov_vals: list[float] = list((np.array(s4_scr) + np.array(s4_skn)).tolist())
@@ -388,8 +388,8 @@ def plot_phase2_ethernet_speedup(
     bw4 = 0.34
     off4 = 0.19
 
-    ax_4p.bar(x4 - off4, u4_c_a, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="V100 Compute", zorder=3)
-    ax_4p.bar(x4 - off4, u4_tx_a, bottom=u4_c_a, width=bw4, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Unscreened TCP + PCIe", zorder=3)
+    ax_4p.bar(x4 - off4, u4_c_a, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="GPU Compute", zorder=3)
+    ax_4p.bar(x4 - off4, u4_tx_a, bottom=u4_c_a, width=bw4, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Transfer: Baseline (FP32)", zorder=3)
 
     ax_4p.bar(x4 + off4, s4_c_a, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
     ax_4p.bar(
@@ -400,10 +400,10 @@ def plot_phase2_ethernet_speedup(
         color=fs.PALETTE["green_3"],
         edgecolor="black",
         linewidth=1.5,
-        label=f"CountSketch Overhead ({ov_min:.2f}-{ov_max:.2f} s)",
+        label="Screening Overhead",
         zorder=3,
     )
-    ax_4p.bar(x4 + off4, s4_pln_a, bottom=s4_c_a + s4_ov_a, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Screened Payload TCP + PCIe", zorder=3)
+    ax_4p.bar(x4 + off4, s4_pln_a, bottom=s4_c_a + s4_ov_a, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Transfer: C1 (Screening)", zorder=3)
 
     u4_tot = u4_c_a + u4_tx_a
     s4_tot = s4_c_a + s4_ov_a + s4_pln_a
@@ -504,7 +504,7 @@ def plot_phase2_ethernet_speedup(
     )
     bot = fs.footnote(
         fig,
-        "CountSketch (0.04-0.10 s GPU compute) + quarantine cuts 4p quarantined-attack round time by 17.8-27.8% (-49% to -50% TCP) and 2p attack round time by 27.4-43.9% (0.005 s TCP).",
+        f"Transfer includes Stage 3 TCP + PCIe copies; Screening Overhead ({ov_min:.2f}-{ov_max:.2f} s) includes GPU hashing + Stage 1 sketch TCP. Cuts 4p attack round time 17.8-27.8% and 2p 27.4-43.9%.",
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
     fs.save(fig, out_dir, "fig8-phase2-v100-ethernet-speedup")
@@ -632,7 +632,7 @@ def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> Non
     unscr_fpr = float(rx_agg[("model_poison", False)]["fpr_mean"])
 
     curve_specs = [
-        (bw_ma, bw_sa, fs.PALETTE["blue_main"], "o", "-", "BW Saved (%)"),
+        (bw_ma, bw_sa, fs.PALETTE["blue_main"], "o", "-", "Bandwidth Saved (%)"),
         (bz_ma, bz_sa, fs.PALETTE["teal"], "D", "-.", "Byzantine Accept (%)"),
         (fp_ma, fp_sa, fs.PALETTE["red_strong"], "^", "--", "Cumulative FPR (%)"),
     ]
@@ -737,9 +737,9 @@ def plot_phase2_quant_wire_savings(
     x4 = np.arange(len(specs_4p), dtype=float)
     bw = 0.24
     off = 0.27
-    ax_4p.bar(x4 - off, u4, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Unscreened FP32", zorder=3)
-    ax_4p.bar(x4, c1_4, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label="C1: CountSketch Screen", zorder=3)
-    ax_4p.bar(x4 + off, c2_4, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="C2: Sketch + 4-bit EF", zorder=3)
+    ax_4p.bar(x4 - off, u4, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Baseline (FP32)", zorder=3)
+    ax_4p.bar(x4, c1_4, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label="C1: Screening (FP32)", zorder=3)
+    ax_4p.bar(x4 + off, c2_4, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="C1 + C2: Screen + 4-bit EF", zorder=3)
     for xi, c2v, sv in zip(x4, c2_4, sv4_l):
         ax_4p.text(
             xi + off + 0.04,
@@ -760,7 +760,7 @@ def plot_phase2_quant_wire_savings(
     ax_4p.legend(loc="upper right", ncol=1, fontsize=10.0)
 
     specs_2p: list[tuple[str | None, str, str]] = [
-        (None, "2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, q4)"),
+        (None, "2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, C2 only)"),
         ("2p_none_sender_sketch", "2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
         ("2p_model_poison_rxdelta_sketch", "2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
         ("2p_sketch_spoof_rxdelta_sketch", "2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
@@ -777,9 +777,9 @@ def plot_phase2_quant_wire_savings(
         c2_2_l.append(c2_mb)
         sv2_l.append(sav_pct)
         ymax2 = max(ymax2, un_mb)
-        lbl_u = "Unscreened FP32" if idx == 1 else None
-        lbl_c1 = "C1: CountSketch Screen" if idx == 1 else None
-        lbl_c2 = "C2: 4-bit EF (+ Sketch)" if idx == 1 else None
+        lbl_u = "Baseline (FP32)" if idx == 1 else None
+        lbl_c1 = "C1: Screening (FP32)" if idx == 1 else None
+        lbl_c2 = "C1 + C2 (or C2 only)" if idx == 1 else None
         if c1_lbl is not None:
             sc1 = p2_by_label[c1_lbl]["system_metrics"]["screening_metrics"]
             c1_mb = float(sc1["wire_mb_per_peer_round_screened"])
@@ -896,7 +896,7 @@ def plot_phase2_quant_ethernet_speedup(
         ("p1:2p_none_sender", "p2:2p_none_sender_sketch", "q:2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
         ("p1:2p_model_poison_rxdelta", "p2:2p_model_poison_rxdelta_sketch", "q:2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
         (None, "p2:2p_sketch_spoof_rxdelta_sketch", "q:2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
-        (None, None, "q:2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, q4)"),
+        (None, None, "q:2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, C2 only)"),
     ]
 
     rows_4p: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], str]] = []
@@ -938,16 +938,16 @@ def plot_phase2_quant_ethernet_speedup(
     bw = 0.23
     off = 0.27
 
-    ax_4p.bar(x4 - off, u4_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="V100 Compute", zorder=3)
-    ax_4p.bar(x4 - off, u4_tx, bottom=u4_c, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Unscreened TCP + PCIe", zorder=3)
+    ax_4p.bar(x4 - off, u4_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="GPU Compute", zorder=3)
+    ax_4p.bar(x4 - off, u4_tx, bottom=u4_c, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, label="Transfer: Baseline (FP32)", zorder=3)
 
     ax_4p.bar(x4, c1_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-    ax_4p.bar(x4, c1_ov, bottom=c1_c, width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, label=f"Screen + Quant Overhead ({ov_min:.3f}-{ov_max:.2f} s)", zorder=3)
-    ax_4p.bar(x4, c1_pl, bottom=c1_c + c1_ov, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label="C1 Payload TCP + PCIe", zorder=3)
+    ax_4p.bar(x4, c1_ov, bottom=c1_c, width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, label="Screen + Quant Overhead", zorder=3)
+    ax_4p.bar(x4, c1_pl, bottom=c1_c + c1_ov, width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, label="Transfer: C1 (Screening)", zorder=3)
 
     ax_4p.bar(x4 + off, c2_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
     ax_4p.bar(x4 + off, c2_ov, bottom=c2_c, width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
-    ax_4p.bar(x4 + off, c2_pl, bottom=c2_c + c2_ov, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="C2 Payload TCP + PCIe", zorder=3)
+    ax_4p.bar(x4 + off, c2_pl, bottom=c2_c + c2_ov, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Transfer: C1 + C2 (Screen + 4-bit)", zorder=3)
 
     u4_tot = u4_c + u4_tx
     c1_tot = c1_c + c1_ov + c1_pl
@@ -1060,16 +1060,14 @@ def plot_phase2_quant_ethernet_speedup(
     tot_4p_reds = 100.0 * (u4_tot - c2_tot) / np.maximum(u4_tot, 1e-9)
     top = fs.header(
         fig,
-        "Per-Peer Round Time Breakdown Over 1 Gb/s Ethernet (FP32 vs. C1 vs. C2 4-Bit EF)",
+        "Per-Peer Round Time Breakdown Over 1 Gb/s Ethernet (FP32 vs. C1 vs. C1 + C2 4-Bit EF)",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, block_size=64, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
         (
-            f"4-bit block EF + CountSketch cuts 4p Ethernet TCP time by {min(tcp_4p_reds):.1f}-{max(tcp_4p_reds):.1f}% "
-            f"({min(tcp_4p_vals):.2f}-{max(tcp_4p_vals):.2f} s) and reduces total 4p round time by "
-            f"{float(np.min(tot_4p_reds)):.1f}-{float(np.max(tot_4p_reds)):.1f}% "
-            f"({float(np.min(c2_tot)):.2f}-{float(np.max(c2_tot)):.2f} s)."
+            f"Transfer includes Stage 3 TCP + PCIe D2H/H2D copies; Overhead ({ov_min:.3f}-{ov_max:.2f} s) includes GPU hashing/packing + Stage 1 sketch TCP. "
+            f"C1 + C2 cuts 4p round time {float(np.min(tot_4p_reds)):.1f}-{float(np.max(tot_4p_reds)):.1f}%; rightmost bar in (b) is C2 only."
         ),
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
@@ -1166,10 +1164,10 @@ def plot_phase2_octave_quant_50k(
     x = np.arange(len(specs), dtype=float)
     bw = 0.18
     wire_series = [
-        (-0.30, np.array(w_u), fs.PALETTE["red_2"], "FP32 Unscreened"),
-        (-0.10, np.array(w_c1), fs.PALETTE["blue_secondary"], "C1: CountSketch Screen"),
+        (-0.30, np.array(w_u), fs.PALETTE["red_2"], "Baseline (FP32)"),
+        (-0.10, np.array(w_c1), fs.PALETTE["blue_secondary"], "C1: Screening (FP32)"),
         (+0.10, np.array(w_c2o), fs.PALETTE["green_3"], "C2: 4-bit EF Only"),
-        (+0.30, np.array(w_c2s), fs.PALETTE["blue_main"], "C2: Sketch + 4-bit EF"),
+        (+0.30, np.array(w_c2s), fs.PALETTE["blue_main"], "C1 + C2: Screen + 4-bit EF"),
     ]
     for offset, vals, col, lbl in wire_series:
         ax_wire.bar(x + offset, vals, width=bw, color=col, edgecolor="black", linewidth=1.5, label=lbl, zorder=3)
@@ -1197,10 +1195,10 @@ def plot_phase2_octave_quant_50k(
 
     y_bot = 85.0
     acc_series = [
-        (-0.30, np.array(acc_u), np.array(std_u), fs.PALETTE["red_2"], "FP32 Unscreened"),
-        (-0.10, np.array(acc_c1), np.array(std_c1), fs.PALETTE["blue_secondary"], "C1: CountSketch Screen"),
+        (-0.30, np.array(acc_u), np.array(std_u), fs.PALETTE["red_2"], "Baseline (FP32)"),
+        (-0.10, np.array(acc_c1), np.array(std_c1), fs.PALETTE["blue_secondary"], "C1: Screening (FP32)"),
         (+0.10, np.array(acc_c2o), np.array(std_c2o), fs.PALETTE["green_3"], "C2: 4-bit EF Only"),
-        (+0.30, np.array(acc_c2s), np.array(std_c2s), fs.PALETTE["blue_main"], "C2: Sketch + 4-bit EF"),
+        (+0.30, np.array(acc_c2s), np.array(std_c2s), fs.PALETTE["blue_main"], "C1 + C2: Screen + 4-bit EF"),
     ]
     for offset, vals, errs, col, lbl in acc_series:
         ax_acc.bar(
@@ -1527,8 +1525,8 @@ def plot_phase2_v2_v100_accuracy_wire(
         ("4p_model_poison_rxdelta_sketch", "4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Model\nPoison (rx)"),
         ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nForgery (rx)"),
         ("4p_none_sender_sketch", "4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Attack\n(sender)"),
-        ("4p_model_poison_sender_sketch", "4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model\nPoison (s)"),
-        ("4p_random_noise_sender_sketch", "4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random\nNoise (s)"),
+        ("4p_model_poison_sender_sketch", "4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model Poison\n(sender)"),
+        ("4p_random_noise_sender_sketch", "4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random Noise\n(sender)"),
     ]
     specs_wire = [
         *specs_4p,
@@ -1592,7 +1590,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["blue_secondary"],
         edgecolor="black",
         linewidth=1.5,
-        label="C1: FP32 Screen",
+        label="C1: Screening (FP32)",
         zorder=3,
     )
     ax_acc.bar(
@@ -1603,7 +1601,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["green_3"],
         edgecolor="black",
         linewidth=1.5,
-        label="Flat 4-bit + EF",
+        label="C1 + C2: Flat 4-bit",
         zorder=3,
     )
     ax_acc.bar(
@@ -1614,7 +1612,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="Per-Layer 4-bit (Full)",
+        label="C1 + C2: Per-Layer 4-bit",
         zorder=3,
     )
     for xi, av2, dg in zip(x4, acc_v2, gains):
@@ -1645,7 +1643,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["blue_secondary"],
         edgecolor="black",
         linewidth=1.5,
-        label="C1: FP32 Screen",
+        label="C1: Screening (FP32)",
         zorder=3,
     )
     ax_wire.bar(
@@ -1655,7 +1653,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["green_3"],
         edgecolor="black",
         linewidth=1.5,
-        label="Flat 4-bit + EF",
+        label="C1 + C2: Flat 4-bit",
         zorder=3,
     )
     ax_wire.bar(
@@ -1665,7 +1663,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="Per-Layer 4-bit (Full)",
+        label="C1 + C2: Per-Layer 4-bit",
         zorder=3,
     )
     for xi, wv1_val, wv2_val, sv in zip(xw, w_v1, w_v2, sav_v2):
@@ -1682,7 +1680,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         )
     # Callout on 2p Model Poison probation leak fix (44.0% -> 0.0% Byz accept, 3.10 -> 0.32 MB/r)
     ax_wire.annotate(
-        "Ref-state probation:\n44.0% -> 0.0% Byz.\n(3.10 -> 0.32 MB/r)",
+        "Ref-state probation:\n44.0% -> 0.0% accept\n(3.10 -> 0.32 MB/r)",
         xy=(6.26, w_v2[-1] + 15.0),
         xytext=(5.95, 118.0),
         ha="center",
@@ -1773,8 +1771,8 @@ def plot_phase2_v2_v100_adaptive_speedup(
         ("4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Model\nPoison (rx)"),
         ("4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nForgery (rx)"),
         ("4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Attack\n(sender)"),
-        ("4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model\nPoison (s)"),
-        ("4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random\nNoise (s)"),
+        ("4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model Poison\n(sender)"),
+        ("4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random Noise\n(sender)"),
     ]
     s_v1_ms, s_v2_ms, speedups = [], [], []
     logger.info("Fig. 14(b) GPU CountSketch Screening Time: v1 Carter-Wegman vs. v2 Fast Hash (ms/peer/round)")
@@ -1797,23 +1795,23 @@ def plot_phase2_v2_v100_adaptive_speedup(
     a_o = np.array(a_ov)
     a_sn = np.array(a_skn)
     a_p = np.array(a_pl)
-    ax_ad.bar(xa, a_c, width=bwa, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="V100 Compute + SHA-256", zorder=3)
+    ax_ad.bar(xa, a_c, width=bwa, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="GPU Compute (+ SHA-256)", zorder=3)
     ax_ad.bar(xa, a_o, bottom=a_c, width=bwa, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, label="Screen + Quant GPU", zorder=3)
-    ax_ad.bar(xa, a_sn, bottom=a_c + a_o, width=bwa, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.5, label="Stage 0/1 Control + Sketch TCP", zorder=3)
-    ax_ad.bar(xa, a_p, bottom=a_c + a_o + a_sn, width=bwa, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Stage 3 Payload TCP + PCIe", zorder=3)
+    ax_ad.bar(xa, a_sn, bottom=a_c + a_o, width=bwa, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.5, label="Commit + Sketch TCP", zorder=3)
+    ax_ad.bar(xa, a_p, bottom=a_c + a_o + a_sn, width=bwa, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, label="Model Transfer", zorder=3)
 
     a_tot = a_c + a_o + a_sn + a_p
     for xi, tot, byz, vrej in zip(xa, a_tot, a_byz, a_vrej):
         if xi == 0:
-            tag = f"{tot:.2f}s\nByz {byz:.1f}%"
+            tag = f"{tot:.2f}s\n{byz:.1f}% accept"
             col = fs.INK
         elif vrej == 0:
-            tag = f"{tot:.2f}s\nByz {byz:.1f}%, vrej=0"
+            tag = f"{tot:.2f}s\n{byz:.1f}% accept\n(0 caught)"
             col = fs.PALETTE["red_strong"]
         else:
-            tag = f"{tot:.2f}s\nByz {byz:.1f}%, vrej={vrej}"
+            tag = f"{tot:.2f}s\n{byz:.1f}% accept\n({vrej} caught)"
             col = fs.PALETTE["blue_main"]
-        ax_ad.text(xi, tot + 0.08, tag, ha="center", va="bottom", fontsize=8.8, fontweight="bold", color=col)
+        ax_ad.text(xi, tot + 0.08, tag, ha="center", va="bottom", fontsize=8.3, fontweight="bold", color=col)
 
     ax_ad.set_xticks(xa)
     ax_ad.set_xticklabels([lbl for _, lbl in adapt_specs], fontsize=10.2)
@@ -1936,7 +1934,7 @@ def plot_phase2_v2_octave_50k(
                 edgecolor="black",
                 linewidth=1.4,
                 error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
-                label=("Flat 4-bit + Screen" if idx == 0 else None),
+                label=("C1 + C2 (Flat 4-bit)" if idx == 0 else None),
                 zorder=3,
             )
             off_q4, off_full = 0.0, 0.27
@@ -1952,7 +1950,7 @@ def plot_phase2_v2_octave_50k(
             edgecolor="black",
             linewidth=1.4,
             error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
-            label=("Per-Layer 4-bit" if idx == 0 else None),
+            label=("C2 Only (Per-Layer 4-bit)" if idx == 0 else None),
             zorder=3,
         )
         ax_a.bar(
@@ -1965,7 +1963,7 @@ def plot_phase2_v2_octave_50k(
             edgecolor="black",
             linewidth=1.4,
             error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
-            label=("Per-Layer 4-bit + Screen" if idx == 0 else None),
+            label=("C1 + C2 (Per-Layer 4-bit)" if idx == 0 else None),
             zorder=3,
         )
         logger.info(
@@ -2067,7 +2065,7 @@ def plot_phase2_v2_octave_50k(
         ax_c.text(
             xi,
             bv + bs + 1.4,
-            f"{bv:.1f}%\nvrej={vrej:.0f}\n-{sv:.0f}%",
+            f"{bv:.1f}%\n{vrej:.0f} caught\n-{sv:.0f}% BW",
             ha="center",
             va="bottom",
             fontsize=8.2,

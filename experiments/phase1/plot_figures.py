@@ -141,7 +141,7 @@ def plot_attack_accuracy(
     ax_conv.set_ylim(35, 98)
     ax_conv.legend(loc="lower right", ncol=1)
 
-    short_labels = ["No Attack\n(0% Byz)", "Label Flip\n($E_b=2$)", "Model Poison\n($\\lambda=10$)", "Random Noise\n($\\sigma=0.5$)"]
+    short_labels = ["No Attack\n(0% Byzantine)", "Label Flip\n($E_b=2$)", "Model Poison\n($\\lambda=10$)", "Random Noise\n($\\sigma=0.5$)"]
     x = np.arange(len(fr.ATTACK_ORDER), dtype=float)
     w = 0.34
     def _attack_row(atk: str) -> dict[str, object]:
@@ -715,7 +715,7 @@ def plot_v100_distributed_ethernet(data: dict[str, object], out_dir: Path) -> No
     c2, u2, w2, sh2, _ = _extract_bars(specs_2p)
     x2 = np.arange(len(specs_2p), dtype=float)
     bw2 = 0.50
-    ax_2p.bar(x2, c2, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="Measured V100 Compute", zorder=3)
+    ax_2p.bar(x2, c2, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="GPU Compute", zorder=3)
     ax_2p.bar(x2, u2, bottom=c2, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Useful 1 Gb/s Transfer", zorder=3)
     ax_2p.bar(x2, w2, bottom=c2 + u2, width=bw2, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted 1 Gb/s Transfer", zorder=3)
     t2 = c2 + u2 + w2
@@ -739,7 +739,7 @@ def plot_v100_distributed_ethernet(data: dict[str, object], out_dir: Path) -> No
     c4, u4, w4, sh4, _ = _extract_bars(specs_4p)
     x4 = np.arange(len(specs_4p), dtype=float)
     bw4 = 0.54
-    ax_4p.bar(x4, c4, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="Measured V100 Compute", zorder=3)
+    ax_4p.bar(x4, c4, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="GPU Compute", zorder=3)
     ax_4p.bar(x4, u4, bottom=c4, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Useful 1 Gb/s Transfer", zorder=3)
     ax_4p.bar(x4, w4, bottom=c4 + u4, width=bw4, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted 1 Gb/s Transfer", zorder=3)
     t4 = c4 + u4 + w4

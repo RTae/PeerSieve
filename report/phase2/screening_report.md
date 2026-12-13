@@ -81,44 +81,11 @@ Receiver-anchored `rxdelta` is strictly preferable for screening. Under `rxdelta
 
 ---
 
-## 3. Screening ablations of the final protocol (Figures 9b, 14, and 15c)
+## 3. Addressing three weaknesses of basic CountSketch screening (Figures 9b and 14)
 
-Three controlled ablations validate the final PeerSieve screening mechanisms: Stage 0 SHA-256 commit-reveal, vectorized `int32` avalanche hashing with quarantine sketch skip, and per-row IQR adaptive margins.
+Sections 1 and 2 show that basic CountSketch screening cuts network traffic and round time, but they expose three practical weaknesses of naive screening: (1) sketch estimation noise raises benign FPR by roughly 3 percentage points (`7.60%` to `10.50%`), (2) an adaptive adversary who knows the deterministic round hash can forge matching sketches, and (3) 64-bit Carter-Wegman hashing adds `74.5` to `99.3 ms` of GPU compute and keeps transmitting sketches along quarantined edges. Below we evaluate the three Contribution 1 mechanisms that resolve each weakness.
 
-![Fig. 14 Real V100 Ethernet adaptive sketch-forgery defense and GPU screening speedup](../figures/fig14-phase2-v2-v100-adaptive-speedup.png)
-
-### 3.1 Adaptive nullspace forgery: deterministic hash versus Stage 0 commit-reveal (Figures 14a and 15c)
-
-When an adaptive adversary (`adaptive_sketch_spoof`) knows the deterministic round hash $S_t$ beforehand, it crafts a nullspace collision ($S_t \delta_{\text{forged}} = S_t \delta_{\text{benign}}$) that passes post-transfer verification with zero residual. The table below evaluates deterministic hashing against Stage 0 SHA-256 commit-reveal on both real `1 Gb/s` V100 Ethernet (4 peers, seed 42, Figure 14a) and 20-peer 3-seed A100 runs (`v2_adaptive_50k`, plotted in Figure 15c of [quantization_report.md](quantization_report.md)).
-
-| Testbed & run (`rxdelta`) | Commit-reveal | Precision | Final / Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Round time (s) | Quar. / vrej |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| V100 4p `unscreened` | Off (unscr.) | FP32 | 90.87 / 91.10 | 9.33 | 5.33 | 134.18 | 0.00 | 3.627 | 0 / 0 |
-| V100 4p `v1_det_fp32` | Off (det hash) | FP32 | 90.78 / 90.92 | 8.00 | 25.33 | 104.15 | 22.38 | 3.667 | 40 / 0 |
-| V100 4p `v2_cr_fp32` | On (Stage 0) | FP32 | 90.91 / 91.25 | 8.00 | 0.00 | 86.56 | 35.49 | 3.130 | 69 / 6 |
-| V100 4p `v2_full` | On (Stage 0) | Per-layer 4-bit | 90.41 / 90.74 | 10.00 | 0.00 | 13.16 | 90.19 | 2.319 | 69 / 6 |
-| A100 20p `v1_det_fp32` (3 seeds) | Off (det hash) | FP32 | 90.67 / 92.07 | 11.11 | 27.03 ± 7.26 | 202.43 | 26.22 | n/a | 449.3 / 0.0 |
-| A100 20p `v2_cr_fp32` (3 seeds) | On (Stage 0) | FP32 | 90.66 / 92.54 | 9.53 | 0.00 ± 0.00 | 166.43 | 39.35 | n/a | 764.7 / 65.3 |
-| A100 20p `v1_det_q4` (3 seeds) | Off (det hash) | Flat 4-bit | 90.52 / 92.04 | 9.44 | 1.04 ± 1.47 | 25.14 | 90.85 | n/a | 751.3 / 64.7 |
-| A100 20p `v2_full_q4` (3 seeds) | On (Stage 0) | Per-layer 4-bit | 90.65 / 92.49 | 8.61 | 0.00 ± 0.00 | 24.94 | 90.91 | n/a | 756.0 / 65.3 |
-
-Under deterministic public hashing in FP32, adaptive nullspace collisions evade verification completely (`0` verify rejections on both testbeds), leaking `25.33%` Byzantine acceptance on V100 (`3.667 s/round`, slower than unscreened `3.627 s`) and `27.03 ± 7.26%` at 20-peer scale (`1.04 ± 1.47%` even under flat 4-bit quantization). Enabling Stage 0 commit-reveal catches all `6` (V100) and `65.3/seed` (A100) forged payloads, cutting Byzantine acceptance to `0.00%` in both FP32 and 4-bit modes and reducing V100 Ethernet round time to `3.130 s` in FP32 (`-14.6%`, `0.150 s` CPU SHA-256 on `44.73 MB`) and `2.319 s` with 4-bit quantization (`0.013 s` CPU SHA-256 on `6.32 MB`, `11.8x` faster).
-
-### 3.2 Vectorized `int32` avalanche hashing and quarantine sketch skip (Figure 14b)
-
-On matched V100 quantized runs (`phase2_v100_quant_2node.json` for 64-bit Carter-Wegman vs. `phase2_v2_v100_2node.json` for vectorized `int32` avalanche hashing with Stage 0 sketch skip), vectorized hashing accelerates GPU screening `2.86x` to `4.10x` and quarantine sketch skip cuts Stage 1 sketch traffic by `22.2%` to `80.0%` on quarantined attacks.
-
-| Matched V100 workload (25 rounds, seed 42) | 64-bit CW screen (ms/r) | Vectorized `int32` screen (ms/r) | Speedup | Base Stage 1 sketch (MB/r) | Sketch-skip Stage 1 (MB/r) | Sketch reduction (%) |
-|---|---:|---:|---:|---:|---:|---:|
-| `4p_none` (`rxdelta`) | 99.3 | 31.5 | 3.15x | 0.983 | 0.983 | 0.0 |
-| `4p_model_poison` (`rxdelta`) | 81.6 | 28.6 | 2.86x | 0.983 | 0.765 | 22.2 |
-| `4p_sketch_spoof` (`rxdelta`) | 81.7 | 25.7 | 3.18x | 0.983 | 0.682 | 30.6 |
-| `4p_none` (`sender`) | 91.4 | 26.3 | 3.47x | 0.983 | 0.891 | 9.3 |
-| `4p_model_poison` (`sender`) | 74.5 | 21.5 | 3.46x | 0.983 | 0.721 | 26.6 |
-| `4p_random_noise` (`sender`) | 89.4 | 21.8 | 4.10x | 0.983 | 0.721 | 26.6 |
-| `2p_model_poison` (`rxdelta`) | 45.9 | 0.0 | muted | 0.328 | 0.066 | 80.0 |
-
-### 3.3 Screening margin sensitivity: static sweep versus per-row IQR (Figure 9b)
+### 3.1 Recovering benign FPR under sketch noise (Figure 9b)
 
 Sweeping static margin $m \in \{0.000, 0.005, 0.010, 0.020\}$ on 20-peer `rxdelta` (`screening_margin_sweep`, 24 runs across 3 seeds) shows how relaxing Stage 1 lowers benign false positives while exact Stage 4 scoring maintains defense quality.
 
@@ -133,7 +100,39 @@ Sweeping static margin $m \in \{0.000, 0.005, 0.010, 0.020\}$ on 20-peer `rxdelt
 | `model_poison` (`m010`) | 0.010 (-0.007) | 90.58 ± 0.80 | 92.24 ± 0.44 | 11.25 ± 0.60 | 22.95 ± 4.87 | 183.39 | 33.10 ± 5.31 | 9.42 / 73.32 |
 | `model_poison` (`m020`) | 0.020 (-0.017) | 90.85 ± 0.61 | 92.22 ± 0.37 | 9.28 ± 0.23 | 22.34 ± 3.53 | 192.34 | 29.86 ± 5.24 | 4.94 / 72.19 |
 
-Widening $m$ to `0.020` restores FPR to the unscreened baseline (`7.98%` vs. `7.60%` on `none`, `9.28%` vs. `9.06%` on `model_poison`) while reducing `model_poison` savings by `7.12` percentage points. In the final protocol, automatic per-row IQR margin (`adaptive_margin_z=1.0`, Section 2 of [quantization_report.md](quantization_report.md)) achieves the same low FPR (`7.80%` on `none`, `9.63%` on `model_poison`) automatically without tuning a static margin.
+Widening $m$ to `0.020` restores FPR to the unscreened baseline (`7.98%` vs. `7.60%` on `none`, `9.28%` vs. `9.06%` on `model_poison`) while reducing `model_poison` savings by `7.12` percentage points. To avoid tuning a fixed margin $m$, PeerSieve uses the per-row interquartile range of the 5 sketch rows (`adaptive_margin_z=1.0`), which achieves the same low FPR (`7.80%` on `none`, `9.63%` on `model_poison` in the full system) automatically.
+
+### 3.2 Blocking adaptive nullspace forgery with Stage 0 commit-reveal (Figure 14a)
+
+Section 1 showed that round-start sketch subtraction catches non-adaptive sketch forgery. However, if an adaptive adversary (`adaptive_sketch_spoof`) knows the deterministic round hash $S_t$ beforehand, it can solve for a nullspace collision ($S_t \delta_{\text{forged}} = S_t \delta_{\text{benign}}$) that passes post-transfer sketch verification with zero residual. Figure 14 and the FP32 table below compare deterministic public hashing against Stage 0 SHA-256 commit-reveal across both real `1 Gb/s` V100 Ethernet and 20-peer 3-seed A100 runs.
+
+![Fig. 14 Real V100 Ethernet adaptive sketch-forgery defense and GPU screening speedup](../figures/fig14-phase2-v2-v100-adaptive-speedup.png)
+
+| FP32 adaptive forgery run (`rxdelta`) | Commit-reveal | Final / Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Round time (s) | Quar. / vrej |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| V100 4p `unscreened` (seed 42) | Off (unscr.) | 90.87 / 91.10 | 9.33 | 5.33 | 134.18 | 0.00 | 3.627 | 0 / 0 |
+| V100 4p `v1_det_fp32` (seed 42) | Off (det hash) | 90.78 / 90.92 | 8.00 | 25.33 | 104.15 | 22.38 | 3.667 | 40 / 0 |
+| V100 4p `v2_cr_fp32` (seed 42) | On (Stage 0) | 90.91 / 91.25 | 8.00 | 0.00 | 86.56 | 35.49 | 3.130 | 69 / 6 |
+| A100 20p `v1_det_fp32` (3 seeds) | Off (det hash) | 90.67 / 92.07 | 11.11 | 27.03 ± 7.26 | 202.43 | 26.22 | n/a | 449.3 / 0.0 |
+| A100 20p `v2_cr_fp32` (3 seeds) | On (Stage 0) | 90.66 / 92.54 | 9.53 | 0.00 ± 0.00 | 166.43 | 39.35 | n/a | 764.7 / 65.3 |
+
+Under deterministic public hashing in FP32, adaptive nullspace collisions evade verification completely (`0` verify rejections on both testbeds), leaking `25.33%` Byzantine acceptance on V100 (`3.667 s/round`, slower than unscreened `3.627 s`) and `27.03 ± 7.26%` at 20-peer scale. Enabling Stage 0 commit-reveal binds each payload before $S_t$ is derived, catching all `6` (V100) and `65.3/seed` (A100) forged payloads, reducing Byzantine acceptance to `0.00%`, and cutting V100 Ethernet round time by `14.6%` (`3.667` to `3.130 s`, including `0.150 s` of CPU SHA-256 over `44.73 MB` FP32 tensors).
+
+### 3.3 Cutting GPU screening latency and muted-edge sketch traffic (Figure 14b)
+
+Section 1's baseline 64-bit Carter-Wegman hash consumes `74.5` to `99.3 ms` of GPU screening time per round on 4-peer V100 runs and continues transferring `0.983 MB/round` of Stage 1 sketches along quarantined edges. Replacing 64-bit modulo arithmetic with vectorized `int32` avalanche hashing speeds up GPU screening `2.86x` to `4.10x`, while skipping Stage 1 sketches along `OPEN` quarantined edges cuts Stage 1 sketch traffic by `22.2%` to `80.0%` on quarantined attacks.
+
+| Matched V100 workload (25 rounds, seed 42) | 64-bit CW screen (ms/r) | Vectorized `int32` screen (ms/r) | Speedup | Base Stage 1 sketch (MB/r) | Sketch-skip Stage 1 (MB/r) | Sketch reduction (%) |
+|---|---:|---:|---:|---:|---:|---:|
+| `4p_none` (`rxdelta`) | 99.3 | 31.5 | 3.15x | 0.983 | 0.983 | 0.0 |
+| `4p_model_poison` (`rxdelta`) | 81.6 | 28.6 | 2.86x | 0.983 | 0.765 | 22.2 |
+| `4p_sketch_spoof` (`rxdelta`) | 81.7 | 25.7 | 3.18x | 0.983 | 0.682 | 30.6 |
+| `4p_none` (`sender`) | 91.4 | 26.3 | 3.47x | 0.983 | 0.891 | 9.3 |
+| `4p_model_poison` (`sender`) | 74.5 | 21.5 | 3.46x | 0.983 | 0.721 | 26.6 |
+| `4p_random_noise` (`sender`) | 89.4 | 21.8 | 4.10x | 0.983 | 0.721 | 26.6 |
+| `2p_model_poison` (`rxdelta`) | 45.9 | 0.0 | muted | 0.328 | 0.066 | 80.0 |
+
+*Stage 1 GPU screening time ($t_{\text{screen}}$) and Stage 1 sketch bytes are independent of Stage 3 payload precision; both columns compare matched V100 runs from [phase2_v100_quant_2node.json](../data/phase2_v100_quant_2node.json) and [phase2_v2_v100_2node.json](../data/phase2_v2_v100_2node.json).*
 
 ---
 
