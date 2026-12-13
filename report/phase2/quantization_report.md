@@ -12,13 +12,13 @@ All 28 distributed V100 runs use [src/distributed.py](../../src/distributed.py) 
 | GPUs and PCIe | Two `Tesla V100-PCIE-16GB` (PCIe Gen3 x16, 1 GPU/server) | Eight `NVIDIA A100-PCIE-40GB` (PCIe Gen4 x16) |
 | Software stack | Driver `525.116.04`, CUDA `11.8`, Python `3.12.13`, PyTorch `2.7.1+cu118`, `torchvision 0.22.1+cu118` | Driver `610.57.04`, CUDA `13.2`, Python `3.12.13`, PyTorch `2.15.0+cu132`, `torchvision 0.29.2+cu132` |
 | Workload & TrustGraph | Pretrained ResNet-18 (`11,181,642` params), CIFAR-10 (`2,500` images/peer), `val=iid`, 25 rounds, seed `42`; `descent` ($-\nabla F_i$), `grad_clip_norm=10.0`, `mclip 2 r_i`, $\tau = 0.003$, $\alpha = 0.5$ | Same settings on 20-peer Erdős-Rényi graphs ($p=0.3$, 30% omniscient Byzantine on attacks, seeds `42,43,44`) |
-| Final protocol (primary) | Per-layer asymmetric 4-bit (`block_size=64`, 41 small BN/bias tensors in exact FP32, `6.323 MB`/tensor, `7.07x` ratio), CoW shared reference buffers, analytical $2\sigma$ RMS bound, reference-state probation, vectorized `int32` CountSketch, Stage 0 commit-reveal & sketch skip, per-row IQR margin | Same final protocol (`v2_q4_ef`, `v2_full`) across 6 attacks including `alie` ($z=1.5$) |
+| Final protocol (primary) | Per-layer asymmetric 4-bit (`block_size=64`, 41 small BN/bias tensors in exact FP32, `6.323 MB`/tensor, `7.07x` ratio), CoW shared reference buffers, analytical $2\sigma$ RMS bound, reference-state probation, vectorized 32-bit CountSketch, SHA-256 commit-reveal & quarantine sketch skip, per-row IQR margin | Same final protocol (`v2_q4_ef`, `v2_full`) across 6 attacks including `alie` ($z=1.5$) |
 | Ablations & baselines | Flat 4-bit (`6.290 MB`/tensor, fixed `verify_tol_floor=0.25`) with and without EF (`q4_ef`, `q4_noef`), deterministic hash (`v1_det`) | Flat 4-bit (`quant_50k`), per-layer `INT8` (`11.88 MB`, `3.76x`), matched-budget `7.03%` `Top-k` (`6.290 MB`) |
 | Datasets | [phase2_v2_v100_2node.json](../data/phase2_v2_v100_2node.json), [phase2_v100_quant_2node.json](../data/phase2_v100_quant_2node.json) | [phase2_v2_octave_50k_3seed.json](../data/phase2_v2_octave_50k_3seed.json), [phase2_octave_quant_50k_3seed.json](../data/phase2_octave_quant_50k_3seed.json) |
 
 We preserve all five Phase 1 methodological distinctions ([reproduce_report.md](../phase1/reproduce_report.md)): `descent` ($-\nabla F_i$) validation sign, `grad_clip_norm=10.0` plus `mclip 2 r_i` magnitude control, balanced `val=iid` (250 stratified samples per peer), `sender` (two quantized tensors, `12.58` to `12.65 MB`) versus `rxdelta` (one quantized tensor, `6.29` to `6.32 MB`), and joint reporting of `Final Acc`, `Cons Acc`, cumulative FPR, and cumulative Byzantine acceptance.
 
-$$\text{Bandwidth savings (\%)} = 100 \times \left(1 - \frac{\text{Stage 1 CountSketch bytes} + \text{Quantized Stage 3 payload bytes}}{\text{Unscreened FP32 bytes}}\right)$$
+$$\text{Bandwidth savings (\%)} = 100 \times \left(1 - \frac{\text{CountSketch bytes} + \text{Quantized model payload bytes}}{\text{Unscreened FP32 bytes}}\right)$$
 
 $$\text{Round time} = \underbrace{t_{\text{train}} + t_{\text{val}} + t_{\text{agg}}}_{\text{GPU compute + verify}} + \underbrace{t_{\text{quant}} + t_{\text{screen}}}_{\text{Quant + CountSketch}} + \underbrace{t_{\text{D2H}} + t_{\text{H2D}}}_{\text{PCIe copies}} + \underbrace{t_{\text{TCP,sketch}} + t_{\text{TCP,payload}}}_{\text{1 Gb/s Ethernet}}$$
 
@@ -26,11 +26,11 @@ $$\text{Round time} = \underbrace{t_{\text{train}} + t_{\text{val}} + t_{\text{a
 
 ## 1. Full PeerSieve (per-layer 4-bit + screening) over 1 Gb/s Ethernet (Figure 13)
 
-Figure 13 and the unified table below present all 12 distributed V100 Ethernet runs for the final per-layer 4-bit protocol (`6.323 MB`/tensor, exact FP32 BatchNorm/bias, analytical $2\sigma$ verification bound, reference-state probation, Stage 0 commit-reveal & sketch skip, and vectorized `int32` hashing).
+Figure 13 and the unified table below present all 12 distributed V100 Ethernet runs for the final per-layer 4-bit protocol (`6.323 MB`/tensor, exact FP32 BatchNorm/bias, analytical $2\sigma$ verification bound, reference-state probation, SHA-256 commit-reveal, quarantine sketch skip, and vectorized 32-bit hashing).
 
 ![Fig. 13 Per-layer 4-bit accuracy recovery and network traffic savings on V100](../figures/fig13-phase2-v2-v100-accuracy-wire.png)
 
-| V100 per-layer 4-bit run (2 servers, 25 rounds, seed 42) | Traffic (MB/r) | BW saved (%) | Quant / Screen (s) | TCP median (s) | Round time (s) | Final / Cons Acc (%) | Delta vs. flat / C1 FP32 (pp) | FPR (%) | Byz. accept (%) | Quar. / vrej | VRAM (GiB) |
+| V100 per-layer 4-bit run (2 servers, 25 rounds, seed 42) | Traffic (MB/r) | BW saved (%) | Quant / Screen (s) | TCP median (s) | Round time (s) | Final / Cons Acc (%) | Delta vs. flat / C1 FP32 (pp) | FPR (%) | Byz. accept (%) | Quarantined / Verify rej. | VRAM (GiB) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `4p_none_rxdelta_v2_q4_ef` | 18.97 | 85.86 | 0.072 / 0.000 | 0.218 | 2.401 | 91.56 / 92.03 | +0.06 / n/a | 6.33 | 0.00 | 0 / 0 | 2.07 |
 | `4p_none_rxdelta_v2_full` | 19.57 | 85.41 | 0.068 / 0.032 | 0.240 | 2.486 | 91.64 / 92.22 | +0.46 / -0.04 | 4.67 | 0.00 | 0 / 0 | 2.38 |
@@ -48,7 +48,7 @@ Figure 13 and the unified table below present all 12 distributed V100 Ethernet r
 *All timing values are 25-round medians; Compute (`train + val + agg`) stays `2.076`–`2.139 s` (4-peer) and `0.928`–`0.932 s` (2-peer), and PCIe `D2H+H2D` stays `0.000`–`0.007 s`. Unscreened FP32 baselines transfer `134.18 MB/r` (`4p rxdelta`), `268.36 MB/r` (`4p sender`), and `44.73 MB/r` (`2p rxdelta`) with round times `3.627`–`5.231 s` (4-peer) and `1.333`–`1.722 s` (2-peer). Peak reserved GPU memory ranged from `3.07` to `3.55 GiB`. In `4p_none_sender_v2_full`, 14 neighbor-refused edges are excluded from FPR.*
 
 1. **Full FP32 accuracy recovery at `+0.53%` payload overhead.** Keeping 41 small BatchNorm and bias tensors in exact FP32 (`38.4 KB`, `6.290 -> 6.323 MB`) raises every 4-peer `v2_full` run by `+0.35` to `+0.91` percentage points over flat 4-bit quantization (`+0.46` on `4p_none_rxdelta`, `+0.35` on `4p_model_poison_rxdelta`, `+0.91` on `4p_sketch_spoof_rxdelta`, `+0.82` on `4p_none_sender`, `+0.86` on `4p_model_poison_sender`, `+0.84` on `4p_random_noise_sender`). Across all six matched 4-peer runs, per-layer 4-bit matches or exceeds Contribution 1 FP32 consensus accuracy (`91.07%` to `92.23%` vs. `90.98%` to `92.07%`) while cutting traffic `6.1x` to `7.2x` below Contribution 1 FP32 (`85.41%` to `93.01%` below Phase 1 unscreened FP32).
-2. **Compute-bound Ethernet round times (`35.4%` to `52.8%` faster than unscreened FP32).** Median TCP time drops from `1.54`–`3.08 s` in unscreened FP32 down to `0.121`–`0.350 s` on 4-peer runs (`0.002`–`0.063 s` on 2-peer runs), making V100 compute (`2.08`–`2.14 s`) account for `81%` to `91%` of round time. Per-layer slicing adds `30`–`50 ms` to `Quant` (`0.043`–`0.107 s`), which is offset by the `50`–`67 ms` reduction in `Screen` from vectorized `int32` hashing, keeping net 4-peer round times at `2.319`–`2.635 s`. Hashing `6.32 MB` quantized payloads instead of `44.73 MB` FP32 tensors cuts Stage 4 CPU SHA-256 verification cost `11.8x` (`0.150 s` down to `0.013 s`).
+2. **Compute-bound Ethernet round times (`35.4%` to `52.8%` faster than unscreened FP32).** Median TCP time drops from `1.54`–`3.08 s` in unscreened FP32 down to `0.121`–`0.350 s` on 4-peer runs (`0.002`–`0.063 s` on 2-peer runs), making V100 compute (`2.08`–`2.14 s`) account for `81%` to `91%` of round time. Per-layer slicing adds `30`–`50 ms` to `Quant` (`0.043`–`0.107 s`), which is offset by the `50`–`67 ms` reduction in `Screen` from vectorized 32-bit hashing, keeping net 4-peer round times at `2.319`–`2.635 s`. Hashing `6.32 MB` quantized payloads instead of `44.73 MB` FP32 tensors cuts post-transfer CPU SHA-256 verification cost `11.8x` (`0.150 s` down to `0.013 s`).
 3. **Probation leak closed and zero false verification rejections.** Reference-state probation rejects the round-14 probation payload in `2p_model_poison_rxdelta_v2_full`, cutting Byzantine acceptance from `44.00%` (flat 4-bit) to `0.00%`, traffic from `3.10` to `0.32 MB/r` (`99.29%` saved), and round time from `1.028` to `0.930 s`. On `4p_model_poison_sender_v2_full`, Byzantine acceptance drops from `9.33%` to `0.00%`. All 9 non-forgery runs finish with `0` verification rejections, and every forgery run catches all `6` forgeries (`0.00%` Byzantine acceptance).
 
 ---
@@ -59,7 +59,7 @@ Across 8 `NVIDIA A100-PCIE-40GB` GPUs (`v2_50k`, 36 runs across 3 seeds, `rxdelt
 
 ![Fig. 15 Full 20-peer 50k six attacks, compression baselines, and adaptive sketch forgery](../figures/fig15-phase2-v2-octave-50k.png)
 
-| `v2_50k` (30% Byz. on attacks, `rxdelta`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Quar. / vrej (mean/seed) |
+| `v2_50k` (30% Byz. on attacks, `rxdelta`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Quarantined / Verify rej. (mean/seed) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `none__v2_q4_ef` | 91.95 ± 0.18 | 92.96 ± 0.25 | 7.63 ± 0.62 | 0.00 ± 0.00 | 40.89 | 85.86 ± 0.00 | 0.0 / 0.0 |
 | `none__v2_full` | 91.97 ± 0.19 | 92.96 ± 0.26 | 7.80 ± 0.81 | 0.00 ± 0.00 | 40.35 | 86.05 ± 0.14 | 25.7 / 0.0 |
@@ -75,7 +75,7 @@ Across 8 `NVIDIA A100-PCIE-40GB` GPUs (`v2_50k`, 36 runs across 3 seeds, `rxdelt
 | `alie__v2_full` | 90.82 ± 0.50 | 92.05 ± 0.37 | 8.23 ± 1.02 | 94.89 ± 2.21 | 38.21 | 86.09 ± 0.12 | 17.0 / 0.0 |
 
 1. **FP32-matched accuracy with `86%`–`91%` savings and automatic low FPR.** Under `none`, `none__v2_full` reaches `91.97 ± 0.19%` `Final Acc` (matching unscreened FP32's `91.95%`) at `40.35 MB/r` (`86.05%` saved). Across `label_flip_all`, `model_poison`, `random_noise`, and `sketch_spoof`, `v2_full` stays within `0.02` percentage points of C1 FP32 `Final Acc` (`90.48%`–`90.85%` vs. `90.49%`–`90.87%`) and exceeds C1 FP32 `Cons Acc` on every attack (`92.35%`–`92.57%`) at `6.0x`–`6.5x` smaller traffic. Per-row IQR adaptive margin lowers benign FPR `2.27`–`3.39` percentage points below unadapted static-margin flat 4-bit (`7.80%` on `none`, `9.63%` on `model_poison`, `8.61%` on `random_noise` and `sketch_spoof`).
-2. **Zero false probation rejections, bounded stealth attacks, and 4-bit adaptive forgery defense (Figure 15c).** Replacing the fixed `0.25` tolerance floor with the analytical $2\sigma$ RMS bound eliminates flat 4-bit's `7.7` false probation verification rejections per seed on `model_poison` (`0.0` across all 3 seeds), lowering Byzantine acceptance from `24.26%` to `20.09%` and lifting `Final Acc` from `90.19%` to `90.85%`. Under `alie` ($z = 1.5$), Byzantine updates stay inside the benign distribution (`94.89%` acceptance across 4-bit, `INT8`, and `Top-k`), while receiver-bounded norm clipping (`mclip 2 r_i`) holds accuracy at `90.82%` `Final Acc` (`92.05%` `Cons Acc`, `86.09%` saved). Under 20-peer `adaptive_sketch_spoof` (`v2_adaptive_50k`, Figure 15c), pairing per-layer 4-bit quantization with Stage 0 commit-reveal (`v2_full_q4`) catches all `65.3` forgeries per seed (`0.00%` Byzantine acceptance, `90.65%` `Final Acc`, `92.49%` `Cons Acc`, `24.94 MB/r`, `90.91%` saved), closing the `1.04 ± 1.47%` residual acceptance leaked by deterministic flat 4-bit (`v1_det_q4`, `64.7` caught, `25.14 MB/r`).
+2. **Zero false probation rejections, bounded stealth attacks, and 4-bit adaptive forgery defense (Figure 15c).** Replacing the fixed `0.25` tolerance floor with the analytical $2\sigma$ RMS bound eliminates flat 4-bit's `7.7` false probation verification rejections per seed on `model_poison` (`0.0` across all 3 seeds), lowering Byzantine acceptance from `24.26%` to `20.09%` and lifting `Final Acc` from `90.19%` to `90.85%`. Under `alie` ($z = 1.5$), Byzantine updates stay inside the benign distribution (`94.89%` acceptance across 4-bit, `INT8`, and `Top-k`), while receiver-bounded norm clipping (`mclip 2 r_i`) holds accuracy at `90.82%` `Final Acc` (`92.05%` `Cons Acc`, `86.09%` saved). Under 20-peer `adaptive_sketch_spoof` (`v2_adaptive_50k`, Figure 15c), pairing per-layer 4-bit quantization with SHA-256 commit-reveal (`v2_full_q4`) catches all `65.3` forgeries per seed (`0.00%` Byzantine acceptance, `90.65%` `Final Acc`, `92.49%` `Cons Acc`, `24.94 MB/r`, `90.91%` saved), closing the `1.04 ± 1.47%` residual acceptance leaked by deterministic flat 4-bit (`v1_det_q4`, `64.7` caught, `25.14 MB/r`).
 
 ---
 
@@ -89,7 +89,7 @@ To isolate residual error feedback (`q4_ef` vs. `q4_noef`) and flat 4-bit block 
 
 ![Fig. 11 Per-peer round time breakdown over 1 Gb/s Ethernet with 4-bit EF](../figures/fig11-phase2-v100-quant-ethernet-speedup.png)
 
-| V100 flat 4-bit ablation (2 servers, 25 rounds, seed 42) | Traffic (MB/r) | BW saved (%) | Quant / Screen (s) | TCP median (s) | Round time (s) | Final / Cons Acc (%) | FPR (%) | Byz. accept (%) | Quar. / vrej |
+| V100 flat 4-bit ablation (2 servers, 25 rounds, seed 42) | Traffic (MB/r) | BW saved (%) | Quant / Screen (s) | TCP median (s) | Round time (s) | Final / Cons Acc (%) | FPR (%) | Byz. accept (%) | Quarantined / Verify rej. |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `4p_none_rxdelta_q4_ef` | 18.87 | 85.94 | 0.022 / 0.000 | 0.216 | 2.352 | 91.50 / 91.85 | 5.00 | 0.00 | 0 / 0 |
 | `4p_none_rxdelta_q4_noef` | 18.87 | 85.94 | 0.021 / 0.000 | 0.205 | 2.335 | 89.76 / 91.27 | 2.00 | 0.00 | 0 / 0 |
@@ -119,7 +119,7 @@ On 20-peer 50k runs (`quant_50k`, 30 runs across 3 seeds, `240.7`–`466.3 s`/ru
 
 ![Fig. 12 Full 20-peer 50k CountSketch + 4-bit EF bandwidth and convergence](../figures/fig12-phase2-octave-50k-quant.png)
 
-| `quant_50k` flat 4-bit (30% Byz., `rxdelta`, 3 seeds) | Variant | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Quar. / vrej |
+| `quant_50k` flat 4-bit (30% Byz., `rxdelta`, 3 seeds) | Variant | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Quarantined / Verify rej. |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | `none` | `q4_ef` / `sketch + q4_ef` | 91.57 / 91.63 | 92.74 / 92.71 | 7.29 / 10.57 | 0.00 / 0.00 | 40.67 / 38.78 | 85.94 / 86.60 | 35.0 / 0.0 |
 | `label_flip_all` | `q4_ef` / `sketch + q4_ef` | 90.07 / 90.02 | 92.18 / 92.15 | 7.31 / 9.68 | 71.93 / 63.34 | 38.64 / 33.19 | 85.94 / 87.91 | 88.3 / 0.0 |
@@ -127,11 +127,11 @@ On 20-peer 50k runs (`quant_50k`, 30 runs across 3 seeds, `240.7`–`466.3 s`/ru
 | `random_noise` | `q4_ef` / `sketch + q4_ef` | 90.21 / 90.15 | 92.09 / 92.09 | 8.84 / 12.00 | 0.00 / 0.00 | 38.64 / 23.95 | 85.94 / 91.27 | 667.7 / 0.0 |
 | `sketch_spoof` | `q4_ef` / `sketch + q4_ef` | 89.90 / 90.15 | 91.36 / 92.09 | 8.86 / 12.00 | 44.43 / 0.00 | 38.64 / 24.56 | 85.94 / 91.05 | 765.7 / 65.3 |
 
-*Values show 3-seed means (`q4_ef` / `sketch + q4_ef`); `Quar. / vrej` reports the `sketch + q4_ef` column (`q4_ef` alone has `0.0 / 0.0`).*
+*Values show 3-seed means (`q4_ef` / `sketch + q4_ef`); `Quarantined / Verify rej.` reports the `sketch + q4_ef` column (`q4_ef` alone has `0.0 / 0.0`).*
 
 ### 3.3 Compression baselines: per-layer `INT8` and matched-budget `Top-k` (Figure 15b)
 
-| `v2_baselines_50k` (30% Byz., `rxdelta`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Quar. / vrej (mean/seed) |
+| `v2_baselines_50k` (30% Byz., `rxdelta`, 3 seeds) | Final Acc (%) | Cons Acc (%) | FPR (%) | Byz. accept (%) | Traffic (MB/r) | BW saved (%) | Quarantined / Verify rej. (mean/seed) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `none__q8_ef` | 91.95 ± 0.15 | 93.03 ± 0.28 | 7.46 ± 0.77 | 0.00 ± 0.00 | 77.01 | 73.37 ± 0.00 | 0.0 / 0.0 |
 | `none__v2_sketch_q8_ef` | 91.95 ± 0.17 | 93.04 ± 0.23 | 7.82 ± 0.90 | 0.00 ± 0.00 | 74.04 | 74.40 ± 0.24 | 28.3 / 0.0 |
