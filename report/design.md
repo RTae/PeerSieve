@@ -17,7 +17,7 @@ Decentralized TrustGraph-DFL suffers from two coupled network bottlenecks over `
 
 PeerSieve resolves both bottlenecks with two orthogonal mechanisms operating on every directed neighbor edge `(j -> i)` in each round:
 
-- **Pillar 1: Pre-transfer screening and edge muting (Contribution 1).** Instead of pulling full tensors blindly, peers first commit to their outgoing payload, exchange compact `0.33 MB` CountSketch projections (`136x` smaller than a single FP32 model), and estimate cosine alignment against the receiver's local validation gradient before any payload is transmitted. Rejected neighbors send `0 B` of model weights; repeat offenders or sketch-forgery senders enter an `OPEN` circuit-breaker quarantine that mutes both sketches and payloads in both directions.
+- **Pillar 1: Pre-transfer screening and edge muting (Contribution 1).** Instead of pulling full tensors blindly, peers first commit to their outgoing payload, exchange compact `0.33 MB` CountSketch projections (`136x` smaller than a single FP32 model), and estimate cosine alignment against the receiver's local validation gradient before any payload is transmitted. Rejected neighbors send `0 B` of model weights; repeat offenders or sketch-forgery senders enter circuit-breaker quarantine, muting both sketches and payloads in both directions.
 - **Pillar 2: Per-layer 4-bit block quantization with residual error feedback (Contribution 2).** Every accepted edge carries a `6.32 MB` per-layer 4-bit block-quantized parameter increment (`7.07x` smaller than FP32) instead of a `44.73 MB` FP32 tensor. High-sensitivity BatchNorm and bias tensors travel in exact FP32 (`+0.53%` payload size), while per-neighbor reconstructed reference states carry quantization residuals forward across rounds so quantization introduces no net accuracy loss.
 
 ### Receiver-anchored single-tensor displacement (`rxdelta`)
@@ -28,7 +28,7 @@ Under sender-anchored scoring (`sender`), the receiver does not know neighbor $j
 
 ## 2. Low-level design: Contribution 1 (pre-transfer CountSketch screening)
 
-![Contribution 1 low-level mechanism: CountSketch projection, Stage 0 commit-reveal, and circuit-breaker quarantine](figures/fig-design-c1-low-level.png)
+![Contribution 1 low-level mechanism: CountSketch projection, SHA-256 commit-reveal, and circuit-breaker quarantine](figures/fig-design-c1-low-level.png)
 
 *(Tight frame crop for paper layout: [fig-design-c1-low-level-frame.png](figures/fig-design-c1-low-level-frame.png).)*
 
@@ -59,30 +59,30 @@ In `estimate_cosine_and_spread`, receiver $i$ computes one cosine estimate $c_r$
 
 $$\hat{c} = c_{(2)}, \qquad \mathrm{IQR} = c_{(3)} - c_{(1)}$$
 
-Stage 1 accepts neighbor $j$ for payload transfer when:
+Pre-transfer screening accepts neighbor $j$ for model payload transfer when:
 
 $$\hat{c} > \tau - m - z \cdot \mathrm{IQR}$$
 
-with $\tau = 0.003$, static margin $m \ge 0$, and adaptive spread multiplier $z = 1.0$ (`adaptive_margin_z=1.0`). When a benign sketch has higher variance across rows, $\mathrm{IQR}$ widens automatically so benign updates are not prematurely dropped, while exact Stage 4 scoring still enforces the strict threshold $\tau = 0.003$ on every downloaded payload.
+with $\tau = 0.003$, static margin $m \ge 0$, and adaptive spread multiplier $z = 1.0$ (`adaptive_margin_z=1.0`). When a benign sketch has higher variance across rows, $\mathrm{IQR}$ widens automatically so benign updates are not prematurely dropped, while post-transfer exact scoring still enforces the strict threshold $\tau = 0.003$ on every downloaded payload.
 
-### 2.3 Stage 0 SHA-256 commit-then-reveal and quarantine sketch skip
+### 2.3 Cryptographic commit-reveal and quarantine sketch skip
 
-Under deterministic round seeds derived from public `(seed, round_idx)`, an adaptive adversary (`adaptive_sketch_spoof`, solved via Jacobi-preconditioned conjugate gradient in `craft_nullspace_collision`) knows $S_t$ before transmitting and crafts a forged update $\delta_{\text{adv}}$ satisfying $S_t \delta_{\text{adv}} = S_t \delta_{\text{benign}}$, i.e., $\delta_{\text{adv}} - \delta_{\text{benign}} \in \ker(S_t)$. Such a nullspace collision passes both Stage 1 screening and post-download sketch verification with zero residual.
+Under deterministic round seeds derived from public `(seed, round_idx)`, an adaptive adversary (`adaptive_sketch_spoof`, solved via Jacobi-preconditioned conjugate gradient in `craft_nullspace_collision`) knows $S_t$ before transmitting and crafts a forged update $\delta_{\text{adv}}$ satisfying $S_t \delta_{\text{adv}} = S_t \delta_{\text{benign}}$, i.e., $\delta_{\text{adv}} - \delta_{\text{benign}} \in \ker(S_t)$. Such a nullspace collision passes both pre-transfer screening and post-download sketch verification with zero residual.
 
-PeerSieve prevents adaptive nullspace forgery with a lightweight Stage 0 handshake (`65 B` per active edge):
+PeerSieve prevents adaptive nullspace forgery with a lightweight pre-sketch commit-reveal handshake (`65 B` per active edge):
 
 1. **Commit (`32 B`).** Before learning $S_t$, each peer prepares its exact serialized outgoing payload buffer (FP32 or quantized bytes), generates a 32-byte random nonce $n_j^t$, and sends `SHA-256(payload_bytes || round_idx || sender_id || nonce)` (`compute_payload_commitment`).
 2. **Reveal (`32 B`).** Only after receiving commitments from all unmuted neighbors do peers reveal their nonces $n_j^t$. Every peer deterministically derives the round CountSketch seed from all revealed nonces (`derive_revealed_round_seed`). Because the payload is cryptographically bound before $S_t$ exists, an adversary cannot solve for a nullspace collision against $S_t$.
-3. **Quarantine sketch skip (`1 B`).** Along with Stage 0 control, a 1-byte mute flag (`skip_quarantined_sketches=True`) suppresses Stage 1 CountSketch transfers in both directions while an edge is in `OPEN` quarantine.
+3. **Quarantine sketch skip (`1 B`).** Along with the commit-reveal handshake, a 1-byte mute flag (`skip_quarantined_sketches=True`) suppresses CountSketch transfers in both directions while an edge is quarantined.
 
 ### 2.4 Mutual transfer gating and circuit-breaker quarantine state machine
 
-After Stage 1 screening, peers exchange a 1-byte `(want_recv | will_send << 1)` Stage 2 control flag and pull payloads only along mutually enabled edges. Mutual transfer gating (reciprocal blocking) prevents a quarantined Byzantine peer from pulling benign models while sending malicious updates.
+After pre-transfer screening, peers exchange a 1-byte `(want_recv | will_send << 1)` gating flag and pull model payloads only along mutually enabled edges. Mutual transfer gating (reciprocal blocking) prevents a quarantined Byzantine peer from pulling benign models while sending malicious updates.
 
 Each directed edge `(j -> i)` tracks a three-state circuit breaker:
 
 - **`CLOSED` (normal operation).** Transitions to `OPEN` immediately upon 1 commitment/sketch verification failure or after `quarantine_streak=4` consecutive screening/scoring rejections.
-- **`OPEN` (muted cooldown).** Skips Stage 1 CountSketches (when `skip_quarantined_sketches=True`) and Stage 3 payloads in both directions for `10` rounds initially, doubling exponentially (`10`, `20`, `40` rounds) on repeat verification failures and optionally on repeat cosine-streak rejections (`escalate_cosine_quarantine=True`).
+- **`OPEN` (muted cooldown).** Skips CountSketches (when `skip_quarantined_sketches=True`) and model payloads in both directions for `10` rounds initially, doubling exponentially (`10`, `20`, `40` rounds) on repeat verification failures and optionally on repeat cosine-streak rejections (`escalate_cosine_quarantine=True`).
 - **`HALF-OPEN` (2-round probation).** After cooldown expires, permits up to 2 probation rounds. A single verification failure or rejected probation update immediately re-opens quarantine at the escalated duration; passing probation returns the edge to `CLOSED`.
 
 ---
@@ -113,7 +113,7 @@ We contrast two parameter layouts for ResNet-18 (`11,181,642` FP32 parameters, `
 To eliminate quantization bias across rounds without breaking synchronization across skipped or quarantined edges, each sender maintains a per-neighbor reconstructed reference state $\hat{\theta}_{i \to j}^t$ paired with receiver $j$'s identical reference copy $\hat{\theta}_{j \to i}^t$:
 
 1. Sender $i$ forms the error-compensated increment $\delta_{i \to j}^t = \theta_i^{t+1/2} - \hat{\theta}_{i \to j}^t$ and quantizes $\delta_{i \to j}^t$ into serialized payload bytes plus reconstructed increment $\hat{\delta}_{i \to j}^t$.
-2. Only if Stage 2 enables transfer along edge `(i -> j)` do both sides apply the identical reconstructed increment:
+2. Only if mutual gating enables transfer along edge `(i -> j)` do both sides apply the identical reconstructed increment:
    $$\hat{\theta}_{i \to j}^{t+1} \leftarrow \hat{\theta}_{i \to j}^t + \hat{\delta}_{i \to j}^t, \qquad \hat{\theta}_{j \to i}^{t+1} \leftarrow \hat{\theta}_{j \to i}^t + \hat{\delta}_{i \to j}^t$$
    The quantization residual $e_{i \to j}^t = \delta_{i \to j}^t - \hat{\delta}_{i \to j}^t$ remains embedded inside $\theta_i^{t+1/2} - \hat{\theta}_{i \to j}^{t+1}$ and automatically carries into the next transferred round.
 3. If screening or quarantine skips edge `(i -> j)`, neither reference state updates, keeping sender and receiver bit-synchronized across arbitrary multi-round cooldowns.
@@ -122,14 +122,14 @@ To eliminate quantization bias across rounds without breaking synchronization ac
 
 ### 3.3 Analytical $2\sigma$ RMS verification bound and reference-state probation
 
-Because sender $j$ computes its Stage 1 CountSketch over exact $\theta_j^{t+1/2}$ while Stage 3 delivers quantized $\hat{\theta}_j^{t+1/2} = \hat{\theta}_{j \to i}^t + \hat{\delta}$, Stage 4 sketch-consistency verification must distinguish benign 4-bit rounding error from forged sketches:
+Because sender $j$ computes its pre-transfer CountSketch over exact $\theta_j^{t+1/2}$ while payload transfer delivers quantized $\hat{\theta}_j^{t+1/2} = \hat{\theta}_{j \to i}^t + \hat{\delta}$, post-transfer sketch-consistency verification must distinguish benign 4-bit rounding error from forged sketches:
 
 - **Fixed heuristic floor (`0.25`).** Flat 4-bit uses `max(verify_tol, 0.25)`, which passes most benign updates but still triggers false rejections during late-round probation when cosine LR decay shrinks true parameter increments relative to block rounding noise.
 - **Analytical per-tensor $2\sigma$ RMS bound (`analytical_verify_bound=True`).** During `decompress_vector`, the receiver computes the exact uniform-rounding $L_2$ RMS error from the unpacked block scales $s_k$ and global scale $g$ across all $B$ quantized blocks ($b=64$):
   $$\mathrm{RMS}_{\text{quant}} = \min\!\left(\sqrt{\sum_{k=1}^{B} \frac{b \cdot (s_k g)^2}{12}},\; 0.20 \|\hat{\delta}\|_2\right)$$
   and sets the verification tolerance to $\max\!\left(\text{verify\_tol},\; \sigma \cdot \mathrm{RMS}_{\text{quant}} / \|\hat{\delta}\|_2\right)$ with $\sigma = 2.0$. Capping $\mathrm{RMS}_{\text{quant}}$ at $0.20 \|\hat{\delta}\|_2$ prevents an adversary from forging inflated block scales to widen its own verification tolerance.
 - **Reference-state probation check (`shadow_probation_check=True`).** During `HALF-OPEN` probation after quarantine, receiver $i$ also scores the sender's accumulated parameter change against its pre-quarantine reference state $\hat{\theta}_{j \to i}^t$ so a Byzantine peer cannot exploit 4-bit rounding variance to pass probation.
-- **SHA-256 commit-reveal synergy.** Hashing the quantized `6.32 MB` payload buffer instead of a `44.73 MB` FP32 tensor reduces Stage 4 CPU SHA-256 verification overhead by `11.8x` (`0.150 s` down to `0.013 s` per peer per round).
+- **SHA-256 commit-reveal synergy.** Hashing the quantized `6.32 MB` payload buffer instead of a `44.73 MB` FP32 tensor reduces post-transfer CPU SHA-256 verification overhead by `11.8x` (`0.150 s` down to `0.013 s` per peer per round).
 
 ### 3.4 Compression baselines (`INT8` and matched-budget `Top-k`)
 
@@ -145,6 +145,6 @@ To isolate the benefit of per-layer 4-bit block quantization, [src/quant.py](../
 | Component | Source module | Experimental evaluation |
 |---|---|---|
 | TrustGraph-DFL baseline & receiver-anchored FPR | [src/aggregators.py](../src/aggregators.py), [src/models.py](../src/models.py) | [reproduce_report.md](phase1/reproduce_report.md), [motivation_report.md](phase1/motivation_report.md) |
-| CountSketch projection, avalanche hashing, Stage 0 commit-reveal | [src/sketch.py](../src/sketch.py), [src/attacks.py](../src/attacks.py) | [screening_report.md](phase2/screening_report.md) |
+| CountSketch projection, avalanche hashing, SHA-256 commit-reveal | [src/sketch.py](../src/sketch.py), [src/attacks.py](../src/attacks.py) | [screening_report.md](phase2/screening_report.md) |
 | Mutual transfer gating, circuit-breaker quarantine, reference-state probation | [src/peer.py](../src/peer.py), [src/transport.py](../src/transport.py) | [screening_report.md](phase2/screening_report.md), [quantization_report.md](phase2/quantization_report.md) |
 | Flat & per-layer 4-bit, `INT8`, `Top-k`, CoW reference memory, analytical $2\sigma$ RMS bound | [src/quant.py](../src/quant.py), [src/peer.py](../src/peer.py) | [quantization_report.md](phase2/quantization_report.md) |
