@@ -6,6 +6,10 @@ This document specifies the system architecture of PeerSieve for decentralized f
 
 ## 1. High-level concept
 
+![PeerSieve high-level concept: baseline TrustGraph-DFL versus PeerSieve two-pillar architecture](figures/fig-design-high-level.png)
+
+*(Tight frame crop for paper layout: [fig-design-high-level-frame.png](figures/fig-design-high-level-frame.png).)*
+
 Decentralized TrustGraph-DFL suffers from two coupled network bottlenecks over `1 Gb/s` Ethernet (measured in [motivation_report.md](phase1/motivation_report.md)):
 
 1. **Post-transfer waste.** Every peer downloads full uncompressed FP32 models (`44.73 MB` per neighbor in `rxdelta`, `89.45 MB` in `sender`) before computing cosine trust scores, discarding 34.3% to 52.4% of received bytes in 4-peer training and up to 100% under 2-peer poisoning.
@@ -20,13 +24,13 @@ PeerSieve resolves both bottlenecks with two orthogonal mechanisms operating on 
 
 Under strict `sender` scoring, the receiver does not know neighbor $j$'s round-start checkpoint $\theta_j^t$, so sender $j$ must transmit two tensors (`post_model` $\theta_j^{t+1/2}$ and `update` $\Delta_j^t = \theta_j^{t+1/2} - \theta_j^t$, totaling `89.45 MB` in FP32), creating a two-vector split where cosine checks inspect `update` while aggregation averages `post_model`. PeerSieve operates primarily in receiver-anchored `rxdelta` mode, where each peer sends one tensor ($\theta_j^{t+1/2}$) and receiver $i$ scores $\theta_j^{t+1/2} - \theta_i^t$ against its own local checkpoint $\theta_i^t$. Single-tensor binding halves wire traffic, lowers benign FPR from ~40% to 7% to 10%, and forces sketches, commitments, cosine scoring, and aggregation to operate on the same tensor.
 
-![PeerSieve high-level concept: baseline TrustGraph-DFL versus PeerSieve two-pillar architecture](figures/fig-design-high-level.png)
-
-*(Tight frame crop for paper layout: [fig-design-high-level-frame.png](figures/fig-design-high-level-frame.png).)*
-
 ---
 
 ## 2. Low-level design: Contribution 1 (pre-transfer CountSketch screening)
+
+![Contribution 1 low-level mechanism: CountSketch folding, Stage 0 commit-reveal, and circuit-breaker quarantine](figures/fig-design-c1-low-level.png)
+
+*(Tight frame crop for paper layout: [fig-design-c1-low-level-frame.png](figures/fig-design-c1-low-level-frame.png).)*
 
 Contribution 1 is implemented across [src/sketch.py](../src/sketch.py), [src/peer.py](../src/peer.py), [src/transport.py](../src/transport.py), and [src/attacks.py](../src/attacks.py).
 
@@ -81,13 +85,13 @@ Each directed edge `(j -> i)` tracks a three-state circuit breaker:
 - **`OPEN` (muted cooldown).** Skips Stage 1 CountSketches (when `skip_quarantined_sketches=True`) and Stage 3 payloads in both directions for `10` rounds initially, doubling exponentially (`10`, `20`, `40` rounds) on repeat verification failures and optionally on repeat cosine-streak rejections (`escalate_cosine_quarantine=True`).
 - **`HALF-OPEN` (2-round probation).** After cooldown expires, allows up to 2 probation rounds. A single verification failure or rejected probation update immediately re-opens quarantine at the escalated duration; passing probation returns the edge to `CLOSED`.
 
-![Contribution 1 low-level mechanism: CountSketch folding, Stage 0 commit-reveal, and circuit-breaker quarantine](figures/fig-design-c1-low-level.png)
-
-*(Tight frame crop for paper layout: [fig-design-c1-low-level-frame.png](figures/fig-design-c1-low-level-frame.png).)*
-
 ---
 
 ## 3. Low-level design: Contribution 2 (per-layer 4-bit block compression and error feedback)
+
+![Contribution 2 low-level mechanism: per-layer 4-bit block packing, CoW error feedback, and analytical 2-sigma bound](figures/fig-design-c2-low-level.png)
+
+*(Tight frame crop for paper layout: [fig-design-c2-low-level-frame.png](figures/fig-design-c2-low-level-frame.png).)*
 
 Contribution 2 is implemented across [src/quant.py](../src/quant.py) and [src/peer.py](../src/peer.py).
 
@@ -133,10 +137,6 @@ To isolate the benefit of per-layer 4-bit block quantization, [src/quant.py](../
 
 - **Per-layer `INT8` (`block_q8`).** Uses 8-bit asymmetric blocks (`block_size=64`) plus exact FP32 small tensors (`11.88 MB` per tensor, `3.76x` compression, roughly `1.88x` larger than 4-bit).
 - **Matched-budget `Top-k` (`7.03%`).** Keeps the top `7.03%` coordinates by magnitude (`int32` index + `FP32` value = `8 B` per retained coordinate, matching flat 4-bit's `6.290 MB` wire budget). Because discarding `92.97%` of coordinates introduces `64.5%` single-step relative $L_2$ error (`cos=0.765`, BatchNorm error `1.000`), `Top-k` requires loosening `quant_verify_tol_floor` to `0.80` to avoid honest lockout while still losing `0.66` to `0.79` percentage points of accuracy relative to per-layer 4-bit.
-
-![Contribution 2 low-level mechanism: per-layer 4-bit block packing, CoW error feedback, and analytical 2-sigma bound](figures/fig-design-c2-low-level.png)
-
-*(Tight frame crop for paper layout: [fig-design-c2-low-level-frame.png](figures/fig-design-c2-low-level-frame.png).)*
 
 ---
 
