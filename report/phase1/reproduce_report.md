@@ -184,7 +184,7 @@ Negative accuracy gaps mean our run is below the paper; positive FPR gaps mean o
 | No-attack accuracy (Fig. 2, Fig. 3a) | About 93.0% | 46.46% per-peer, 54.84% consensus | 91.39% per-peer, 92.87% consensus | -1.6 per-peer, -0.1 consensus (reproduced on 50k) |
 | Label flip, 30% Random (Table 1, Section 5.2) | 91.2% | 42.07% per-peer, 52.83% consensus | 89.28% per-peer, 92.38% consensus | -1.9 per-peer, +1.2 consensus (reproduced) |
 | Model poison, 30% Random (Section 5.2) | 89.5% | 3/3 `NaN` crashes | 88.88% per-peer, 91.53% consensus | -0.6 per-peer, +2.0 consensus (reproduced with clipping) |
-| Random noise, 30% Random (Section 5.3) | 89% to 93% | 3/3 `NaN` crashes | 88.98% per-peer, 92.33% consensus | Inside 89% to 93% range (reproduced, 0% Byz accept) |
+| Random noise, 30% Random (Section 5.3) | 89% to 93% | 3/3 `NaN` crashes | 88.98% per-peer, 92.33% consensus | Inside 89% to 93% range (reproduced, 0% Byzantine acceptance) |
 | Ring topology, 30% label flip (Table 1) | 89.1% | 38.8% per-peer, 50.6% consensus | 84.70% per-peer, 91.69% consensus | -4.4 per-peer, +2.6 consensus (per-peer gap remains) |
 | Small-World, 30% label flip (Table 1) | 90.4% | 43.2% per-peer, 52.7% consensus | 89.48% per-peer, 92.36% consensus | -0.9 per-peer, +2.0 consensus (reproduced) |
 | Resilience at 50% Byzantine (Fig. 3b) | High accuracy at 50% attackers | 52.06% consensus | 89.53% per-peer, 92.03% consensus | Reproduced (-0.60 consensus drop from 10% to 50%) |

@@ -23,7 +23,7 @@ Three measurement details explain how we record these numbers:
 
 - **Synchronized GPU timers.** GPUs run asynchronously from the CPU, so we call `torch.cuda.synchronize()` before and after local training, validation gradient computation, host copies, and TrustGraph aggregation. We then report the median across all `25` rounds.
 - **Ethernet framing and MTU `1500`.** Ethernet splits large transfers into `1500`-byte packets with headers and TCP acknowledgments. During full-duplex training exchanges, usable payload throughput (goodput) sits at `930` to `935 Mb/s`, below the `1000 Mb/s` line rate.
-- **Wire size in `sender` and `rxdelta` modes.** Under receiver-anchored scoring (`rxdelta`), a peer sends one FP32 vector (`44.73 MB`, its new weights $\theta_j^{t+1/2}$) and the receiver subtracts its own old weights $\theta_i^t$ locally. Under strict `sender` scoring, the receiver does not know neighbor $j$'s old weights $\theta_j^t$, so the sender must transmit two FP32 vectors (`89.45 MB` per neighbor): $\theta_j^{t+1/2}$ for averaging and $\Delta_j^t = \theta_j^{t+1/2} - \theta_j^t$ for cosine scoring.
+- **Payload size in `sender` and `rxdelta` modes.** Under receiver-anchored displacement (`rxdelta`), a peer sends one FP32 vector (`44.73 MB`, its post-training weights $\theta_j^{t+1/2}$) and the receiver subtracts its own round-start weights $\theta_i^t$ locally. Under sender-anchored scoring (`sender`), the receiver does not know neighbor $j$'s round-start weights $\theta_j^t$, so the sender must transmit two FP32 vectors (`89.45 MB` per neighbor): $\theta_j^{t+1/2}$ for averaging and $\Delta_j^t = \theta_j^{t+1/2} - \theta_j^t$ for cosine scoring.
 
 ---
 
@@ -37,7 +37,7 @@ The share of downloaded neighbor bytes that a benign peer discards after scoring
 
 $$\text{Wasted share} = \frac{\text{false-positive bytes} + \text{blocked-attacker bytes}}{\text{total received bytes}}$$
 
-Each round, a benign peer either keeps a downloaded update (positive trust weight) or discards it (zero weight, from a benign false positive or a blocked attacker). Divide all discarded wire bytes by all received wire bytes. Lower means less network waste; higher means more bandwidth spent downloading updates that never enter the model.
+Each round, a benign peer either keeps a downloaded update (positive trust weight) or discards it (zero weight, from a benign false positive or a blocked Byzantine peer). Divide all discarded payload bytes by all received payload bytes. Lower means less network waste; higher means more bandwidth spent downloading updates that never enter the model.
 
 ### Per-peer round time
 
@@ -63,20 +63,20 @@ TrustGraph-DFL scores a neighbor only after downloading its full uncompressed FP
 
 Figure 5 splits the FP32 megabytes received per benign peer per round on the two-node V100 testbed into accepted traffic (blue), false-positive waste (pink), and blocked-attacker waste (dark red).
 
-![Fig. 5 Multi-node V100 received and wasted FP32 wire traffic](../figures/fig5-v100-bandwidth-waste.png)
+![Fig. 5 Multi-node V100 received and wasted FP32 network traffic](../figures/fig5-v100-bandwidth-waste.png)
 
-In the `4`-peer runs (`2` peers per server), peers form a complete graph of degree `3` (`4 - 1 = 3` neighbors each). Benign peers reach `90.47%` to `91.17%` per-peer accuracy (`90.87%` to `92.13%` consensus) while discarding `34.3%` to `52.4%` of downloaded bytes. Over `25` rounds, that totals `8.05` to `10.56 GB` of wasted wire traffic in `sender` mode and `3.98 GB` in `rxdelta` mode. In the `2`-peer runs (`1` dedicated V100 per peer, degree `1`), benign peers discard `26.0%` under no attack and `100.0%` under model poisoning, where every attacker update crosses the wire before rejection (`0.0%` Byzantine acceptance).
+In the `4`-peer runs (`2` peers per server), peers form a complete graph of degree `3` (`4 - 1 = 3` neighbors each). Benign peers reach `90.47%` to `91.17%` per-peer accuracy (`90.87%` to `92.13%` consensus) while discarding `34.3%` to `52.4%` of downloaded bytes. Over `25` rounds, that totals `8.05` to `10.56 GB` of wasted network traffic in `sender` mode and `3.98 GB` in `rxdelta` mode. In the `2`-peer runs (`1` dedicated V100 per peer, degree `1`), benign peers discard `26.0%` under no attack and `100.0%` under model poisoning, where every Byzantine update is transmitted before rejection (`0.0%` Byzantine acceptance).
 
-| Multi-node V100 Ethernet run (2 servers, 25 rounds) | Peers / degree | Wire / neighbor (MB) | Received (MB/peer/round) | Useful (MB/peer/round) | False-positive waste (MB/peer/round) | Blocked-attacker waste (MB/peer/round) | Wasted share (%) | Total wasted (GB, 25 rounds) |
+| Multi-node V100 Ethernet run (2 servers, 25 rounds) | Peers / degree | Payload / neighbor (MB) | Received (MB/peer/round) | Useful (MB/peer/round) | False-positive waste (MB/peer/round) | Blocked-attacker waste (MB/peer/round) | Wasted share (%) | Total wasted (GB, 25 rounds) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 4p No attack (`0%` Byz, `sender`) | 4 / 3 | 89.45 | 268.4 | 176.2 | 92.1 | 0.0 | 34.33 | 9.21 |
-| 4p Label flip (`25%` Byz, $E_b=2$, `sender`) | 4 / 3 | 89.45 | 268.4 | 161.0 | 51.3 | 56.1 | 40.00 | 8.05 |
-| 4p Model poison (`25%` Byz, $\lambda=10$, `sender`) | 4 / 3 | 89.45 | 268.4 | 136.0 | 44.1 | 88.3 | 49.33 | 9.93 |
-| 4p Random noise (`25%` Byz, $\sigma=0.5$, `sender`) | 4 / 3 | 89.45 | 268.4 | 127.6 | 51.3 | 89.5 | 52.44 | 10.56 |
-| 4p Model poison (`25%` Byz, $\lambda=10$, `rxdelta`) | 4 / 3 | 44.73 | 134.2 | 81.1 | 10.1 | 42.9 | 39.56 | 3.98 |
-| 2p No attack (`0%` Byz, `sender`) | 2 / 1 | 89.45 | 89.5 | 66.2 | 23.3 | 0.0 | 26.00 | 1.16 |
-| 2p Model poison (`50%` Byz, $\lambda=10$, `sender`) | 2 / 1 | 89.45 | 89.5 | 0.0 | 0.0 | 89.5 | 100.00 | 2.24 |
-| 2p Model poison (`50%` Byz, $\lambda=10$, `rxdelta`) | 2 / 1 | 44.73 | 44.7 | 0.0 | 0.0 | 44.7 | 100.00 | 1.12 |
+| 4p No attack (`0%` Byzantine, `sender`) | 4 / 3 | 89.45 | 268.4 | 176.2 | 92.1 | 0.0 | 34.33 | 9.21 |
+| 4p Label flip (`25%` Byzantine, $E_b=2$, `sender`) | 4 / 3 | 89.45 | 268.4 | 161.0 | 51.3 | 56.1 | 40.00 | 8.05 |
+| 4p Model poison (`25%` Byzantine, $\lambda=10$, `sender`) | 4 / 3 | 89.45 | 268.4 | 136.0 | 44.1 | 88.3 | 49.33 | 9.93 |
+| 4p Random noise (`25%` Byzantine, $\sigma=0.5$, `sender`) | 4 / 3 | 89.45 | 268.4 | 127.6 | 51.3 | 89.5 | 52.44 | 10.56 |
+| 4p Model poison (`25%` Byzantine, $\lambda=10$, `rxdelta`) | 4 / 3 | 44.73 | 134.2 | 81.1 | 10.1 | 42.9 | 39.56 | 3.98 |
+| 2p No attack (`0%` Byzantine, `sender`) | 2 / 1 | 89.45 | 89.5 | 66.2 | 23.3 | 0.0 | 26.00 | 1.16 |
+| 2p Model poison (`50%` Byzantine, $\lambda=10$, `sender`) | 2 / 1 | 89.45 | 89.5 | 0.0 | 0.0 | 89.5 | 100.00 | 2.24 |
+| 2p Model poison (`50%` Byzantine, $\lambda=10$, `rxdelta`) | 2 / 1 | 44.73 | 44.7 | 0.0 | 0.0 | 44.7 | 100.00 | 1.12 |
 
 ---
 
@@ -90,11 +90,11 @@ Figure 6 splits measured per-peer round time across all `8` multi-node V100 runs
 
 First, we placed `1` peer on each server so every peer owns an unshared `Tesla V100-PCIE-16GB` GPU (`1.67` to `1.71 GiB` peak allocated VRAM) and an unshared `1 Gb/s` NIC. Each round, a peer trains locally, copies outgoing FP32 weights from VRAM to pinned host RAM (`D2H`), exchanges payloads over `1 Gb/s` Ethernet (`TCP`), copies received payloads back to VRAM (`H2D`), and runs TrustGraph aggregation.
 
-| 2-peer V100 Ethernet run (degree `1`, 25 rounds) | Wire / neighbor (MB) | Per-peer accuracy (%) | Consensus accuracy (%) | Wasted share (%) | V100 compute (s) | D2H + H2D copy (s) | Real 1 Gb/s TCP (s) | Total round time (s) | Communication share (%) | Wall time (s) |
+| 2-peer V100 Ethernet run (degree `1`, 25 rounds) | Payload / neighbor (MB) | Per-peer accuracy (%) | Consensus accuracy (%) | Wasted share (%) | V100 compute (s) | D2H + H2D copy (s) | Real 1 Gb/s TCP (s) | Total round time (s) | Communication share (%) | Wall time (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| No attack (`0%` Byz, `sender`) | 89.45 | 89.72 | 90.40 | 26.00 | 0.941 | 0.015 | 0.766 | 1.722 | 45.4 | 71.3 |
-| Model poison (`50%` Byz, `sender`) | 89.45 | 81.89 | 81.89 | 100.00 | 0.935 | 0.014 | 0.766 | 1.715 | 45.5 | 56.1 |
-| Model poison (`50%` Byz, `rxdelta`) | 44.73 | 81.58 | 81.58 | 100.00 | 0.940 | 0.008 | 0.385 | 1.333 | 29.4 | 46.6 |
+| No attack (`0%` Byzantine, `sender`) | 89.45 | 89.72 | 90.40 | 26.00 | 0.941 | 0.015 | 0.766 | 1.722 | 45.4 | 71.3 |
+| Model poison (`50%` Byzantine, `sender`) | 89.45 | 81.89 | 81.89 | 100.00 | 0.935 | 0.014 | 0.766 | 1.715 | 45.5 | 56.1 |
+| Model poison (`50%` Byzantine, `rxdelta`) | 44.73 | 81.58 | 81.58 | 100.00 | 0.940 | 0.008 | 0.385 | 1.333 | 29.4 | 46.6 |
 
 With one neighbor per peer, `1 Gb/s` Ethernet takes `0.766 s` per round in `sender` mode (`45.4%` to `45.5%` of the round) and `0.385 s` in `rxdelta` mode (`29.4%`). Dedicated V100 compute takes `0.935` to `0.941 s` (`0.843` to `0.848 s` for training, `0.091 s` for the validation gradient, and `0.001` to `0.002 s` for aggregation). PCIe copies (`D2H + H2D`) take `0.008` to `0.015 s` (under `1%` of the round), so the Ethernet link is the bottleneck.
 
@@ -102,13 +102,13 @@ With one neighbor per peer, `1 Gb/s` Ethernet takes `0.766 s` per round in `send
 
 Next, we ran `4` peers (`2` per server, `1.75` to `1.88 GiB` peak allocated VRAM per peer) on a complete graph of degree `3`. For each peer, `2` neighbors sit on the remote server across `1 Gb/s` Ethernet and `1` sits on the same server.
 
-| 4-peer V100 Ethernet run (degree `3`, 25 rounds) | Wire / neighbor (MB) | Per-peer accuracy (%) | Consensus accuracy (%) | Wasted share (%) | V100 compute (s) | D2H + H2D copy (s) | Real 1 Gb/s TCP (s) | Total round time (s) | Communication share (%) | Wall time (s) |
+| 4-peer V100 Ethernet run (degree `3`, 25 rounds) | Payload / neighbor (MB) | Per-peer accuracy (%) | Consensus accuracy (%) | Wasted share (%) | V100 compute (s) | D2H + H2D copy (s) | Real 1 Gb/s TCP (s) | Total round time (s) | Communication share (%) | Wall time (s) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| No attack (`0%` Byz, `sender`) | 89.45 | 91.17 | 92.13 | 34.33 | 2.099 | 0.050 | 3.082 | 5.231 | 59.9 | 148.2 |
-| Label flip (`25%` Byz, `sender`) | 89.45 | 90.59 | 91.52 | 40.00 | 2.087 | 0.050 | 3.083 | 5.220 | 60.0 | 164.4 |
-| Model poison (`25%` Byz, `sender`) | 89.45 | 90.56 | 90.96 | 49.33 | 2.058 | 0.048 | 3.082 | 5.188 | 60.3 | 147.8 |
-| Random noise (`25%` Byz, `sender`) | 89.45 | 90.47 | 91.23 | 52.44 | 2.063 | 0.051 | 3.082 | 5.196 | 60.3 | 148.0 |
-| Model poison (`25%` Byz, `rxdelta`) | 44.73 | 90.52 | 90.87 | 39.56 | 2.062 | 0.025 | 1.541 | 3.628 | 43.2 | 108.8 |
+| No attack (`0%` Byzantine, `sender`) | 89.45 | 91.17 | 92.13 | 34.33 | 2.099 | 0.050 | 3.082 | 5.231 | 59.9 | 148.2 |
+| Label flip (`25%` Byzantine, `sender`) | 89.45 | 90.59 | 91.52 | 40.00 | 2.087 | 0.050 | 3.083 | 5.220 | 60.0 | 164.4 |
+| Model poison (`25%` Byzantine, `sender`) | 89.45 | 90.56 | 90.96 | 49.33 | 2.058 | 0.048 | 3.082 | 5.188 | 60.3 | 147.8 |
+| Random noise (`25%` Byzantine, `sender`) | 89.45 | 90.47 | 91.23 | 52.44 | 2.063 | 0.051 | 3.082 | 5.196 | 60.3 | 148.0 |
+| Model poison (`25%` Byzantine, `rxdelta`) | 44.73 | 90.52 | 90.87 | 39.56 | 2.062 | 0.025 | 1.541 | 3.628 | 43.2 | 108.8 |
 
 Three hardware measurements show why PeerSieve needs both screening and compression:
 
@@ -134,7 +134,7 @@ Three hardware measurements show why PeerSieve needs both screening and compress
 
 ### Pre-transfer screening (fixes Gap 1)
 
-In TrustGraph-DFL, a peer downloads a full `44.73 MB` model before checking whether it is useful. In PeerSieve, each peer first sends a small summary of its update (a few hundred kilobytes, built by folding the weights into a fixed-size table called a CountSketch). The receiver folds its own validation direction the same way and estimates the cosine score from those two tables.
+In TrustGraph-DFL, a peer downloads a full `44.73 MB` model before checking whether it is useful. In PeerSieve, each peer first sends a compact linear projection of its update (a few hundred kilobytes, built with a CountSketch). The receiver projects its own validation direction using the same hash functions and estimates the cosine similarity from those two sketches.
 
 The receiver requests the full update only from neighbors that pass this check, so rejected peers send nothing further. When an accepted update arrives, the receiver checks its exact cosine score against the earlier summary, so an attacker cannot send a benign summary followed by a poisoned model.
 
