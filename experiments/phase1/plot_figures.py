@@ -596,7 +596,7 @@ def plot_v100_bandwidth_waste(data: dict[str, object], out_dir: Path) -> None:
         ax_4p.text(xi, tot + 7.0, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.PALETTE["red_strong"])
     ax_4p.set_xticks(x4)
     ax_4p.set_xticklabels([lbl for _, lbl in specs_4p], fontsize=12.0)
-    ax_4p.set_ylabel("Received Wire Traffic / Round (MB)")
+    ax_4p.set_ylabel("Received Traffic / Round (MB)")
     ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
     ax_4p.set_ylim(0, max(tot4) * 1.44)
     ax_4p.legend(loc="upper center", ncol=3, fontsize=10.5, columnspacing=1.0, handletextpad=0.5)
@@ -618,19 +618,19 @@ def plot_v100_bandwidth_waste(data: dict[str, object], out_dir: Path) -> None:
         ax_2p.text(xi, tot + 2.5, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.PALETTE["red_strong"])
     ax_2p.set_xticks(x2)
     ax_2p.set_xticklabels([lbl for _, lbl in specs_2p], fontsize=12.0)
-    ax_2p.set_ylabel("Received Wire Traffic / Round (MB)")
+    ax_2p.set_ylabel("Received Traffic / Round (MB)")
     ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
     ax_2p.set_ylim(0, max(tot2) * 1.48)
     ax_2p.legend(loc="upper right", ncol=1, fontsize=10.5)
 
     top = fs.header(
         fig,
-        "Real Multi-Node V100 Received vs. Wasted FP32 Wire Traffic",
+        "Real Multi-Node V100 Received vs. Wasted FP32 Network Traffic",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 2,500 images/peer, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
-        "Left: 4 peers discard 34.3-52.4% of real TCP wire bytes (268.4 MB/round in sender, 134.2 MB in rxdelta). Right: 2 peers discard 26% (no attack) to 100% (model poison).",
+        "Left: 4 peers discard 34.3-52.4% of received TCP payload bytes (268.4 MB/round in sender, 134.2 MB in rxdelta). Right: 2 peers discard 26% (no attack) to 100% (model poison).",
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.6, wspace=0.20)
     fs.save(fig, out_dir, "fig5-v100-bandwidth-waste")

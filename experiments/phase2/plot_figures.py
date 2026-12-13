@@ -173,7 +173,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         ("4p_model_poison_sender_sketch", "Model Poison\n(sender)"),
         ("4p_random_noise_sender_sketch", "Random Noise\n(sender)"),
         ("4p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
-        ("4p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta)"),
+        ("4p_sketch_spoof_rxdelta_sketch", "Sketch Forgery\n(rxdelta)"),
     ]
     logger.info("Fig. 7(a) Real 4-Peer V100 Bandwidth Traffic: Unscreened vs. PeerSieve Screened (MB/peer/round)")
     u4, pl4, sk4, sv4 = _extract_wire_series(runs_by_label, specs_4p)
@@ -225,7 +225,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         ("2p_none_sender_sketch", "No Attack\n(sender)"),
         ("2p_model_poison_sender_sketch", "Model Poison\n(sender)"),
         ("2p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
-        ("2p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta)"),
+        ("2p_sketch_spoof_rxdelta_sketch", "Sketch Forgery\n(rxdelta)"),
     ]
     logger.info("Fig. 7(b) Real 2-Peer V100 Bandwidth Traffic: Unscreened vs. PeerSieve Screened (MB/peer/round)")
     u2, pl2, sk2, sv2 = _extract_wire_series(runs_by_label, specs_2p)
@@ -285,7 +285,7 @@ def plot_phase2_wire_savings(data: dict[str, object], out_dir: Path) -> None:
         (
             f"CountSketch screening + circuit-breaker quarantine cuts plotted 4p attack bandwidth by "
             f"{min(atk_sv4):.1f}-{max(atk_sv4):.1f}% and 2p bandwidth by {min(atk_sv2):.1f}-{max(atk_sv2):.1f}% "
-            "(0.0% Byz accept on sketch_spoof)."
+            "(0.0% Byzantine acceptance on sketch forgery)."
         ),
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
@@ -333,7 +333,7 @@ def plot_phase2_ethernet_speedup(
         ("p1:4p_model_poison_sender", "4p_model_poison_sender_sketch", "Model Poison\n(sender)"),
         ("p1:4p_random_noise_sender", "4p_random_noise_sender_sketch", "Random Noise\n(sender)"),
         ("p1:4p_model_poison_rxdelta", "4p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
-        ("p2:4p_sketch_spoof_rxdelta_unscreened", "4p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta)"),
+        ("p2:4p_sketch_spoof_rxdelta_unscreened", "4p_sketch_spoof_rxdelta_sketch", "Sketch Forgery\n(rxdelta)"),
     ]
     logger.info("Fig. 8(a) Real 4-Peer V100 Round Time: Unscreened vs. PeerSieve Screened (seconds)")
     u4_c, u4_tx = [], []
@@ -368,7 +368,7 @@ def plot_phase2_ethernet_speedup(
         ("p1:2p_none_sender", "2p_none_sender_sketch", "No Attack\n(sender)"),
         ("p1:2p_model_poison_sender", "2p_model_poison_sender_sketch", "Model Poison\n(sender)"),
         ("p1:2p_model_poison_rxdelta", "2p_model_poison_rxdelta_sketch", "Model Poison\n(rxdelta)"),
-        (None, "2p_sketch_spoof_rxdelta_sketch", "Sketch Spoof\n(rxdelta, scr.)"),
+        (None, "2p_sketch_spoof_rxdelta_sketch", "Sketch Forgery\n(rxdelta, scr.)"),
     ]
     rows_2p: list[tuple[str | None, str, tuple[float, float, float, float], tuple[float, float, float, float] | None]] = []
     ov_vals: list[float] = list((np.array(s4_scr) + np.array(s4_skn)).tolist())
@@ -540,7 +540,7 @@ def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> Non
         ("label_flip_all", "Label Flip"),
         ("model_poison", "Model Poison"),
         ("random_noise", "Random Noise"),
-        ("sketch_spoof", "Sketch Spoof"),
+        ("sketch_spoof", "Sketch Forgery"),
     ]
     tx_unscr, tx_scr, rx_unscr, rx_scr, rx_sav = [], [], [], [], []
     logger.info("Fig. 9(a) 20-Peer 50k Wire Traffic: sender vs. rxdelta (MB/peer/round, 3 seeds)")
@@ -598,7 +598,7 @@ def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> Non
     ax_wire.set_xticks(x5)
     ax_wire.set_xticklabels([lbl for _, lbl in specs_50k], fontsize=11.0)
     ax_wire.set_ylabel("Received traffic / round (MB)")
-    ax_wire.set_title("(a) 20-Peer Wire Traffic: sender vs. rxdelta (5 Attacks)", pad=10, fontweight="bold")
+    ax_wire.set_title("(a) 20-Peer Network Traffic: sender vs. rxdelta (5 Attacks)", pad=10, fontweight="bold")
     ax_wire.set_ylim(0, max(tx_unscr) * 1.24)
     ax_wire.legend(loc="upper right", ncol=2, fontsize=9.8, columnspacing=1.1, handletextpad=0.5)
 
@@ -661,7 +661,7 @@ def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> Non
     ax_margin.set_xticklabels([f"{m:.3f}" for m in margins], fontsize=11.0)
     ax_margin.set_xlabel("CountSketch screening margin $m$")
     ax_margin.set_ylabel("Share across 25 rounds (%)")
-    ax_margin.set_title("(b) rxdelta Screening Margin Sweep (Model Poison)", pad=10, fontweight="bold")
+    ax_margin.set_title("(b) Receiver-Anchored Margin Sweep (Model Poisoning)", pad=10, fontweight="bold")
     ax_margin.set_xlim(-0.34, 3.34)
     ax_margin.set_ylim(0, 56)
     ax_margin.legend(loc="upper center", ncol=2, fontsize=9.2, columnspacing=1.0, handletextpad=0.5)
@@ -673,7 +673,7 @@ def plot_phase2_octave_50k(octave_data: dict[str, object], out_dir: Path) -> Non
     )
     bot = fs.footnote(
         fig,
-        "Panel (a): rxdelta + screening cuts attack wire by 20.2-42.6% (0.0% Byz accept on sketch_spoof) with +1.4 to +4.5 pp higher Final Acc than sender screened.",
+        "Panel (a): rxdelta + screening cuts attack traffic by 20.2-42.6% (0.0% Byzantine acceptance on sketch forgery) with +1.4 to +4.5 pp higher Final Acc than sender screened.",
         "Panel (b): widening margin m to 0.020 restores cumulative FPR to unscreened 9.1% while Final Acc stays 90.6-90.9%.",
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
@@ -709,7 +709,7 @@ def plot_phase2_quant_wire_savings(
         ("4p_label_flip_sender_sketch", "4p_label_flip_sender_sketch_q4_ef", "Label Flip\n(sender)"),
         ("4p_model_poison_sender_sketch", "4p_model_poison_sender_sketch_q4_ef", "Model Poison\n(sender)"),
         ("4p_random_noise_sender_sketch", "4p_random_noise_sender_sketch_q4_ef", "Random Noise\n(sender)"),
-        ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+        ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
     ]
     logger.info("Fig. 10(a) Real 4-Peer V100 Received Traffic: Unscreened FP32 vs. C1 Screening vs. C2 Sketch+4-bit EF (MB/peer/round)")
     u4_l, c1_4_l, c2_4_l, sv4_l = [], [], [], []
@@ -763,7 +763,7 @@ def plot_phase2_quant_wire_savings(
         (None, "2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, q4)"),
         ("2p_none_sender_sketch", "2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
         ("2p_model_poison_rxdelta_sketch", "2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
-        ("2p_sketch_spoof_rxdelta_sketch", "2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+        ("2p_sketch_spoof_rxdelta_sketch", "2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
     ]
     logger.info("Fig. 10(b) Real 2-Peer V100 Received Traffic: Unscreened FP32 vs. C1 Screening vs. C2 4-bit EF (MB/peer/round)")
     x2 = np.arange(len(specs_2p), dtype=float)
@@ -890,12 +890,12 @@ def plot_phase2_quant_ethernet_speedup(
         ("p1:4p_model_poison_sender", "p2:4p_model_poison_sender_sketch", "q:4p_model_poison_sender_sketch_q4_ef", "Model Poison\n(sender)"),
         ("p1:4p_random_noise_sender", "p2:4p_random_noise_sender_sketch", "q:4p_random_noise_sender_sketch_q4_ef", "Random Noise\n(sender)"),
         ("p1:4p_model_poison_rxdelta", "p2:4p_model_poison_rxdelta_sketch", "q:4p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
-        ("p2:4p_sketch_spoof_rxdelta_unscreened", "p2:4p_sketch_spoof_rxdelta_sketch", "q:4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+        ("p2:4p_sketch_spoof_rxdelta_unscreened", "p2:4p_sketch_spoof_rxdelta_sketch", "q:4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
     ]
     specs_2p: list[tuple[str | None, str | None, str, str]] = [
         ("p1:2p_none_sender", "p2:2p_none_sender_sketch", "q:2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
         ("p1:2p_model_poison_rxdelta", "p2:2p_model_poison_rxdelta_sketch", "q:2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
-        (None, "p2:2p_sketch_spoof_rxdelta_sketch", "q:2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Spoof\n(rxdelta)"),
+        (None, "p2:2p_sketch_spoof_rxdelta_sketch", "q:2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
         (None, None, "q:2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, q4)"),
     ]
 
@@ -1111,7 +1111,7 @@ def plot_phase2_octave_quant_50k(
         ("label_flip_all", "Label Flip"),
         ("model_poison", "Model Poison"),
         ("random_noise", "Random Noise"),
-        ("sketch_spoof", "Sketch Spoof"),
+        ("sketch_spoof", "Sketch Forgery"),
     ]
 
     w_u, w_c1, w_c2o, w_c2s, sav_c2s = [], [], [], [], []
@@ -1190,7 +1190,7 @@ def plot_phase2_octave_quant_50k(
     ax_wire.set_xticks(x)
     ax_wire.set_xticklabels([lbl for _, lbl in specs], fontsize=11.0)
     ax_wire.set_ylabel("Received traffic / round (MB)")
-    ax_wire.set_title("(a) 20-Peer Wire Traffic (rxdelta, 5 Attacks)", pad=10, fontweight="bold")
+    ax_wire.set_title("(a) 20-Peer Network Traffic (rxdelta, 5 Attacks)", pad=10, fontweight="bold")
     ax_wire.set_xlim(-0.50, len(specs) - 0.34)
     ax_wire.set_ylim(0, max(w_u) * 1.28)
     ax_wire.legend(loc="upper right", ncol=2, fontsize=9.4, columnspacing=1.0, handletextpad=0.5)
@@ -1234,11 +1234,11 @@ def plot_phase2_octave_quant_50k(
         fig,
         (
             f"Panel (a): Sketch + 4-bit EF cuts 20-peer rxdelta traffic by {min(sav_c2s):.1f}-{max(sav_c2s):.1f}% "
-            f"({min(w_c2s):.1f}-{max(w_c2s):.1f} vs. {min(w_u):.1f}-{max(w_u):.1f} MB/r), holding 0.0% Byz accept on random_noise and sketch_spoof."
+            f"({min(w_c2s):.1f}-{max(w_c2s):.1f} vs. {min(w_u):.1f}-{max(w_u):.1f} MB/r), holding 0.0% Byzantine acceptance on random noise and sketch forgery."
         ),
         (
             f"Panel (b): Final Acc reaches {min(acc_c2s):.2f}-{max(acc_c2s):.2f}% across all 5 attacks "
-            f"(no attack: {acc_c2s[0]:.2f}% vs. {acc_c1[0]:.2f}% C1 FP32 at {w_c1[0] / w_c2s[0]:.1f}x smaller wire traffic)."
+            f"(no attack: {acc_c2s[0]:.2f}% vs. {acc_c1[0]:.2f}% C1 FP32 at {w_c1[0] / w_c2s[0]:.1f}x smaller network traffic)."
         ),
     )
     fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.18)
@@ -1525,7 +1525,7 @@ def plot_phase2_v2_v100_accuracy_wire(
     specs_4p = [
         ("4p_none_rxdelta_sketch", "4p_none_rxdelta_sketch_q4_ef", "4p_none_rxdelta_v2_full", "No Attack\n(rx)"),
         ("4p_model_poison_rxdelta_sketch", "4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Model\nPoison (rx)"),
-        ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nSpoof (rx)"),
+        ("4p_sketch_spoof_rxdelta_sketch", "4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nForgery (rx)"),
         ("4p_none_sender_sketch", "4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Attack\n(sender)"),
         ("4p_model_poison_sender_sketch", "4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model\nPoison (s)"),
         ("4p_random_noise_sender_sketch", "4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random\nNoise (s)"),
@@ -1603,7 +1603,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["green_3"],
         edgecolor="black",
         linewidth=1.5,
-        label="C2 v1: Flat 4-bit EF",
+        label="Flat 4-bit + EF",
         zorder=3,
     )
     ax_acc.bar(
@@ -1614,7 +1614,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="PeerSieve v2 (Per-Layer 4-bit)",
+        label="Per-Layer 4-bit (Full)",
         zorder=3,
     )
     for xi, av2, dg in zip(x4, acc_v2, gains):
@@ -1632,7 +1632,7 @@ def plot_phase2_v2_v100_accuracy_wire(
     ax_acc.set_xticks(x4)
     ax_acc.set_xticklabels([lbl for _, _, _, lbl in specs_4p], fontsize=9.8)
     ax_acc.set_ylabel("Final Benign Peer Accuracy (%)")
-    ax_acc.set_title("(a) 4-Peer Accuracy Recovery (+pp vs. v1 Flat 4-Bit)", pad=10, fontweight="bold")
+    ax_acc.set_title("(a) 4-Peer Accuracy Recovery (+pp vs. Flat 4-Bit)", pad=10, fontweight="bold")
     ax_acc.set_xlim(-0.52, len(specs_4p) - 0.45)
     ax_acc.set_ylim(y_bot, 93.2)
     ax_acc.legend(loc="upper right", ncol=1, fontsize=9.2)
@@ -1655,7 +1655,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["green_3"],
         edgecolor="black",
         linewidth=1.5,
-        label="C2 v1: Flat 4-bit EF",
+        label="Flat 4-bit + EF",
         zorder=3,
     )
     ax_wire.bar(
@@ -1665,7 +1665,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="PeerSieve v2 (Full)",
+        label="Per-Layer 4-bit (Full)",
         zorder=3,
     )
     for xi, wv1_val, wv2_val, sv in zip(xw, w_v1, w_v2, sav_v2):
@@ -1682,7 +1682,7 @@ def plot_phase2_v2_v100_accuracy_wire(
         )
     # Callout on 2p Model Poison probation leak fix (44.0% -> 0.0% Byz accept, 3.10 -> 0.32 MB/r)
     ax_wire.annotate(
-        "Probation fix:\n44.0% -> 0.0% Byz\n(3.10 -> 0.32 MB/r)",
+        "Ref-state probation:\n44.0% -> 0.0% Byz.\n(3.10 -> 0.32 MB/r)",
         xy=(6.26, w_v2[-1] + 15.0),
         xytext=(5.95, 118.0),
         ha="center",
@@ -1698,20 +1698,20 @@ def plot_phase2_v2_v100_accuracy_wire(
     ax_wire.set_xticks(xw)
     ax_wire.set_xticklabels([lbl for _, _, _, lbl in specs_wire], fontsize=9.3)
     ax_wire.set_ylabel("Received traffic / round (MB)")
-    ax_wire.set_title("(b) Wire Traffic vs. C1 FP32 (% Saved vs. Unscreened FP32)", pad=10, fontweight="bold")
+    ax_wire.set_title("(b) Network Traffic vs. C1 FP32 (% Saved vs. Unscreened FP32)", pad=10, fontweight="bold")
     ax_wire.set_xlim(-0.52, len(specs_wire) - 0.25)
     ax_wire.set_ylim(0, max(w_c1) * 1.28)
     ax_wire.legend(loc="upper left", ncol=1, fontsize=9.2)
 
     top = fs.header(
         fig,
-        "PeerSieve v2 Closes the 4-Bit Accuracy Gap While Cutting Wire Traffic 6.1x-7.2x vs. C1 FP32",
+        "Per-Layer 4-Bit Quantization Recovers FP32 Accuracy While Cutting Traffic 6.1x-7.2x vs. C1 FP32",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 25 rounds, seed 42, 41 small BN/bias FP32)",
     )
     bot = fs.footnote(
         fig,
-        f"Panel (a): Per-layer 4-bit gains +{min(gains):.2f} to +{max(gains):.2f} pp over v1 flat 4-bit (+33.1 KB wire), matching or beating C1 FP32 consensus accuracy on all 6 runs.",
-        f"Panel (b): PeerSieve v2 saves {min(sav_v2):.1f}-{max(sav_v2):.1f}% vs. unscreened FP32; shadow-delta probation + sketch skip eliminates the 2p round-14 leak (99.3% saved).",
+        f"Panel (a): Per-layer 4-bit gains +{min(gains):.2f} to +{max(gains):.2f} pp over flat 4-bit (+33.1 KB payload), matching or exceeding C1 FP32 consensus accuracy on all 6 runs.",
+        f"Panel (b): Full PeerSieve saves {min(sav_v2):.1f}-{max(sav_v2):.1f}% vs. unscreened FP32; reference-state probation + sketch skip closes the 2p round-14 leak (99.3% saved).",
     )
     fig.subplots_adjust(left=0.062, right=0.985, top=top - 0.08, bottom=bot + 0.98 / 6.8, wspace=0.18)
     fs.save(fig, out_dir, "fig13-phase2-v2-v100-accuracy-wire")
@@ -1738,9 +1738,9 @@ def plot_phase2_v2_v100_adaptive_speedup(
 
     adapt_specs = [
         (c1_map["4p_sketch_spoof_rxdelta_unscreened"], "Unscreened\nFP32"),
-        (v2_map["4p_adaptive_spoof_rxdelta_v1_det_fp32"], "v1 Det\nFP32"),
-        (v2_map["4p_adaptive_spoof_rxdelta_v2_cr_fp32"], "v2 Commit-Rev\nFP32"),
-        (v2_map["4p_adaptive_spoof_rxdelta_v2_full"], "v2 Full\n(CR + 4-bit)"),
+        (v2_map["4p_adaptive_spoof_rxdelta_v1_det_fp32"], "Det. Hash\nFP32"),
+        (v2_map["4p_adaptive_spoof_rxdelta_v2_cr_fp32"], "Commit-Rev\nFP32"),
+        (v2_map["4p_adaptive_spoof_rxdelta_v2_full"], "Full\n(CR + 4-bit)"),
     ]
 
     a_comp, a_ov, a_skn, a_pl, a_byz, a_vrej = [], [], [], [], [], []
@@ -1771,7 +1771,7 @@ def plot_phase2_v2_v100_adaptive_speedup(
     scr_specs = [
         ("4p_none_rxdelta_sketch_q4_ef", "4p_none_rxdelta_v2_full", "No Attack\n(rx)"),
         ("4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Model\nPoison (rx)"),
-        ("4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nSpoof (rx)"),
+        ("4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Sketch\nForgery (rx)"),
         ("4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Attack\n(sender)"),
         ("4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Model\nPoison (s)"),
         ("4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Random\nNoise (s)"),
@@ -1818,7 +1818,7 @@ def plot_phase2_v2_v100_adaptive_speedup(
     ax_ad.set_xticks(xa)
     ax_ad.set_xticklabels([lbl for _, lbl in adapt_specs], fontsize=10.2)
     ax_ad.set_ylabel("Median Per-Peer Round Time (seconds)")
-    ax_ad.set_title("(a) Adaptive Nullspace Spoof Over 1 Gb/s Ethernet", pad=10, fontweight="bold")
+    ax_ad.set_title("(a) Adaptive Nullspace Forgery Over 1 Gb/s Ethernet", pad=10, fontweight="bold")
     ax_ad.set_xlim(-0.55, len(adapt_specs) - 0.45)
     ax_ad.set_ylim(0, max(a_tot) * 1.38)
     ax_ad.legend(loc="upper right", ncol=1, fontsize=8.8)
@@ -1832,7 +1832,7 @@ def plot_phase2_v2_v100_adaptive_speedup(
         color=fs.PALETTE["red_2"],
         edgecolor="black",
         linewidth=1.5,
-        label="v1: 64-bit Carter-Wegman",
+        label="64-bit Carter-Wegman",
         zorder=3,
     )
     ax_sc.bar(
@@ -1842,7 +1842,7 @@ def plot_phase2_v2_v100_adaptive_speedup(
         color=fs.PALETTE["blue_main"],
         edgecolor="black",
         linewidth=1.5,
-        label="v2: Fast Vectorized Hash",
+        label="Vectorized int32 Avalanche",
         zorder=3,
     )
     for xi, t1, t2, sp in zip(xs, s_v1_ms, s_v2_ms, speedups):
@@ -1858,13 +1858,13 @@ def plot_phase2_v2_v100_adaptive_speedup(
 
     top = fs.header(
         fig,
-        f"Commit-Reveal Defeats Adaptive Nullspace Spoofing and Fast Hashing Cuts Screening {min(speedups):.1f}x-{max(speedups):.1f}x",
+        f"Commit-Reveal Prevents Adaptive Nullspace Forgery and Fast Hashing Cuts Screening {min(speedups):.1f}x-{max(speedups):.1f}x",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
-        "Panel (a): Deterministic v1 FP32 misses every nullspace spoof (vrej=0, 25.3% Byz accept, 3.67 s/r); v2 commit-reveal catches all 6 (0.0% Byz, 3.13 s/r FP32; 2.32 s/r 4-bit).",
-        f"Panel (b): Vectorized int32 hashing cuts 4-peer V100 screening time from {min(s_v1_ms):.0f}-{max(s_v1_ms):.0f} ms to {min(s_v2_ms):.0f}-{max(s_v2_ms):.0f} ms ({min(speedups):.1f}x-{max(speedups):.1f}x faster).",
+        "Panel (a): Deterministic FP32 misses every nullspace forgery (vrej=0, 25.3% Byzantine acceptance, 3.67 s/r); commit-reveal catches all 6 (0.0%, 3.13 s/r FP32; 2.32 s/r 4-bit).",
+        f"Panel (b): Vectorized int32 avalanche hashing cuts 4-peer V100 screening time from {min(s_v1_ms):.0f}-{max(s_v1_ms):.0f} ms to {min(s_v2_ms):.0f}-{max(s_v2_ms):.0f} ms ({min(speedups):.1f}x-{max(speedups):.1f}x faster).",
     )
     fig.subplots_adjust(left=0.062, right=0.985, top=top - 0.09, bottom=bot + 0.98 / 6.6, wspace=0.18)
     fs.save(fig, out_dir, "fig14-phase2-v2-v100-adaptive-speedup")
@@ -1913,7 +1913,7 @@ def plot_phase2_v2_octave_50k(
         ("label_flip_all", "Label\nFlip"),
         ("model_poison", "Model\nPoison"),
         ("random_noise", "Random\nNoise"),
-        ("sketch_spoof", "Sketch\nSpoof"),
+        ("sketch_spoof", "Sketch\nForgery"),
         ("alie", "ALIE"),
     ]
     xa = np.arange(len(atk_specs), dtype=float)
@@ -1936,7 +1936,7 @@ def plot_phase2_v2_octave_50k(
                 edgecolor="black",
                 linewidth=1.4,
                 error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
-                label=("v1 Flat Sketch+Q4" if idx == 0 else None),
+                label=("Flat 4-bit + Screen" if idx == 0 else None),
                 zorder=3,
             )
             off_q4, off_full = 0.0, 0.27
@@ -1952,7 +1952,7 @@ def plot_phase2_v2_octave_50k(
             edgecolor="black",
             linewidth=1.4,
             error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
-            label=("v2 Per-Layer Q4" if idx == 0 else None),
+            label=("Per-Layer 4-bit" if idx == 0 else None),
             zorder=3,
         )
         ax_a.bar(
@@ -1965,7 +1965,7 @@ def plot_phase2_v2_octave_50k(
             edgecolor="black",
             linewidth=1.4,
             error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.2},
-            label=("v2 Full (Sketch+Q4)" if idx == 0 else None),
+            label=("Per-Layer 4-bit + Screen" if idx == 0 else None),
             zorder=3,
         )
         logger.info(
@@ -1981,7 +1981,7 @@ def plot_phase2_v2_octave_50k(
     ax_a.set_xticks(xa)
     ax_a.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=9.6)
     ax_a.set_ylabel("Final Benign Accuracy (%)")
-    ax_a.set_title("(a) 6-Attack Accuracy (v2_50k)", pad=10, fontweight="bold")
+    ax_a.set_title("(a) Six-Attack Accuracy (20 Peers, 3 Seeds)", pad=10, fontweight="bold")
     ax_a.set_xlim(-0.55, len(atk_specs) - 0.45)
     ax_a.set_ylim(y_bot_a, 94.8)
     ax_a.legend(loc="upper right", ncol=1, fontsize=8.4)
@@ -1997,9 +1997,9 @@ def plot_phase2_v2_octave_50k(
         rq4 = v2_50k_map[f"v2_50k/{atk}__v2_full"]
         w_fp32 = float(scr_map[(atk, True)]["wire_screened_mb"]) if (atk, True) in scr_map else float(rq4["wire_unscreened_mb"])
         bars = [
-            (-0.26, float(rq8["wire_actual_mb"]), float(rq8["acc_mean"]), fs.PALETTE["gray"], "v2 Sketch + INT8"),
-            (0.0, float(rtk["wire_actual_mb"]), float(rtk["acc_mean"]), fs.PALETTE["red_2"], "v2 Sketch + Top-k"),
-            (+0.26, float(rq4["wire_actual_mb"]), float(rq4["acc_mean"]), fs.PALETTE["blue_main"], "PeerSieve v2 (Q4)"),
+            (-0.26, float(rq8["wire_actual_mb"]), float(rq8["acc_mean"]), fs.PALETTE["gray"], "Screen + INT8"),
+            (0.0, float(rtk["wire_actual_mb"]), float(rtk["acc_mean"]), fs.PALETTE["red_2"], "Screen + Top-k"),
+            (+0.26, float(rq4["wire_actual_mb"]), float(rq4["acc_mean"]), fs.PALETTE["blue_main"], "PeerSieve (4-bit)"),
         ]
         for off, wv, av, col, lbl in bars:
             ax_b.bar(idx + off, wv, width=bwb, color=col, edgecolor="black", linewidth=1.4, label=(lbl if idx == 0 else None), zorder=3)
@@ -2018,17 +2018,17 @@ def plot_phase2_v2_octave_50k(
     ax_b.set_xticks(xb)
     ax_b.set_xticklabels([lbl for _, lbl in base_atks], fontsize=10.0)
     ax_b.set_ylabel("Received traffic / round (MB)")
-    ax_b.set_title("(b) Baselines Wire & Acc (v2_baselines_50k)", pad=10, fontweight="bold")
+    ax_b.set_title("(b) Compression Baselines: Traffic & Accuracy", pad=10, fontweight="bold")
     ax_b.set_xlim(-0.55, len(base_atks) - 0.45)
     ax_b.set_ylim(0, max(float(base_map[f"v2_baselines_50k/{a}__v2_sketch_q8_ef"]["wire_actual_mb"]) for a, _ in base_atks) * 1.38)
     ax_b.legend(loc="upper right", ncol=1, fontsize=8.4)
 
     # Panel (c): v2_adaptive_50k Byzantine acceptance & bandwidth saved
     ad_specs = [
-        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_fp32", "v1 Det\nFP32", fs.PALETTE["red_strong"]),
-        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_cr_fp32", "v2 CR\nFP32", fs.PALETTE["blue_secondary"]),
-        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_q4", "v1 Det\nQ4", fs.PALETTE["green_3"]),
-        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_full_q4", "v2 Full\nQ4", fs.PALETTE["blue_main"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_fp32", "Det.\nFP32", fs.PALETTE["red_strong"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_cr_fp32", "Commit\nFP32", fs.PALETTE["blue_secondary"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_q4", "Det.\n4-bit", fs.PALETTE["green_3"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_full_q4", "Full\n4-bit", fs.PALETTE["blue_main"]),
     ]
     xc = np.arange(len(ad_specs), dtype=float)
     byz_vals, byz_stds, sav_vals, cols_c = [], [], [], []
@@ -2077,7 +2077,7 @@ def plot_phase2_v2_octave_50k(
     ax_c.set_xticks(xc)
     ax_c.set_xticklabels([lbl for _, lbl, _ in ad_specs], fontsize=9.4)
     ax_c.set_ylabel("Byzantine Acceptance (%)")
-    ax_c.set_title("(c) Adaptive Spoof (v2_adaptive_50k)", pad=10, fontweight="bold")
+    ax_c.set_title("(c) Adaptive Sketch Forgery (3 Seeds)", pad=10, fontweight="bold")
     ax_c.set_xlim(-0.55, len(ad_specs) - 0.45)
     ax_c.set_ylim(0, max(max_top_c * 1.38, 42.0))
 
@@ -2088,13 +2088,13 @@ def plot_phase2_v2_octave_50k(
     ]
     top = fs.header(
         fig,
-        "Full 20-Peer 50k PeerSieve v2: Six Attacks, Compression Baselines, and Adaptive Spoof",
-        f"{gpus_per_job}x {gpu_name} ({node}, {total_runs} runs, ResNet-18, 2,500 images/peer, 25 rounds, 3 seeds, rxdelta)",
+        "Full 20-Peer 50k Evaluation: Six Attacks, Compression Baselines, and Adaptive Forgery",
+        f"{gpus_per_job}x {gpu_name} ({total_runs} runs, ResNet-18, 2,500 images/peer, 25 rounds, 3 seeds, rxdelta)",
     )
     bot = fs.footnote(
         fig,
-        f"Panels (a)-(b): Per-layer 4-bit + screening covers 6 attacks while using {min(q8_q4_ratios):.1f}x-{max(q8_q4_ratios):.1f}x less wire traffic than INT8.",
-        "Panel (c): Commit-reveal eliminates adaptive nullspace spoof acceptance (vrej > 0) and boosts bandwidth savings over deterministic v1 FP32.",
+        f"Panels (a)-(b): Per-layer 4-bit + screening covers 6 attacks while using {min(q8_q4_ratios):.1f}x-{max(q8_q4_ratios):.1f}x less network traffic than INT8.",
+        "Panel (c): Stage 0 commit-reveal eliminates adaptive nullspace forgery acceptance (vrej > 0) and increases bandwidth savings over deterministic FP32.",
     )
     fig.subplots_adjust(left=0.048, right=0.988, top=top - 0.08, bottom=bot + 0.92 / 6.4, wspace=0.22)
     fs.save(fig, out_dir, "fig15-phase2-v2-octave-50k")
