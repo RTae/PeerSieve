@@ -7,7 +7,7 @@ __all__ = ["SUITES", "app", "build_suite_runs", "main"]
 
 app = build_cli_app(
     name="peersieve-phase2-run",
-    help_text="Run PeerSieve Phase 2 pre-transfer CountSketch screening experiments.",
+    help_text="Run PeerSieve Phase 2 CountSketch screening and 4-bit compression experiments.",
     registry=SUITES,
     suite_builder=build_suite_runs,
     default_suite="screening_smoke",
@@ -19,7 +19,7 @@ app = build_cli_app(
 
 
 def main() -> None:
-    """Run the Typer CLI for Phase 2 screening experiments.
+    """Run the Typer CLI for Phase 2 screening and compression experiments.
 
     Returns:
         None.

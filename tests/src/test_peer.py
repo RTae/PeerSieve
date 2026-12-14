@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import struct
+
+import pytest
 import torch
 
+import src.peer as peer_mod
 from src.aggregators import AggregatorConfig
 from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
+from src.quant import QuantConfig, quantize_pack_4bit
 from src.sketch import SketchConfig, compute_countsketch
 from src.transport import LocalTransport
 
@@ -384,7 +389,325 @@ def test_mutual_quarantine_does_not_lock_out_honest_peers() -> None:
         if rnd <= 3:
             assert tx1.peer_refused_ids == frozenset({0})
             assert res1.peer_refused_ids == {0}
+            assert 0 not in res1.screened_out_ids
         else:
             assert rx0 and rx1
             assert res0.neighbor_weights[1] > 0.0 and res1.neighbor_weights[0] > 0.0
+
+
+def test_peer_quant_compression_shadow_ef_and_verify() -> None:
+    torch.manual_seed(11)
+    rx = _make_peer(0, [1, 2, 3], is_byzantine=False)
+    shared_init = rx.model_vec.clone()
+    gen = torch.Generator().manual_seed(11)
+    step = rx.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+
+    q_ef = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True, verify_tol_floor=0.25)
+    q_noef = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=False, verify_tol_floor=0.25)
+
+    # Compare multi-round shadow tracking accuracy with EF=True vs EF=False (sender only transmits rounds 0 and 2).
+    s_ef = _make_peer(1, [0], is_byzantine=False)
+    r_ef = _make_peer(0, [1], is_byzantine=False)
+    s_noef = _make_peer(1, [0], is_byzantine=False)
+    r_noef = _make_peer(0, [1], is_byzantine=False)
+    for p, q in ((s_ef, q_ef), (r_ef, q_ef), (s_noef, q_noef), (r_noef, q_noef)):
+        p.init_quant_state(shared_init, q)
+
+    cur_model = shared_init.clone()
+    base_dir = -0.05 * step.val_grad
+    for rnd in range(4):
+        delta = base_dir + 0.002 * torch.randn_like(base_dir)
+        cur_model = cur_model + delta
+        payload = PeerPayload(sender_id=1, post_model=cur_model, update=delta)
+        # Skip transfer at round 1 to test skipped-round shadow consistency.
+        targets = [] if rnd == 1 else [0]
+        for s_node, r_node, q in ((s_ef, r_ef, q_ef), (s_noef, r_noef, q_noef)):
+            comp, _ = s_node.compress_for_neighbors(targets, payload, q, send_both_vectors=True)
+            if targets:
+                assert comp[0].numel() == 2 * q.wire_bytes(s_node.param_count)
+                rx_wire = {1: comp[0]}
+                decompressed, _ = r_node.decompress_from_neighbors(rx_wire, q, send_both_vectors=True)
+                if q.error_feedback:
+                    assert torch.equal(s_node._tx_shadow[0], r_node._rx_shadow[1])
+                else:
+                    assert s_node._tx_shadow == {}
+                    assert torch.equal(s_node._tx_exact_last[0], cur_model)
+                if rnd == 3:
+                    assert torch.equal(decompressed[1].post_model, r_node._rx_shadow[1])
+            else:
+                assert comp == {}
+
+    err_ef = float((r_ef._rx_shadow[1] - cur_model).norm().item())
+    err_noef = float((r_noef._rx_shadow[1] - cur_model).norm().item())
+    assert err_ef < err_noef
+
+    # Verification: compressed honest payload passes within verify_tol_floor; sketch_spoof fails verification.
+    rx.init_quant_state(shared_init, q_ef)
+    tx_honest = _make_peer(1, [0], is_byzantine=False)
+    tx_spoof = _make_peer(3, [0], is_byzantine=True)
+    tx_honest.init_quant_state(shared_init, q_ef)
+    tx_spoof.init_quant_state(shared_init, q_ef)
+
+    aligned_upd = -0.2 * step.val_grad
+    opposed_upd = 2.0 * step.val_grad
+    p1 = PeerPayload(sender_id=1, post_model=shared_init + aligned_upd, update=aligned_upd)
+    p3 = PeerPayload(sender_id=3, post_model=shared_init + opposed_upd, update=opposed_upd)
+
+    sk_cfg = SketchConfig(
+        enabled=True, rows=5, width=4096, margin=0.0, verify=True, verify_tol=0.05, quarantine_rounds=3, seed=7
+    )
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.0)
+    sk1, _ = tx_honest.compute_outgoing_sketch(p1, "receiver", sk_cfg, round_idx=0)
+    sk3_spoof = compute_countsketch(shared_init + aligned_upd, sk_cfg, round_idx=0)
+
+    w1, _ = tx_honest.compress_for_neighbors([0], p1, q_ef, send_both_vectors=False)
+    w3, _ = tx_spoof.compress_for_neighbors([0], p3, q_ef, send_both_vectors=False)
+    dec, _ = rx.decompress_from_neighbors({1: w1[0], 3: w3[0]}, q_ef, send_both_vectors=False)
+
+    res, _ = rx.aggregate_received(
+        step,
+        dec,
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=sk_cfg,
+        neighbor_sketches={1: sk1, 2: -sk1, 3: sk3_spoof},
+        est_scores={1: 0.9, 2: -0.9, 3: 0.9},
+        round_idx=0,
+        quant_cfg=q_ef,
+    )
+    assert res is not None
+    assert 1 in dec and res.neighbor_weights[1] > 0.99
+    assert res.verify_rejected_ids == {3}
+    assert rx.build_serve_map(sk_cfg, round_idx=1)[3] is False
+
+
+def test_peer_sender_quant_ef_verify_passes_across_skipped_round_and_lr_decay() -> None:
+    torch.manual_seed(21)
+    rx = _make_peer(0, [1], is_byzantine=False)
+    tx = _make_peer(1, [0], is_byzantine=False)
+    shared_init = rx.model_vec.clone()
+    rx.model_vec.copy_(shared_init)
+    tx.model_vec.copy_(shared_init)
+
+    gen = torch.Generator().manual_seed(21)
+    step = rx.local_step(
+        lr=0.01,
+        momentum=0.0,
+        weight_decay=0.0,
+        batch_size=8,
+        epochs=1,
+        augment=False,
+        grad_clip_norm=0.0,
+        val_grad_weight_decay=False,
+        train_gen=gen,
+    )
+    assert step.val_grad is not None
+
+    q_ef = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True, verify_tol_floor=0.25)
+    sk_cfg = SketchConfig(enabled=True, rows=5, width=4096, margin=0.0, verify=True, verify_tol=1e-3, seed=7)
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="sender", trustgraph_score_threshold=0.0)
+    rx.init_quant_state(shared_init, q_ef)
+    tx.init_quant_state(shared_init, q_ef)
+
+    # Round 0 transmits, round 1 is skipped, round 2 has 12.5x smaller LR decay step.
+    cur = shared_init.clone()
+    for rnd, scale, targets in ((0, -0.2, [0]), (1, -0.2, []), (2, -0.2 / 12.5, [0])):
+        upd = scale * step.val_grad
+        cur = cur + upd
+        payload = PeerPayload(sender_id=1, post_model=cur, update=upd)
+        sk_out, _ = tx.compute_outgoing_sketch(payload, "sender", sk_cfg, round_idx=rnd)
+        comp, _ = tx.compress_for_neighbors(targets, payload, q_ef, send_both_vectors=True)
+        if targets:
+            dec, _ = rx.decompress_from_neighbors({1: comp[0]}, q_ef, send_both_vectors=True)
+            res, _ = rx.aggregate_received(
+                step,
+                dec,
+                agg_cfg,
+                attack_name="none",
+                sketch_cfg=sk_cfg,
+                neighbor_sketches={1: sk_out},
+                est_scores={1: 0.9},
+                round_idx=rnd,
+                quant_cfg=q_ef,
+            )
+            assert res is not None
+            assert res.verify_rejected_ids == set()
+            assert res.neighbor_weights[1] > 0.99
+
+
+def test_peer_nan_wire_does_not_poison_shadow_and_is_rejected() -> None:
+    torch.manual_seed(31)
+    rx = _make_peer(0, [1], is_byzantine=False)
+    shared_init = rx.model_vec.clone()
+    gen = torch.Generator().manual_seed(31)
+    step = rx.local_step(0.01, 0.0, 0.0, 8, 1, False, 0.0, False, gen)
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True)
+    rx.init_quant_state(shared_init, q_cfg)
+
+    bad_wire = torch.zeros(q_cfg.wire_bytes(rx.param_count), dtype=torch.uint8)
+    bad_wire[:4] = torch.tensor(list(struct.pack("<f", float("nan"))), dtype=torch.uint8)
+    dec_bad, _ = rx.decompress_from_neighbors({1: bad_wire}, q_cfg, send_both_vectors=False)
+    assert torch.equal(rx._rx_shadow[1], shared_init)
+
+    # Both ReLU and non-ReLU aggregation reject non-finite payloads cleanly without shrinking self weights.
+    for use_relu in (True, False):
+        agg_cfg = AggregatorConfig(
+            val_grad_sign="descent",
+            trustgraph_use_relu=use_relu,
+            trustgraph_delta_mode="receiver",
+        )
+        res, _ = rx.aggregate_received(step, dec_bad, agg_cfg, attack_name="model_poison", quant_cfg=q_cfg)
+        assert res is not None
+        assert res.self_fallback is True
+        assert res.neighbor_weights[1] == 0.0
+        assert res.neighbor_zero_weight_frac[1] == 1.0
+        assert 1 not in res.scores
+        assert torch.allclose(rx.model_vec, step.post_model)
+
+    # Next valid compressed payload still reconstructs against the uncorrupted shadow.
+    clean_delta = torch.full((rx.param_count,), 0.02, dtype=torch.float32)
+    clean_wire, clean_rec = quantize_pack_4bit(clean_delta, q_cfg)
+    dec_ok, _ = rx.decompress_from_neighbors({1: clean_wire}, q_cfg, send_both_vectors=False)
+    assert torch.allclose(dec_ok[1].post_model, shared_init + clean_rec)
+    assert bool(torch.isfinite(rx._rx_shadow[1]).all().item())
+
+
+def test_peer_compress_sender_quantizes_update_once_for_all_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    tx = _make_peer(0, [1, 2, 3], is_byzantine=False)
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True)
+    tx.init_quant_state(tx.model_vec.clone(), q_cfg)
+    upd = torch.full((tx.param_count,), 0.01, dtype=torch.float32)
+    payload = PeerPayload(sender_id=0, post_model=tx.model_vec + upd, update=upd)
+
+    call_count = 0
+    orig_fn = peer_mod.quantize_pack_4bit
+
+    def _spy(vec: torch.Tensor, cfg: QuantConfig):
+        nonlocal call_count
+        call_count += 1
+        return orig_fn(vec, cfg)
+
+    monkeypatch.setattr(peer_mod, "quantize_pack_4bit", _spy)
+    comp, _ = tx.compress_for_neighbors([1, 2, 3], payload, q_cfg, send_both_vectors=True)
+    assert set(comp.keys()) == {1, 2, 3}
+    # Copy-on-write shared shadow: 1 shared update + 1 shared post_model across all 3 synchronized neighbors = 2.
+    assert call_count == 2
+    assert tx._tx_shadow[1] is tx._tx_shadow[2] and tx._tx_shadow[2] is tx._tx_shadow[3]
+
+    # Skip neighbor 3 on round 1 so its shadow forks from [1, 2]; round 2 then quantizes 2 distinct groups + 1 update.
+    payload_r1 = PeerPayload(sender_id=0, post_model=payload.post_model + upd, update=upd)
+    tx.compress_for_neighbors([1, 2], payload_r1, q_cfg, send_both_vectors=True)
+    assert tx._tx_shadow[1] is tx._tx_shadow[2]
+    assert tx._tx_shadow[3] is not tx._tx_shadow[1]
+    call_count = 0
+    payload_r2 = PeerPayload(sender_id=0, post_model=payload_r1.post_model + upd, update=upd)
+    tx.compress_for_neighbors([1, 2, 3], payload_r2, q_cfg, send_both_vectors=True)
+    assert call_count == 3
+
+
+def test_peer_v2_analytical_verify_shadow_probation_and_cosine_escalation() -> None:
+    torch.manual_seed(44)
+    rx = _make_peer(0, [1, 2], is_byzantine=False)
+    tx_good = _make_peer(1, [0], is_byzantine=False)
+    tx_bad = _make_peer(2, [0], is_byzantine=True)
+    shared_init = rx.model_vec.clone()
+
+    gen = torch.Generator().manual_seed(44)
+    step = rx.local_step(0.01, 0.0, 0.0, 8, 1, False, 0.0, False, gen)
+    assert step.val_grad is not None
+
+    q_v2 = QuantConfig(
+        enabled=True,
+        mode="block_q4",
+        bits=4,
+        block_size=64,
+        error_feedback=True,
+        preserve_small_tensors=True,
+        analytical_verify_bound=True,
+    )
+    sk_v2 = SketchConfig(
+        enabled=True,
+        rows=5,
+        width=4096,
+        margin=0.0,
+        verify=True,
+        verify_tol=1e-3,
+        quarantine_rounds=2,
+        quarantine_streak=2,
+        escalate_cosine_quarantine=True,
+        shadow_probation_check=True,
+        seed=17,
+    )
+    agg_cfg = AggregatorConfig(val_grad_sign="descent", trustgraph_delta_mode="receiver", trustgraph_score_threshold=0.0)
+    for node in (rx, tx_good, tx_bad):
+        node.init_quant_state(shared_init, q_v2)
+
+    # Round 0: honest compressed update passes strict verify_tol=1e-3 via analytical bound; spoof fails.
+    aligned = -0.2 * step.val_grad
+    opposed = 0.5 * step.val_grad
+    p_good = PeerPayload(sender_id=1, post_model=shared_init + aligned, update=aligned)
+    p_spoof = PeerPayload(sender_id=2, post_model=shared_init + opposed, update=opposed)
+    sk1, _ = tx_good.compute_outgoing_sketch(p_good, "receiver", sk_v2, round_idx=0)
+    sk2_spoof = compute_countsketch(shared_init + aligned, sk_v2, round_idx=0)
+    w1, _ = tx_good.compress_for_neighbors([0], p_good, q_v2, send_both_vectors=False)
+    w2, _ = tx_bad.compress_for_neighbors([0], p_spoof, q_v2, send_both_vectors=False)
+    dec, _ = rx.decompress_from_neighbors({1: w1[0], 2: w2[0]}, q_v2, send_both_vectors=False)
+    res0, _ = rx.aggregate_received(
+        step,
+        dec,
+        agg_cfg,
+        attack_name="sketch_spoof",
+        sketch_cfg=sk_v2,
+        neighbor_sketches={1: sk1, 2: sk2_spoof},
+        est_scores={1: 0.9, 2: 0.9},
+        round_idx=0,
+        quant_cfg=q_v2,
+    )
+    assert res0 is not None
+    assert res0.verify_rejected_ids == {2}
+    assert res0.neighbor_weights[1] > 0.99
+
+    # Unified shadow_probation_check: neighbor 1 is placed into cosine probation whose rxdelta is still positive
+    # (+0.3 aligned - 0.1 opposed = +0.2 aligned) while its incremental delta since _rx_shadow[1] is opposed (-0.1).
+    rx._enter_quarantine(1, round_idx=1, quarantine_rounds=2, escalate=False, cosine_escalate=True)
+    # Cooldown covers rounds 2..3; round 4 enters HALF-OPEN probation.
+    assert rx.build_serve_map(sk_v2, 3)[1] is False
+    assert rx.build_serve_map(sk_v2, 4)[1] is True
+    # Seed _rx_shadow[1] ahead by 0.3*aligned, then send a step backward by 0.1*aligned (so rxdelta is +0.2*aligned > 0
+    # but incremental shadow delta is -0.1*aligned < 0).
+    base_ahead = shared_init + 0.3 * aligned
+    rx._rx_shadow[1] = base_ahead.clone()
+    tx_good._tx_shadow[0] = base_ahead.clone()
+    p_drift_poison = PeerPayload(sender_id=1, post_model=base_ahead - 0.1 * aligned, update=-0.1 * aligned)
+    sk_dp, _ = tx_good.compute_outgoing_sketch(p_drift_poison, "receiver", sk_v2, round_idx=4)
+    w_dp, _ = tx_good.compress_for_neighbors([0], p_drift_poison, q_v2, send_both_vectors=False)
+    dec_dp, _ = rx.decompress_from_neighbors({1: w_dp[0]}, q_v2, send_both_vectors=False)
+    res4, _ = rx.aggregate_received(
+        step,
+        dec_dp,
+        agg_cfg,
+        attack_name="model_poison",
+        sketch_cfg=sk_v2,
+        neighbor_sketches={1: sk_dp},
+        est_scores={1: 0.8},
+        round_idx=4,
+        quant_cfg=q_v2,
+    )
+    assert res4 is not None
+    # Shadow-delta probation check rejects neighbor 1 and escalates cosine cooldown from 2 -> 4 rounds (rounds 5..8).
+    assert res4.neighbor_weights[1] == 0.0
+    for q_rnd in (5, 6, 7, 8):
+        assert rx.build_serve_map(sk_v2, q_rnd)[1] is False
+    assert rx.build_serve_map(sk_v2, 9)[1] is True
 

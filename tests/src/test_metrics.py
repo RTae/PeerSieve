@@ -5,6 +5,7 @@ import math
 import networkx as nx
 
 from src.metrics import MetricsTracker, compute_rejection_streaks, summarize_timings
+from src.quant import QuantConfig
 from src.sketch import SketchConfig
 
 
@@ -196,6 +197,116 @@ def test_metrics_tracker_records_screening_metrics() -> None:
     assert scr["bandwidth_saved_pct"] > 0.0
     assert sm["measured_transport_sec"]["net_sketch_sec_per_peer"]["median"] == 0.03
     assert sm["measured_transport_sec"]["net_payload_sec_per_peer"]["median"] == 0.22
+
+
+def test_metrics_tracker_records_compression_metrics() -> None:
+    graph = nx.complete_graph(3)
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True, verify_tol_floor=0.25)
+    sk_cfg = SketchConfig(enabled=True, rows=5, width=1024, margin=0.0, verify=True, verify_tol=0.05)
+
+    # 1. Standalone 4-bit compression (no CountSketch screening).
+    t_q = MetricsTracker(
+        graph=graph,
+        benign_ids=[0, 1],
+        byzantine_ids={2},
+        param_count=11_181_642,
+        rounds=1,
+        send_both_vectors=False,
+        quant_cfg=q_cfg,
+    )
+    reports = [
+        {
+            "rank": 0,
+            "self_fallback": False,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 1, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "verify_rejected": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.5, "screened_out": False, "verify_rejected": False},
+            ],
+        },
+        {
+            "rank": 1,
+            "self_fallback": False,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 0, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "verify_rejected": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.3, "screened_out": False, "verify_rejected": False},
+            ],
+        },
+    ]
+    pl_bytes = float(2 * q_cfg.wire_bytes(11_181_642))
+    st_q = t_q.summarize_benign_round(
+        benign_reports=reports,
+        agg_sec_per_peer=0.01,
+        net_sec_per_peer=0.06,
+        payload_bytes_recv_per_peer=pl_bytes,
+        quant_sec_per_peer=0.02,
+    )
+    eval_stub = {"benign_test_acc_mean": 0.9, "benign_test_acc_std": 0.01, "consensus_test_acc": 0.91}
+    rec_q = t_q.record_round(
+        round_idx=0,
+        train_sec_per_peer=0.4,
+        val_grad_sec_per_peer=0.05,
+        agg_stats=st_q,
+        eval_metrics=eval_stub,
+        round_wall_sec=0.5,
+    )
+    assert math.isclose(float(rec_q["quant_sec_per_peer"]), 0.02)
+    assert math.isclose(float(rec_q["wire_mb_recv_per_peer"]), round(pl_bytes / 1e6, 4))
+    sum_q = t_q.finalize_summary(config_dict={"seed": 1}, resolved_device="cpu", topo_info={"n_nodes": 3}, total_wall_sec=0.5, had_nan=False)
+    sm_q = sum_q["system_metrics"]
+    assert "screening_metrics" not in sm_q
+    cm_q = sm_q["compression_metrics"]
+    assert math.isclose(float(cm_q["compression_ratio"]), 7.111, rel_tol=1e-2)
+    assert float(cm_q["total_bandwidth_saved_pct"]) > 80.0
+
+    # 2. Combined screening + 4-bit compression.
+    t_both = MetricsTracker(
+        graph=graph,
+        benign_ids=[0, 1],
+        byzantine_ids={2},
+        param_count=11_181_642,
+        rounds=1,
+        sketch_cfg=sk_cfg,
+        send_both_vectors=False,
+        quant_cfg=q_cfg,
+    )
+    reports_both = [
+        reports[0],
+        {
+            "rank": 1,
+            "self_fallback": False,
+            "byz_weight_share": 0.0,
+            "edges": [
+                {"sender_id": 0, "zero_frac": 0.0, "score": 0.4, "screened_out": False, "verify_rejected": False},
+                {"sender_id": 2, "zero_frac": 1.0, "score": -0.3, "screened_out": True, "verify_rejected": False, "quarantined": True},
+            ],
+        },
+    ]
+    st_b = t_both.summarize_benign_round(
+        benign_reports=reports_both,
+        agg_sec_per_peer=0.01,
+        net_sec_per_peer=0.05,
+        sketch_sec_per_peer=0.02,
+        sketch_bytes_recv_per_peer=40962.0,
+        payload_bytes_recv_per_peer=float(q_cfg.wire_bytes(11_181_642)),
+        quant_sec_per_peer=0.015,
+    )
+    t_both.record_round(
+        round_idx=0,
+        train_sec_per_peer=0.4,
+        val_grad_sec_per_peer=0.05,
+        agg_stats=st_b,
+        eval_metrics=eval_stub,
+        round_wall_sec=0.5,
+    )
+    sum_b = t_both.finalize_summary(config_dict={"seed": 1}, resolved_device="cpu", topo_info={"n_nodes": 3}, total_wall_sec=0.5, had_nan=False)
+    sm_b = sum_b["system_metrics"]
+    assert "screening_metrics" in sm_b and "compression_metrics" in sm_b
+    # screening_metrics reports screening-only FP32 savings, while compression_metrics reports combined savings.
+    assert 20.0 < float(sm_b["screening_metrics"]["bandwidth_saved_pct"]) < 30.0
+    assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > float(cm_q["total_bandwidth_saved_pct"])
+    assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > float(sm_b["screening_metrics"]["bandwidth_saved_pct"])
 
 
 def test_metrics_tracker_sender_mode_scales_wire_and_link_metrics() -> None:

@@ -1,7 +1,7 @@
 [project]
 name = "trustgraph-dfl"
 version = "0.1.0"
-description = "TrustGraph-DFL decentralized federated learning reproduction, FPR study, and distributed system benchmark"
+description = "PeerSieve: TrustGraph-DFL reproduction, FPR study, pre-transfer CountSketch screening, and 4-bit block compression"
 requires-python = ">=3.11"
 dependencies = [
     "loguru>=0.8.0",

@@ -55,6 +55,20 @@ def method_label(cfg: dict[str, object]) -> str:
     agg = str(cfg["aggregator"])
     val_split = str(cfg.get("val_split", "local"))
     extra: list[str] = []
+    dataset = str(cfg.get("dataset", "cifar10"))
+    if dataset != "cifar10":
+        extra.append(f"ds={dataset}")
+    if bool(cfg.get("augment", False)):
+        extra.append("aug")
+    lr_sched = str(cfg.get("lr_schedule", "constant"))
+    if lr_sched != "constant":
+        extra.append(f"sched={lr_sched}")
+    local_ep = int(cfg.get("local_epochs", 1))
+    if local_ep != 1:
+        extra.append(f"ep={local_ep}")
+    val_frac = float(cfg.get("val_frac", 0.1))
+    if abs(val_frac - 0.1) > 1e-9:
+        extra.append(f"vf={val_frac:g}")
     gc = float(cfg.get("grad_clip_norm", 0.0))
     if gc > 0.0:
         extra.append(f"gc={gc:g}")
@@ -67,6 +81,25 @@ def method_label(cfg: dict[str, object]) -> str:
     bep = int(cfg.get("byz_local_epochs", 0))
     if bep > 0:
         extra.append(f"bep={bep}")
+    rounds = int(cfg.get("rounds", 200))
+    if rounds != 200:
+        extra.append(f"r={rounds}")
+    lr = float(cfg.get("lr", 0.01))
+    if abs(lr - 0.01) > 1e-12:
+        extra.append(f"lr={lr:g}")
+    atk_name = str(cfg.get("attack", "none"))
+    if atk_name in {"model_poison", "sketch_spoof", "adaptive_sketch_spoof"}:
+        poison_lambda = float(cfg.get("poison_lambda", 10.0))
+        if abs(poison_lambda - 10.0) > 1e-9:
+            extra.append(f"lam={poison_lambda:g}")
+    if atk_name == "alie":
+        alie_z = float(cfg.get("alie_z", 1.5))
+        if abs(alie_z - 1.5) > 1e-9:
+            extra.append(f"z={alie_z:g}")
+    if atk_name == "random_noise":
+        noise_sigma = float(cfg.get("noise_sigma", 0.5))
+        if abs(noise_sigma - 0.5) > 1e-9:
+            extra.append(f"sig={noise_sigma:g}")
     bs = int(cfg.get("batch_size", 64))
     if bs != 64:
         extra.append(f"bs={bs}")
@@ -76,10 +109,18 @@ def method_label(cfg: dict[str, object]) -> str:
     n_nodes = int(cfg.get("n_nodes", 20))
     if n_nodes != 20:
         extra.append(f"n={n_nodes}")
-    if str(cfg.get("topology", "random")) == "random":
+    topo_name = str(cfg.get("topology", "random"))
+    if topo_name == "random":
         er_p = float(cfg.get("er_p", 0.3))
         if abs(er_p - 0.3) > 1e-9:
             extra.append(f"p={er_p:g}")
+    elif topo_name == "small_world":
+        ws_k = int(cfg.get("ws_k", 4))
+        ws_p = float(cfg.get("ws_p", 0.3))
+        if ws_k != 4:
+            extra.append(f"wsk={ws_k}")
+        if abs(ws_p - 0.3) > 1e-9:
+            extra.append(f"wsp={ws_p:g}")
     suffix = f"[{','.join(extra)}]" if extra else ""
     if agg == "trustgraph":
         parts = [str(cfg.get("val_grad_sign", "descent"))]
@@ -90,6 +131,10 @@ def method_label(cfg: dict[str, object]) -> str:
         if cfg.get("trustgraph_clip_norm", False):
             clip_mode = str(cfg.get("trustgraph_clip_mode", "update"))
             parts.append("mclip" if clip_mode == "model" else "clip")
+            if clip_mode == "model":
+                clip_factor = float(cfg.get("trustgraph_clip_factor", 2.0))
+                if abs(clip_factor - 2.0) > 1e-9:
+                    parts.append(f"cf={clip_factor:g}")
         if str(cfg.get("trustgraph_delta_mode", "sender")) == "receiver":
             parts.append("rxdelta")
         if cfg.get("sketch_enabled", False):
@@ -99,6 +144,10 @@ def method_label(cfg: dict[str, object]) -> str:
                 parts.append(f"m={margin:g}")
             if not cfg.get("sketch_verify", True):
                 parts.append("noverify")
+            else:
+                vtol = float(cfg.get("sketch_verify_tol", 1e-3))
+                if abs(vtol - 1e-3) > 1e-12:
+                    parts.append(f"vt={vtol:g}")
             qr = int(cfg.get("sketch_quarantine_rounds", 10))
             if qr != 10:
                 parts.append(f"q={qr}")
@@ -111,6 +160,40 @@ def method_label(cfg: dict[str, object]) -> str:
             width = int(cfg.get("sketch_width", 16384))
             if (rows, width) != (5, 16384):
                 parts.append(f"sk={rows}x{width}")
+            if cfg.get("sketch_commit_reveal", False):
+                parts.append("cr")
+            az = float(cfg.get("sketch_adaptive_margin_z", 0.0))
+            if abs(az) > 1e-9:
+                parts.append(f"az={az:g}")
+            if cfg.get("sketch_skip_quarantined", False):
+                parts.append("skipq")
+            if cfg.get("sketch_escalate_cosine_quarantine", False):
+                parts.append("escq")
+            if cfg.get("sketch_shadow_probation_check", False):
+                parts.append("sprob")
+        if cfg.get("quant_enabled", False):
+            qmode = str(cfg.get("quant_mode", "block_q4"))
+            if qmode == "topk":
+                parts.append("topk")
+                tk_r = float(cfg.get("quant_topk_ratio", 0.0))
+                if tk_r > 0.0:
+                    parts.append(f"tkr={tk_r:g}")
+            elif qmode == "block_q8":
+                parts.append("q8")
+            else:
+                parts.append(f"q{int(cfg.get('quant_bits', 4))}")
+            bsize = int(cfg.get("quant_block_size", 64))
+            if qmode != "topk" and bsize != 64:
+                parts.append(f"b={bsize}")
+            if not cfg.get("quant_error_feedback", True):
+                parts.append("noef")
+            if cfg.get("quant_preserve_small_tensors", False):
+                parts.append("psmall")
+            if cfg.get("quant_analytical_verify_bound", False):
+                parts.append("abound")
+            qvt = float(cfg.get("quant_verify_tol_floor", 0.25))
+            if abs(qvt - 0.25) > 1e-9:
+                parts.append(f"qvt={qvt:g}")
         thresh = float(cfg.get("trustgraph_score_threshold", 0.0))
         if abs(thresh) > 1e-9:
             parts.append(f"t={thresh:g}")
@@ -153,12 +236,14 @@ def _load_deduped_summaries(
         if require_system_metrics and "system_metrics" not in s:
             continue
         cfg = s["config"]
+        atk = str(cfg["attack"])
+        byz_pct = 0 if atk == "none" else int(round(float(cfg["byzantine_frac"]) * 100))
         key = (
             str(cfg.get("model_name", "cnn2x2")),
             float(cfg.get("alpha_dir", 0.5)),
             str(cfg["topology"]),
-            str(cfg["attack"]),
-            int(round(float(cfg["byzantine_frac"]) * 100)),
+            atk,
+            byz_pct,
             method_label(cfg),
         )
         dedup_key = (*key, int(cfg["seed"]))
@@ -278,6 +363,33 @@ def summarize_system_directory(root: str | Path) -> list[SystemSummaryRow]:
         sms = [r["system_metrics"] for r in items]
         gpu_peaks = [float(sm["peak_gpu_alloc_mib"]) for sm in sms if sm.get("peak_gpu_alloc_mib") is not None]
 
+        def _effective_rx_mb(sm: dict[str, object]) -> float:
+            cm = sm.get("compression_metrics")
+            if isinstance(cm, dict) and "wire_mb_per_peer_round_actual" in cm:
+                return float(cm["wire_mb_per_peer_round_actual"])
+            sc = sm.get("screening_metrics")
+            if isinstance(sc, dict) and "wire_mb_per_peer_round_screened" in sc:
+                return float(sc["wire_mb_per_peer_round_screened"])
+            return float(sm["rx_mb_per_peer_round"])
+
+        def _effective_1gbps(sm: dict[str, object]) -> tuple[float, float]:
+            if "compression_metrics" not in sm and "screening_metrics" not in sm:
+                lk = sm["round_time_by_link"]["1gbps"]
+                return float(lk["comm_sec"]), float(lk["comm_share_pct"])
+            comm_s = (_effective_rx_mb(sm) * 1e6 * 8.0) / 1e9
+            comp_s = (
+                float(sm["train_sec_per_peer"]["median"])
+                + float(sm["val_grad_sec_per_peer"]["median"])
+                + float(sm["agg_sec_per_peer"]["median"])
+            )
+            if isinstance(sm.get("screening_metrics"), dict):
+                comp_s += float(sm["screening_metrics"]["sketch_sec_per_peer"]["median"])
+            if isinstance(sm.get("compression_metrics"), dict):
+                comp_s += float(sm["compression_metrics"]["quant_sec_per_peer"]["median"])
+            tot_s = comp_s + comm_s
+            return comm_s, 100.0 * comm_s / max(tot_s, 1e-9)
+
+        eff_1g = [_effective_1gbps(sm) for sm in sms]
         rows_out.append(
             SystemSummaryRow(
                 model=model,
@@ -289,7 +401,7 @@ def summarize_system_directory(root: str | Path) -> list[SystemSummaryRow]:
                 seeds=len(items),
                 mean_deg=float(np.mean([float(sm["mean_benign_degree"]) for sm in sms])),
                 max_deg=max(int(sm["max_benign_degree"]) for sm in sms),
-                rx_mb=float(np.mean([float(sm["rx_mb_per_peer_round"]) for sm in sms])),
+                rx_mb=float(np.mean([_effective_rx_mb(sm) for sm in sms])),
                 useful_mb=float(np.mean([float(sm["useful_mb_per_peer_round"]) for sm in sms])),
                 wasted_mb=float(np.mean([float(sm["wasted_mb_per_peer_round"]) for sm in sms])),
                 wasted_byz_mb=float(np.mean([float(sm["wasted_byz_mb_per_peer_round"]) for sm in sms])),
@@ -301,8 +413,8 @@ def summarize_system_directory(root: str | Path) -> list[SystemSummaryRow]:
                 train_sec=float(np.mean([float(sm["train_sec_per_peer"]["median"]) for sm in sms])),
                 val_sec=float(np.mean([float(sm["val_grad_sec_per_peer"]["median"]) for sm in sms])),
                 agg_sec=float(np.mean([float(sm["agg_sec_per_peer"]["median"]) for sm in sms])),
-                comm_1gbps_sec=float(np.mean([float(sm["round_time_by_link"]["1gbps"]["comm_sec"]) for sm in sms])),
-                comm_1gbps_share_pct=float(np.mean([float(sm["round_time_by_link"]["1gbps"]["comm_share_pct"]) for sm in sms])),
+                comm_1gbps_sec=float(np.mean([c for c, _ in eff_1g])),
+                comm_1gbps_share_pct=float(np.mean([sh for _, sh in eff_1g])),
                 byz_mean_rej_rounds=float(np.mean([float(sm["byz_repeat_rejections"]["mean_rejected_rounds"]) for sm in sms])),
                 byz_repeat_gb=float(np.mean([float(sm["byz_repeat_rejections"]["repeat_wasted_gb_after_first_rej"]) for sm in sms])),
                 byz_streak_ge3_pct=float(np.mean([float(sm["byz_repeat_rejections"]["frac_edges_with_streak_ge3_pct"]) for sm in sms])),
@@ -388,7 +500,7 @@ def export_system_metrics_json(
                 "model": cfg.get("model_name", "cnn2x2"),
                 "topology": cfg["topology"],
                 "attack": cfg["attack"],
-                "byz_pct": int(round(float(cfg["byzantine_frac"]) * 100)),
+                "byz_pct": 0 if str(cfg["attack"]) == "none" else int(round(float(cfg["byzantine_frac"]) * 100)),
                 "method": method_label(cfg),
                 "seed": int(cfg["seed"]),
                 "param_count": int(s["param_count"]),

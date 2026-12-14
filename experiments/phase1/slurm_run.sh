@@ -68,6 +68,11 @@ fi
 
 NUM_GPUS="${#GPU_IDS[@]}"
 RUN_MODULE="${RUN_MODULE:-experiments.phase1.run}"
+if [[ "$RUN_MODULE" == *phase2* ]]; then
+  LOG_PREFIX="phase2"
+else
+  LOG_PREFIX="phase1"
+fi
 SUBCMD="${1:-suite}"
 if [[ $# -gt 0 ]]; then
   shift
@@ -94,7 +99,7 @@ if [[ "$SUBCMD" == "distributed" ]]; then
   PIDS=()
   for ((idx = 0; idx < DIST_WORLD_SIZE; idx++)); do
     gpu="${GPU_IDS[$((idx % NUM_GPUS))]}"
-    peer_log="logs/phase1-${SLURM_JOB_ID:-local}-peer${idx}.log"
+    peer_log="logs/${LOG_PREFIX}-${SLURM_JOB_ID:-local}-peer${idx}.log"
     echo "Starting peer rank ${idx}/${DIST_WORLD_SIZE} on visible GPU ${gpu} -> ${peer_log}"
     RANK="$idx" WORLD_SIZE="$DIST_WORLD_SIZE" LOCAL_RANK=0 CUDA_VISIBLE_DEVICES="$gpu" \
       "${PY_CMD[@]}" -m "${RUN_MODULE}" distributed --device cuda --no-download "$@" \
@@ -111,7 +116,7 @@ if [[ "$SUBCMD" == "distributed" ]]; then
     fi
   done
   if [[ "$FAILED" -ne 0 ]]; then
-    echo "One or more distributed peers failed. Check logs/phase1-${SLURM_JOB_ID:-local}-peer*.log"
+    echo "One or more distributed peers failed. Check logs/${LOG_PREFIX}-${SLURM_JOB_ID:-local}-peer*.log"
     exit 1
   fi
   echo "=== All ${DIST_WORLD_SIZE} distributed peers completed at $(date -Is) ==="
@@ -124,7 +129,7 @@ if [[ "$SUBCMD" == "suite" && "$NUM_GPUS" -gt 1 ]]; then
   PIDS=()
   for idx in "${!GPU_IDS[@]}"; do
     gpu="${GPU_IDS[$idx]}"
-    shard_log="logs/phase1-${SLURM_JOB_ID:-local}-shard${idx}.log"
+    shard_log="logs/${LOG_PREFIX}-${SLURM_JOB_ID:-local}-shard${idx}.log"
     echo "Starting shard ${idx}/${NUM_GPUS} on visible GPU ${gpu} -> ${shard_log}"
     CUDA_VISIBLE_DEVICES="$gpu" "${PY_CMD[@]}" -m "${RUN_MODULE}" suite \
       --device cuda --no-download \
@@ -145,7 +150,7 @@ if [[ "$SUBCMD" == "suite" && "$NUM_GPUS" -gt 1 ]]; then
   done
 
   if [[ "$FAILED" -ne 0 ]]; then
-    echo "One or more shards failed. Check logs/phase1-${SLURM_JOB_ID:-local}-shard*.log"
+    echo "One or more shards failed. Check logs/${LOG_PREFIX}-${SLURM_JOB_ID:-local}-shard*.log"
     exit 1
   fi
 

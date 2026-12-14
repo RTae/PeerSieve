@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import torch
 
@@ -96,9 +97,10 @@ def _cosine_similarity(a: torch.Tensor, b: torch.Tensor) -> float:
     """
     na = float(torch.linalg.vector_norm(a).item())
     nb = float(torch.linalg.vector_norm(b).item())
-    if na == 0.0 or nb == 0.0:
+    if na == 0.0 or nb == 0.0 or not math.isfinite(na) or not math.isfinite(nb):
         return 0.0
-    return float(torch.dot(a, b).item() / (na * nb))
+    val = float(torch.dot(a, b).item() / (na * nb))
+    return val if math.isfinite(val) else 0.0
 
 
 @torch.no_grad()
@@ -140,6 +142,15 @@ def aggregate_trustgraph(
     scores: dict[int, float] = {}
     raw_weights: dict[int, float] = {}
     for j in neighbor_ids:
+        post_finite = bool(torch.isfinite(neighbor_posts[j]).all().item())
+        upd_finite = (
+            post_finite
+            if (cfg.trustgraph_delta_mode == "receiver" or cfg.trustgraph_metric != "cosine")
+            else bool(torch.isfinite(neighbor_updates[j]).all().item())
+        )
+        if not post_finite or not upd_finite:
+            raw_weights[j] = 0.0
+            continue
         if cfg.name == "uniform":
             raw_weights[j] = 1.0
         elif cfg.trustgraph_metric == "cosine":

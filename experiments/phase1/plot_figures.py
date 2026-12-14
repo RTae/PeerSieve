@@ -141,13 +141,18 @@ def plot_attack_accuracy(
     ax_conv.set_ylim(35, 98)
     ax_conv.legend(loc="lower right", ncol=1)
 
-    short_labels = ["No Attack\n(0% Byz)", "Label Flip\n($E_b=2$)", "Model Poison\n($\\lambda=10$)", "Random Noise\n($\\sigma=0.5$)"]
+    short_labels = ["No Attack\n(0% Byzantine)", "Label Flip\n($E_b=2$)", "Model Poison\n($\\lambda=10$)", "Random Noise\n($\\sigma=0.5$)"]
     x = np.arange(len(fr.ATTACK_ORDER), dtype=float)
     w = 0.34
-    peer_m = [float(rows_idx[("random", a, 30, "tg_stab")]["acc_mean"]) for a in fr.ATTACK_ORDER]
-    peer_s = [float(rows_idx[("random", a, 30, "tg_stab")]["acc_std"]) for a in fr.ATTACK_ORDER]
-    cons_m = [float(rows_idx[("random", a, 30, "tg_stab")]["cons_mean"]) for a in fr.ATTACK_ORDER]
-    cons_s = [float(rows_idx[("random", a, 30, "tg_stab")]["cons_std"]) for a in fr.ATTACK_ORDER]
+    def _attack_row(atk: str) -> dict[str, object]:
+        if atk == "none" and ("random", "none", 0, "tg_stab") in rows_idx:
+            return rows_idx[("random", "none", 0, "tg_stab")]
+        return rows_idx[("random", atk, 30, "tg_stab")]
+
+    peer_m = [float(_attack_row(a)["acc_mean"]) for a in fr.ATTACK_ORDER]
+    peer_s = [float(_attack_row(a)["acc_std"]) for a in fr.ATTACK_ORDER]
+    cons_m = [float(_attack_row(a)["cons_mean"]) for a in fr.ATTACK_ORDER]
+    cons_s = [float(_attack_row(a)["cons_std"]) for a in fr.ATTACK_ORDER]
 
     logger.info("Fig. 1(b) TrustGraph-DFL Per-Peer vs. Consensus Accuracy (%)")
     for a, pm, ps, cm, cs in zip(fr.ATTACK_ORDER, peer_m, peer_s, cons_m, cons_s):
@@ -591,7 +596,7 @@ def plot_v100_bandwidth_waste(data: dict[str, object], out_dir: Path) -> None:
         ax_4p.text(xi, tot + 7.0, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.PALETTE["red_strong"])
     ax_4p.set_xticks(x4)
     ax_4p.set_xticklabels([lbl for _, lbl in specs_4p], fontsize=12.0)
-    ax_4p.set_ylabel("Received Wire Traffic / Round (MB)")
+    ax_4p.set_ylabel("Received Traffic / Round (MB)")
     ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
     ax_4p.set_ylim(0, max(tot4) * 1.44)
     ax_4p.legend(loc="upper center", ncol=3, fontsize=10.5, columnspacing=1.0, handletextpad=0.5)
@@ -613,19 +618,19 @@ def plot_v100_bandwidth_waste(data: dict[str, object], out_dir: Path) -> None:
         ax_2p.text(xi, tot + 2.5, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.PALETTE["red_strong"])
     ax_2p.set_xticks(x2)
     ax_2p.set_xticklabels([lbl for _, lbl in specs_2p], fontsize=12.0)
-    ax_2p.set_ylabel("Received Wire Traffic / Round (MB)")
+    ax_2p.set_ylabel("Received Traffic / Round (MB)")
     ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
     ax_2p.set_ylim(0, max(tot2) * 1.48)
     ax_2p.legend(loc="upper right", ncol=1, fontsize=10.5)
 
     top = fs.header(
         fig,
-        "Real Multi-Node V100 Received vs. Wasted FP32 Wire Traffic",
+        "Real Multi-Node V100 Received vs. Wasted FP32 Network Traffic",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, 2,500 images/peer, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
-        "Left: 4 peers discard 34.3-52.4% of real TCP wire bytes (268.4 MB/round in sender, 134.2 MB in rxdelta). Right: 2 peers discard 26% (no attack) to 100% (model poison).",
+        "Left: 4 peers discard 34.3-52.4% of received TCP payload bytes (268.4 MB/round in sender, 134.2 MB in rxdelta). Right: 2 peers discard 26% (no attack) to 100% (model poison).",
     )
     fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.6, wspace=0.20)
     fs.save(fig, out_dir, "fig5-v100-bandwidth-waste")
@@ -710,7 +715,7 @@ def plot_v100_distributed_ethernet(data: dict[str, object], out_dir: Path) -> No
     c2, u2, w2, sh2, _ = _extract_bars(specs_2p)
     x2 = np.arange(len(specs_2p), dtype=float)
     bw2 = 0.50
-    ax_2p.bar(x2, c2, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="Measured V100 Compute", zorder=3)
+    ax_2p.bar(x2, c2, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="GPU Compute", zorder=3)
     ax_2p.bar(x2, u2, bottom=c2, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Useful 1 Gb/s Transfer", zorder=3)
     ax_2p.bar(x2, w2, bottom=c2 + u2, width=bw2, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted 1 Gb/s Transfer", zorder=3)
     t2 = c2 + u2 + w2
@@ -734,7 +739,7 @@ def plot_v100_distributed_ethernet(data: dict[str, object], out_dir: Path) -> No
     c4, u4, w4, sh4, _ = _extract_bars(specs_4p)
     x4 = np.arange(len(specs_4p), dtype=float)
     bw4 = 0.54
-    ax_4p.bar(x4, c4, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="Measured V100 Compute", zorder=3)
+    ax_4p.bar(x4, c4, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="GPU Compute", zorder=3)
     ax_4p.bar(x4, u4, bottom=c4, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Useful 1 Gb/s Transfer", zorder=3)
     ax_4p.bar(x4, w4, bottom=c4 + u4, width=bw4, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted 1 Gb/s Transfer", zorder=3)
     t4 = c4 + u4 + w4

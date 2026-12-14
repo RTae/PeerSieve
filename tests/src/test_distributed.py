@@ -13,6 +13,7 @@ from src.distributed import (
     run_distributed_peer,
 )
 from src.models import build_model, model_to_vector
+from src.quant import build_param_layout
 from src.simulator import ExperimentConfig, prepare_dataset, seed_everything
 from src.topology import build_topology, select_byzantine_nodes
 from src.transport import TcpPeerTransport
@@ -206,10 +207,13 @@ def _run_socketpair_distributed_case(cfg: ExperimentConfig) -> dict[str, object]
     """Run an in-memory multi-thread TcpPeerTransport experiment using Unix socketpairs."""
     seed_everything(cfg.seed)
     preloaded = prepare_dataset(cfg)
-    shared_init = model_to_vector(build_model(cfg.model_name))
+    model = build_model(cfg.model_name)
+    shared_init = model_to_vector(model)
+    layout = build_param_layout(model)
     graph = build_topology(cfg.topology, n_nodes=cfg.n_nodes, er_p=cfg.er_p, seed=cfg.seed)
     param_count = int(shared_init.numel())
     sketch_cfg = cfg.sketch_config()
+    quant_cfg = cfg.quant_config()
     send_both = cfg.trustgraph_delta_mode != "receiver"
     transports = TcpPeerTransport.build_socketpair_group(
         graph_neighbors={r: list(graph.neighbors(r)) for r in range(cfg.n_nodes)},
@@ -217,6 +221,7 @@ def _run_socketpair_distributed_case(cfg: ExperimentConfig) -> dict[str, object]
         device=torch.device("cpu"),
         send_both_vectors=send_both,
         sketch_elems=(sketch_cfg.sketch_elems if sketch_cfg.enabled else 0),
+        quant_wire_bytes_per_vec=(quant_cfg.wire_bytes(param_count, layout=layout) if quant_cfg.enabled else 0),
     )
 
     results: list[dict[str, object] | None] = [None] * cfg.n_nodes
@@ -337,6 +342,96 @@ def test_distributed_sketch_screening_and_spoof_verification(tmp_path: Path) -> 
     assert float(scr_spoof["bandwidth_saved_pct"]) > 10.0
 
 
+def test_distributed_quant_and_combined_sketch_compression_socketpair(tmp_path: Path) -> None:
+    """Verify standalone 4-bit compression and combined screening+4-bit over TcpPeerTransport."""
+    common = dict(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=200,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=4,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.25,
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_score_threshold=0.003,
+        quant_enabled=True,
+        quant_block_size=64,
+        quant_error_feedback=True,
+        quant_verify_tol_floor=0.25,
+        device="cpu",
+        eval_every=4,
+        seed=11,
+        verbose=False,
+    )
+
+    # 1. Standalone 4-bit compression (no screening).
+    sum_q = _run_socketpair_distributed_case(
+        ExperimentConfig(
+            attack="model_poison",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=False,
+            output_dir=str(tmp_path / "dist_q_only"),
+            **common,
+        )
+    )
+    assert sum_q["had_nan"] is False
+    assert float(sum_q["byz_accept_cumulative"]) == 0.0
+    cm_q = sum_q["system_metrics"]["compression_metrics"]
+    assert float(cm_q["total_bandwidth_saved_pct"]) > 80.0
+    assert "screening_metrics" not in sum_q["system_metrics"]
+
+    # 2. Combined screening + 4-bit compression across receiver and sender modes.
+    for delta_mode in ("receiver", "sender"):
+        sum_both = _run_socketpair_distributed_case(
+            ExperimentConfig(
+                attack="model_poison",
+                trustgraph_delta_mode=delta_mode,
+                sketch_enabled=True,
+                sketch_rows=5,
+                sketch_width=4096,
+                sketch_margin=0.0,
+                sketch_verify=True,
+                sketch_verify_tol=0.05,
+                output_dir=str(tmp_path / f"dist_sq_{delta_mode}"),
+                **common,
+            )
+        )
+        assert sum_both["had_nan"] is False
+        assert float(sum_both["byz_accept_cumulative"]) == 0.0
+        sm_b = sum_both["system_metrics"]
+        assert int(sm_b["screening_metrics"]["verify_rejected_edges"]) == 0
+        assert float(sm_b["compression_metrics"]["total_bandwidth_saved_pct"]) > 75.0
+
+    # 3. Combined screening + 4-bit compression defeats sketch_spoof.
+    sum_sp = _run_socketpair_distributed_case(
+        ExperimentConfig(
+            attack="sketch_spoof",
+            trustgraph_delta_mode="receiver",
+            sketch_enabled=True,
+            sketch_rows=5,
+            sketch_width=4096,
+            sketch_margin=0.0,
+            sketch_verify=True,
+            sketch_verify_tol=0.05,
+            sketch_quarantine_rounds=2,
+            output_dir=str(tmp_path / "dist_sq_spoof"),
+            **common,
+        )
+    )
+    assert sum_sp["had_nan"] is False
+    assert float(sum_sp["byz_accept_cumulative"]) == 0.0
+    sm_sp = sum_sp["system_metrics"]
+    assert int(sm_sp["screening_metrics"]["verify_rejected_edges"]) > 0
+    assert int(sm_sp["screening_metrics"]["quarantined_edges"]) > 0
+    assert float(sm_sp["compression_metrics"]["total_bandwidth_saved_pct"]) > 75.0
+
+
 def test_register_and_discover_peers_coord_cleanup_and_download_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -423,3 +518,140 @@ def test_register_and_discover_peers_coord_cleanup_and_download_lock(
     with pytest.raises(OSError, match="dial fail"):
         run_distributed_peer(cfg_fail, 0, 1, 0, init_vec=shared_init, base_port=29820)
     assert not list((tmp_path / "owned_fail").glob("coord_*"))
+
+
+def test_distributed_rejects_zero_benign_peers(tmp_path: Path) -> None:
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=2,
+        samples_per_node=20,
+        rounds=1,
+        model_name="cnn2x2",
+        attack="model_poison",
+        byzantine_frac=1.0,
+        device="cpu",
+        output_dir=str(tmp_path / "zero_benign"),
+        verbose=False,
+    )
+    with pytest.raises(ValueError, match="at least 1 benign peer"):
+        run_distributed_peer(cfg, rank=0, world_size=2, local_rank=0)
+
+
+def test_distributed_combined_sketch_quant_peer_refused_socketpair(tmp_path: Path) -> None:
+    cfg = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=80,
+        alpha_dir=0.05,
+        val_split="local",
+        rounds=5,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.0,
+        attack="none",
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=-0.05,
+        sketch_enabled=True,
+        sketch_rows=5,
+        sketch_width=4096,
+        sketch_margin=0.0,
+        sketch_verify=True,
+        sketch_quarantine_rounds=4,
+        sketch_quarantine_streak=1,
+        sketch_reciprocal=True,
+        quant_enabled=True,
+        quant_block_size=64,
+        quant_error_feedback=True,
+        quant_verify_tol_floor=0.25,
+        device="cpu",
+        eval_every=5,
+        seed=7,
+        output_dir=str(tmp_path / "dist_sq_peer_refused"),
+        verbose=False,
+    )
+    summary = _run_socketpair_distributed_case(cfg)
+    assert summary["had_nan"] is False
+    sm = summary["system_metrics"]
+    scr = sm["screening_metrics"]
+    cm = sm["compression_metrics"]
+    assert int(scr["peer_refused_edges"]) > 0
+    assert int(scr["verify_rejected_edges"]) == 0
+    assert float(cm["total_bandwidth_saved_pct"]) > 75.0
+
+
+def test_distributed_v2_commit_reveal_stops_adaptive_spoof_and_skips_quarantined_sketches(tmp_path: Path) -> None:
+    base = ExperimentConfig(
+        dataset="synthetic",
+        n_nodes=4,
+        samples_per_node=80,
+        alpha_dir=5.0,
+        val_split="iid",
+        rounds=4,
+        model_name="cnn2x2",
+        topology="random",
+        er_p=1.0,
+        byzantine_frac=0.25,
+        attack="adaptive_sketch_spoof",
+        aggregator="trustgraph",
+        val_grad_sign="descent",
+        trustgraph_clip_norm=True,
+        trustgraph_clip_mode="model",
+        trustgraph_delta_mode="receiver",
+        trustgraph_score_threshold=0.0,
+        sketch_enabled=True,
+        sketch_rows=5,
+        sketch_width=1024,
+        sketch_margin=0.0,
+        sketch_verify=True,
+        sketch_verify_tol=1e-3,
+        sketch_quarantine_rounds=5,
+        sketch_quarantine_streak=4,
+        sketch_reciprocal=True,
+        device="cpu",
+        eval_every=4,
+        seed=19,
+        verbose=False,
+    )
+
+    # Without commit-reveal (v1 deterministic seeds), adaptive_sketch_spoof bypasses verification (0 verify rejections).
+    s_det = _run_socketpair_distributed_case(
+        ExperimentConfig(**{**base.__dict__, "sketch_commit_reveal": False, "output_dir": str(tmp_path / "det")})
+    )
+    assert s_det["had_nan"] is False
+    assert int(s_det["system_metrics"]["screening_metrics"]["verify_rejected_edges"]) == 0
+
+    # With PeerSieve v2 (commit-reveal + skip_quarantined + 4-bit per-layer + analytical bound),
+    # adaptive_sketch_spoof is caught on round 0 and quarantined across rounds 1..3 with reduced sketch bytes.
+    s_v2 = _run_socketpair_distributed_case(
+        ExperimentConfig(
+            **{
+                **base.__dict__,
+                "sketch_commit_reveal": True,
+                "sketch_adaptive_margin_z": 1.0,
+                "sketch_skip_quarantined": True,
+                "sketch_escalate_cosine_quarantine": True,
+                "sketch_shadow_probation_check": True,
+                "quant_enabled": True,
+                "quant_mode": "block_q4",
+                "quant_bits": 4,
+                "quant_error_feedback": True,
+                "quant_preserve_small_tensors": True,
+                "quant_analytical_verify_bound": True,
+                "output_dir": str(tmp_path / "v2_cr"),
+            }
+        )
+    )
+    assert s_v2["had_nan"] is False
+    scr_v2 = s_v2["system_metrics"]["screening_metrics"]
+    cm_v2 = s_v2["system_metrics"]["compression_metrics"]
+    assert int(scr_v2["verify_rejected_edges"]) == 3
+    assert int(scr_v2["quarantined_edges"]) == 9
+    assert float(s_v2["byz_accept_cumulative"]) == 0.0
+    # Skipping quarantined sketches lowers sketch_mb_per_peer_round below the all-edges baseline (3 * 20.48 KB).
+    assert float(scr_v2["sketch_mb_per_peer_round"]) < 0.055
+    assert float(cm_v2["total_bandwidth_saved_pct"]) > 80.0
