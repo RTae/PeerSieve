@@ -19,3 +19,7 @@ logs/
 *.synctex.gz
 *.synctex(busy)
 TrustGraph-DFL.pdf
+
+# other tex files
+proposal.tex
+out/
