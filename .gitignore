@@ -15,8 +15,13 @@ logs/
 *.fdb_latexmk
 *.fls
 *.log
+*.nav
 *.out
+*.snm
 *.synctex.gz
 *.synctex(busy)
+*.toc
+*.vrb
 TrustGraph-DFL.pdf
 .olauth
+.olsync-state.json

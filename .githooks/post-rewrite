@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${1:-}" = "rebase" ]; then
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+  exec "${REPO_ROOT}/scripts/sync_overleaf.sh" --hook=post-merge
+fi

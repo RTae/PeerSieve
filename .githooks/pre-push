@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Drain pushed refs on stdin to avoid SIGPIPE before interactive sync.
+cat >/dev/null
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec "${REPO_ROOT}/scripts/sync_overleaf.sh" --hook=pre-push
