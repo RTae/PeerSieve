@@ -287,7 +287,9 @@ def train_local_epoch(
     augment: bool = False,
     grad_clip_norm: float = 0.0,
     generator: torch.Generator | None = None,
-) -> None:
+    optimizer_state: dict[str, object] | None = None,
+    return_optimizer_state: bool = False,
+) -> dict[str, object] | None:
     """Train model in-place using SGD on preloaded local tensors.
 
     Args:
@@ -302,13 +304,15 @@ def train_local_epoch(
         augment: Whether to apply random CIFAR flip and crop augmentation.
         grad_clip_norm: Max gradient L2 norm (disabled when <= 0).
         generator: Optional CPU random generator for shuffling and augmentation.
+        optimizer_state: Optional SGD state restored before training.
+        return_optimizer_state: Return the updated SGD state for the next round.
 
     Returns:
-        None.
+        Updated optimizer state when requested, otherwise None.
     """
     n_samples = int(x_train.shape[0])
     if n_samples == 0:
-        return
+        return optimizer_state if return_optimizer_state else None
 
     optimizer = torch.optim.SGD(
         model.parameters(),
@@ -316,6 +320,12 @@ def train_local_epoch(
         momentum=momentum,
         weight_decay=weight_decay,
     )
+    if optimizer_state is not None:
+        optimizer.load_state_dict(optimizer_state)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+            group["momentum"] = momentum
+            group["weight_decay"] = weight_decay
     model.train()
     for _ in range(epochs):
         perm = torch.randperm(n_samples, generator=generator, device="cpu")
@@ -333,6 +343,7 @@ def train_local_epoch(
             if grad_clip_norm > 0.0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip_norm)
             optimizer.step()
+    return optimizer.state_dict() if return_optimizer_state else None
 
 
 @torch.no_grad()

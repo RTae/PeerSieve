@@ -32,7 +32,8 @@
         "trustgraph_clip_norm": false,
         "trustgraph_delta_mode": "sender",
         "seed": 42,
-        "device": "cpu"
+        "device": "cpu",
+        "persist_momentum": false
       },
       "result": {
         "final_benign_test_acc_mean": 0.47796000000000005,
@@ -74,7 +75,8 @@
         "trustgraph_clip_norm": false,
         "trustgraph_delta_mode": "sender",
         "seed": 42,
-        "device": "cpu"
+        "device": "cpu",
+        "persist_momentum": false
       },
       "result": {
         "final_benign_test_acc_mean": 0.495305,
@@ -116,7 +118,8 @@
         "trustgraph_clip_norm": false,
         "trustgraph_delta_mode": "sender",
         "seed": 42,
-        "device": "cpu"
+        "device": "cpu",
+        "persist_momentum": false
       },
       "result": {
         "final_benign_test_acc_mean": 0.55058,
@@ -168,5 +171,179 @@
     ]
   },
   "pytorch_threads": 8,
-  "test_images": 10000
+  "test_images": 10000,
+  "additional_decentralized": [
+    {
+      "label": "Original CNN, crop/flip augmentation, constant LR",
+      "source_dir": "outputs/cnn_accuracy_probe/cnn_aug_constant_200/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2",
+        "rounds": 200,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "constant",
+        "momentum": 0.9,
+        "persist_momentum": false,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": true,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.444765,
+        "final_consensus_test_acc": 0.5653,
+        "fpr_cumulative": 0.5063059701492537,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 402.6443948112428
+      }
+    },
+    {
+      "label": "Original CNN, crop/flip augmentation, cosine LR",
+      "source_dir": "outputs/cnn_accuracy_probe/cnn_aug_cosine_200/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2",
+        "rounds": 200,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "cosine",
+        "momentum": 0.9,
+        "persist_momentum": false,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": true,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.45844499999999994,
+        "final_consensus_test_acc": 0.5417,
+        "fpr_cumulative": 0.5453731343283582,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 394.2519849659875
+      }
+    },
+    {
+      "label": "Original CNN, persistent SGD momentum",
+      "source_dir": "outputs/cnn_accuracy_probe/cnn_persistent_momentum_200/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2",
+        "rounds": 200,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "constant",
+        "momentum": 0.9,
+        "persist_momentum": true,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": false,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.51041,
+        "final_consensus_test_acc": 0.5662,
+        "fpr_cumulative": 0.5434701492537314,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 390.676474426873
+      }
+    },
+    {
+      "label": "Original CNN, full 50k training set",
+      "source_dir": "outputs/cnn_accuracy_probe/cnn_50k_40/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 2500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2",
+        "rounds": 40,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "constant",
+        "momentum": 0.9,
+        "persist_momentum": false,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": false,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.5669150000000001,
+        "final_consensus_test_acc": 0.6587,
+        "fpr_cumulative": 0.5093283582089553,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 340.81812322698534
+      }
+    }
+  ]
 }

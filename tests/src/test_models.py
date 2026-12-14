@@ -99,6 +99,34 @@ def test_vector_to_model_does_not_alias_and_checks_length() -> None:
     assert torch.equal(model_to_vector(model), v1)
 
 
+def test_local_sgd_can_preserve_momentum_and_apply_new_lr() -> None:
+    torch.manual_seed(7)
+    persistent = torch.nn.Linear(2, 2)
+    fresh = torch.nn.Linear(2, 2)
+    fresh.load_state_dict(persistent.state_dict())
+    x = torch.randn(8, 2)
+    y = torch.randint(0, 2, (8,))
+    persistent_gen = torch.Generator().manual_seed(9)
+    fresh_gen = torch.Generator().manual_seed(9)
+
+    state = train_local_epoch(
+        persistent, x, y, lr=0.1, weight_decay=0.0, batch_size=4,
+        generator=persistent_gen, return_optimizer_state=True,
+    )
+    train_local_epoch(fresh, x, y, lr=0.1, weight_decay=0.0, batch_size=4, generator=fresh_gen)
+    assert state is not None and state["state"]
+    assert torch.allclose(model_to_vector(persistent), model_to_vector(fresh))
+
+    next_state = train_local_epoch(
+        persistent, x, y, lr=0.01, weight_decay=0.0, batch_size=4,
+        generator=persistent_gen, optimizer_state=state, return_optimizer_state=True,
+    )
+    train_local_epoch(fresh, x, y, lr=0.01, weight_decay=0.0, batch_size=4, generator=fresh_gen)
+    assert next_state is not None
+    assert next_state["param_groups"][0]["lr"] == 0.01
+    assert not torch.allclose(model_to_vector(persistent), model_to_vector(fresh))
+
+
 def test_local_grad_clip_bounds_step_magnitude() -> None:
     torch.manual_seed(0)
     m_unclipped = build_model("cnn2x2_gn")

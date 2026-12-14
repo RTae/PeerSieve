@@ -350,6 +350,7 @@ def run_distributed_peer(
                 step = peer.local_step(
                     lr=lr_now,
                     momentum=run_cfg.momentum,
+                    persist_momentum=run_cfg.persist_momentum,
                     weight_decay=run_cfg.weight_decay,
                     batch_size=run_cfg.batch_size,
                     epochs=node_epochs,

@@ -128,36 +128,7 @@ class PeerNode:
         self._quarantine_offenses: dict[int, int] = {}
         self._cosine_offenses: dict[int, int] = {}
         self._probation_left: dict[int, int] = {}
-        self._tx_shadow: dict[int, torch.Tensor] = {}
-        self._rx_shadow: dict[int, torch.Tensor] = {}
-        self._tx_exact_last: dict[int, torch.Tensor] = {}
-        self._rx_last_rms_err: dict[int, float] = {}
-        self._rx_last_delta: dict[int, torch.Tensor] = {}
-        self._last_rx_post: dict[int, torch.Tensor] = {}
-        self._pending_tx_qpost: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
-
-    def init_quant_state(self, init_vec: torch.Tensor, quant_cfg: QuantConfig) -> None:
-        """Initialize copy-on-write shared sender shadows and per-neighbor receiver shadows.
-
-        Args:
-            init_vec: Initial synchronized parameter vector shared across all peers.
-            quant_cfg: Validated QuantConfig controlling error_feedback behavior.
-
-        Returns:
-            None.
-        """
-        base = init_vec.detach().clone().to(self.device)
-        shared_tx = base.clone()
-        if quant_cfg.error_feedback:
-            self._tx_shadow = {j: shared_tx for j in self.neighbors}
-            self._tx_exact_last = {}
-        else:
-            self._tx_shadow = {}
-            self._tx_exact_last = {j: shared_tx for j in self.neighbors}
-        self._rx_shadow = {j: base.clone() for j in self.neighbors}
-        self._rx_last_rms_err = {}
-        self._rx_last_delta = {}
-        self._pending_tx_qpost = {}
+        self._optimizer_state: dict[str, object] | None = None
 
     @property
     def param_count(self) -> int:
@@ -200,6 +171,7 @@ class PeerNode:
         val_grad_weight_decay: bool,
         train_gen: torch.Generator,
         skip_training: bool = False,
+        persist_momentum: bool = False,
     ) -> LocalStepResult:
         """Compute the pre-update validation gradient and run local SGD on this peer's shard.
 
@@ -214,6 +186,7 @@ class PeerNode:
             val_grad_weight_decay: Whether to add L2 decay term to the validation gradient.
             train_gen: CPU random generator for shuffling and augmentation.
             skip_training: If True, skip SGD and return empty post_model/update placeholders.
+            persist_momentum: Keep this peer's SGD momentum across communication rounds.
 
         Returns:
             LocalStepResult containing pre/post weights, update vector, validation gradient, and timings.
@@ -248,7 +221,7 @@ class PeerNode:
 
         sync_device(self.device)
         t_tr0 = time.perf_counter()
-        train_local_epoch(
+        self._optimizer_state = train_local_epoch(
             self.model,
             self.x_train,
             self.y_train,
@@ -260,6 +233,8 @@ class PeerNode:
             augment=augment,
             grad_clip_norm=grad_clip_norm,
             generator=train_gen,
+            optimizer_state=self._optimizer_state if persist_momentum else None,
+            return_optimizer_state=persist_momentum,
         )
         sync_device(self.device)
         train_sec = time.perf_counter() - t_tr0
