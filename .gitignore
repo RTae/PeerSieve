@@ -25,3 +25,7 @@ logs/
 TrustGraph-DFL.pdf
 .olauth
 .olsync-state.json
+
+# other tex files
+proposal.tex
+out/
