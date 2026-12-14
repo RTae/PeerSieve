@@ -23,9 +23,9 @@ logs/
 *.toc
 *.vrb
 TrustGraph-DFL.pdf
-.olsync-state.json
 
 # other tex files
 proposal.tex
 out/
 .olauth
+.olsync-state.json
