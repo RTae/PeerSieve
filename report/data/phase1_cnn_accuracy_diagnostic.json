@@ -1,0 +1,172 @@
+{
+  "description": "Exploratory no-attack CNN accuracy controls; one seed, local CPU, full CIFAR-10 test set",
+  "decentralized": [
+    {
+      "label": "Original TrustGraph CNN",
+      "source_dir": "outputs/cnn_accuracy_probe/trustgraph_200/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2",
+        "rounds": 200,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "constant",
+        "momentum": 0.9,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": false,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.47796000000000005,
+        "final_consensus_test_acc": 0.5584,
+        "fpr_cumulative": 0.4936194029850746,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 381.77542194817215
+      }
+    },
+    {
+      "label": "Uniform averaging, original CNN",
+      "source_dir": "outputs/cnn_accuracy_probe/uniform_200/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2",
+        "rounds": 200,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "constant",
+        "momentum": 0.9,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": false,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "uniform",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.495305,
+        "final_consensus_test_acc": 0.5595,
+        "fpr_cumulative": 0.0,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 388.98939989088103
+      }
+    },
+    {
+      "label": "TrustGraph GroupNorm CNN, augmentation, cosine LR",
+      "source_dir": "outputs/cnn_accuracy_probe/gn_aug_cosine_200/seed_42",
+      "config": {
+        "dataset": "cifar10",
+        "n_nodes": 20,
+        "samples_per_node": 500,
+        "alpha_dir": 0.5,
+        "val_frac": 0.1,
+        "val_split": "local",
+        "model_name": "cnn2x2_gn",
+        "rounds": 200,
+        "local_epochs": 1,
+        "lr": 0.01,
+        "lr_schedule": "cosine",
+        "momentum": 0.9,
+        "weight_decay": 0.0001,
+        "batch_size": 64,
+        "augment": true,
+        "grad_clip_norm": 0.0,
+        "topology": "random",
+        "er_p": 0.3,
+        "byzantine_frac": 0.0,
+        "attack": "none",
+        "aggregator": "trustgraph",
+        "alpha": 0.5,
+        "val_grad_sign": "descent",
+        "trustgraph_score_threshold": 0.0,
+        "trustgraph_clip_norm": false,
+        "trustgraph_delta_mode": "sender",
+        "seed": 42,
+        "device": "cpu"
+      },
+      "result": {
+        "final_benign_test_acc_mean": 0.55058,
+        "final_consensus_test_acc": 0.6136,
+        "fpr_cumulative": 0.5048134328358209,
+        "byz_accept_cumulative": 0.0,
+        "had_nan": false,
+        "total_wall_sec": 1161.1786260060035
+      }
+    }
+  ],
+  "pooled": {
+    "seed": 42,
+    "model": "cnn2x2",
+    "train_images": 9000,
+    "validation_images": 1000,
+    "test_images": 10000,
+    "lr": 0.01,
+    "momentum": 0.9,
+    "weight_decay": 0.0001,
+    "batch_size": 64,
+    "augment": false,
+    "optimizer_reset_each_epoch": true,
+    "records": [
+      {
+        "epoch": 10,
+        "train_acc": 0.978,
+        "train_loss": 0.10273330370585124,
+        "test_acc": 0.6088,
+        "test_loss": 1.569613473510742,
+        "wall_sec": 13.79962246119976
+      },
+      {
+        "epoch": 25,
+        "train_acc": 1.0,
+        "train_loss": 0.0004721700416670905,
+        "test_acc": 0.6285,
+        "test_loss": 2.618396624755859,
+        "wall_sec": 31.68927133316174
+      },
+      {
+        "epoch": 50,
+        "train_acc": 1.0,
+        "train_loss": 0.0002757381440864669,
+        "test_acc": 0.629,
+        "test_loss": 2.7184291687011717,
+        "wall_sec": 59.8314992422238
+      }
+    ]
+  },
+  "pytorch_threads": 8,
+  "test_images": 10000
+}

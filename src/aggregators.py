@@ -12,7 +12,7 @@ VALID_VAL_GRAD_SIGNS = ("descent", "ascent")
 class AggregatorConfig:
     """Configuration for TrustGraph-DFL aggregation and its ablations."""
 
-    name: str = "trustgraph"
+    name: str = "trustgraph"  # uniform is a no-filter diagnostic with the same self-weight.
     alpha: float = 0.5  # Self-weight on the peer's own local model.
     eps: float = 1e-8
     val_grad_sign: str = "descent"  # Either descent (-nabla F) or ascent (+nabla F).
@@ -30,8 +30,8 @@ class AggregatorConfig:
         Returns:
             None.
         """
-        if self.name != "trustgraph":
-            raise ValueError(f"Unknown aggregator {self.name!r}; expected 'trustgraph'.")
+        if self.name not in {"trustgraph", "uniform"}:
+            raise ValueError(f"Unknown aggregator {self.name!r}; expected 'trustgraph' or 'uniform'.")
         if self.val_grad_sign not in VALID_VAL_GRAD_SIGNS:
             raise ValueError(f"Unknown val_grad_sign: {self.val_grad_sign!r}; expected 'descent' or 'ascent'.")
         if self.trustgraph_metric not in {"cosine", "euclidean"}:
@@ -140,7 +140,9 @@ def aggregate_trustgraph(
     scores: dict[int, float] = {}
     raw_weights: dict[int, float] = {}
     for j in neighbor_ids:
-        if cfg.trustgraph_metric == "cosine":
+        if cfg.name == "uniform":
+            raw_weights[j] = 1.0
+        elif cfg.trustgraph_metric == "cosine":
             cand_delta = (neighbor_posts[j] - self_prev) if cfg.trustgraph_delta_mode == "receiver" else neighbor_updates[j]
             s_ij = _cosine_similarity(cand_delta, ref_vec)
             scores[j] = s_ij
