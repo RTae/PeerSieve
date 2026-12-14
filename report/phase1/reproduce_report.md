@@ -70,9 +70,14 @@ The paper specifies two convolutional and two fully connected layers, but does n
 |---|---:|---:|---:|---:|
 | Original 2-conv CNN, TrustGraph | 47.80 | 55.84 | 49.36 | n/a (no attackers) |
 | Same CNN, uniform neighbor averaging | 49.53 | 55.95 | 0.00 | n/a (no attackers) |
+| Same CNN, crop/flip augmentation, constant learning rate | 44.48 | 56.53 | 50.63 | n/a (no attackers) |
+| Same CNN, crop/flip augmentation, cosine learning rate | 45.84 | 54.17 | 54.54 | n/a (no attackers) |
+| Same CNN, SGD momentum retained across rounds (`persist_momentum=true`) | 51.04 | 56.62 | 54.35 | n/a (no attackers) |
 | Wider 2-conv CNN with GroupNorm and dropout, crop/flip augmentation, cosine learning rate, TrustGraph | 55.06 | 61.36 | 50.48 | n/a (no attackers) |
 
-Removing trust filtering raises individual-peer accuracy by 1.73 points but consensus accuracy by only 0.11 points. Thus benign-update rejection contributes to weak peer mixing, while the shared model's low accuracy mostly remains without the filter. The combined width, GroupNorm, dropout, augmentation, and learning-rate changes raise consensus by 5.52 points; this run does not isolate the contribution of each change, and its FPR remains high.
+Removing trust filtering raises individual-peer accuracy by 1.73 points but consensus accuracy by only 0.11 points. Thus benign-update rejection contributes to weak peer mixing, while the shared model's low accuracy mostly remains without the filter. Retaining each peer's SGD momentum adds 3.24 per-peer points but only 0.78 consensus points, and FPR rises by 4.99 points. Crop/flip augmentation alone adds 0.69 consensus points while reducing per-peer accuracy; combining it with cosine decay reduces both accuracy metrics. The combined width, GroupNorm, dropout, augmentation, and learning-rate changes raise consensus by 5.52 points, but this run does not isolate the contribution of each change, and its FPR remains high.
+
+To test data scale while keeping the original CNN and SGD settings, we also assigned all 50,000 CIFAR-10 training images across 20 peers (`2,500` per peer, `2,250` used for training after local validation) for 40 rounds. This processes `90,000` training-image exposures per peer, matching `450` images × 200 rounds in the 10k setup. It reached **56.69% per-peer**, **65.87% consensus**, and **50.93% FPR**. The comparison changes both data diversity and round structure: 40 longer local epochs replace 200 shorter ones. It does not reproduce the paper's 10k protocol or explain the entire gap to 93%.
 
 We also trained one original CNN on the **pooled 9,000 training images** from those same shards, keeping the 1,000 local-validation images out of training and resetting SGD momentum each epoch as the decentralized code does each round. At 10, 25, and 50 pooled epochs, training accuracy was `97.80%`, `100.00%`, and `100.00%`, while full-test accuracy was `60.88%`, `62.85%`, and `62.90%`. This model fits the sampled data but generalizes poorly under the current recipe. Pooling changes the data-access assumption; its accuracy is a diagnostic, not a decentralized result or a formal upper bound. None of these controls establishes that every possible two-convolution CNN is limited to 63%.
 
@@ -182,7 +187,7 @@ The table below shows our 10k CNN instantiation (3 seeds, 200 rounds, Random gra
 
 ### Remaining limits
 
-1. **The reported 10k CNN accuracy remains unreproduced.** Our CNN reaches about 55% consensus with TrustGraph, about 56% with uniform averaging, and about 63% when trained on pooled shards. The paper omits CNN and evaluation details needed to determine why it reports about 93%. The 50k pretrained ResNet-18 reaches similar accuracy under changed data and model assumptions.
+1. **The reported 10k CNN accuracy remains unreproduced.** Our original CNN reaches about 56% consensus with TrustGraph or uniform averaging, 57% with persistent momentum, and 63% when trained on pooled shards. The wider GroupNorm CNN reaches 61% consensus; the original CNN on 50k reaches 66%. The paper omits CNN and evaluation details needed to determine why it reports about 93%. The 50k pretrained ResNet-18 reaches similar accuracy under changed data and model assumptions.
 2. **Low FPR trades off against attacker rejection.** Default `sender` scoring leaves FPR near 40%. Switching to `rxdelta` with `val=iid` brings FPR down to 6.5% to 9.5% at $\tau = 0.003$, but lets more attackers pass; raising $\tau$ to `0.035` reverses that tradeoff.
 3. **Ring per-peer accuracy stays 4.4 points below Table 1.** With only two neighbors per peer, individual models stay more specialized (`84.70%`), even though their consensus average reaches `91.69%`.
 4. **Single seed on `rxdelta`.** Main 50k runs average 3 seeds (`42, 43, 44`), while the 16 `rxdelta` runs used seed `42`.

@@ -57,6 +57,7 @@ class ExperimentConfig:
     lr: float = 0.01
     lr_schedule: str = "constant"  # constant or cosine
     momentum: float = 0.9
+    persist_momentum: bool = False
     weight_decay: float = 1e-4
     batch_size: int = 64
     augment: bool = False
@@ -448,6 +449,7 @@ def run_experiment(
                         val_grad_weight_decay=cfg.val_grad_weight_decay,
                         train_gen=train_gen,
                         skip_training=skip,
+                        persist_momentum=cfg.persist_momentum,
                     )
                     steps.append(step)
                     if not peer.is_byzantine:

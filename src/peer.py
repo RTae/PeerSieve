@@ -114,6 +114,7 @@ class PeerNode:
         self._reject_streak: dict[int, int] = {}
         self._quarantine_offenses: dict[int, int] = {}
         self._probation_left: dict[int, int] = {}
+        self._optimizer_state: dict[str, object] | None = None
 
     @property
     def param_count(self) -> int:
@@ -144,6 +145,7 @@ class PeerNode:
         val_grad_weight_decay: bool,
         train_gen: torch.Generator,
         skip_training: bool = False,
+        persist_momentum: bool = False,
     ) -> LocalStepResult:
         """Compute the pre-update validation gradient and run local SGD on this peer's shard.
 
@@ -158,6 +160,7 @@ class PeerNode:
             val_grad_weight_decay: Whether to add L2 decay term to the validation gradient.
             train_gen: CPU random generator for shuffling and augmentation.
             skip_training: If True, skip SGD and return empty post_model/update placeholders.
+            persist_momentum: Keep this peer's SGD momentum across communication rounds.
 
         Returns:
             LocalStepResult containing pre/post weights, update vector, validation gradient, and timings.
@@ -192,7 +195,7 @@ class PeerNode:
 
         sync_device(self.device)
         t_tr0 = time.perf_counter()
-        train_local_epoch(
+        self._optimizer_state = train_local_epoch(
             self.model,
             self.x_train,
             self.y_train,
@@ -204,6 +207,8 @@ class PeerNode:
             augment=augment,
             grad_clip_norm=grad_clip_norm,
             generator=train_gen,
+            optimizer_state=self._optimizer_state if persist_momentum else None,
+            return_optimizer_state=persist_momentum,
         )
         sync_device(self.device)
         train_sec = time.perf_counter() - t_tr0

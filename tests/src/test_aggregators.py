@@ -8,6 +8,7 @@ from src.aggregators import AggregatorConfig, aggregate_trustgraph
 
 def test_aggregator_config_validate_rejects_invalid_fields() -> None:
     AggregatorConfig().validate()
+    AggregatorConfig(name="uniform").validate()
     with pytest.raises(ValueError, match="Unknown aggregator"):
         AggregatorConfig(name="fedavg").validate()
     with pytest.raises(ValueError, match="Unknown val_grad_sign"):
@@ -18,6 +19,23 @@ def test_aggregator_config_validate_rejects_invalid_fields() -> None:
         AggregatorConfig(trustgraph_clip_mode="layer").validate()
     with pytest.raises(ValueError, match="Unknown trustgraph_delta_mode"):
         AggregatorConfig(trustgraph_delta_mode="global").validate()
+
+
+def test_uniform_control_keeps_all_neighbors_with_equal_weights() -> None:
+    self_post = torch.tensor([1.0, 0.0])
+    posts = {1: torch.tensor([0.0, 2.0]), 2: torch.tensor([2.0, 2.0])}
+    updates = {j: torch.zeros_like(self_post) for j in posts}
+    result = aggregate_trustgraph(
+        self_post,
+        torch.tensor([1.0, 0.0]),
+        [1, 2],
+        posts,
+        updates,
+        AggregatorConfig(name="uniform", alpha=0.5),
+    )
+    assert result.neighbor_weights == pytest.approx({1: 0.5, 2: 0.5})
+    assert result.neighbor_zero_weight_frac == {1: 0.0, 2: 0.0}
+    assert torch.allclose(result.new_model, torch.tensor([1.0, 1.0]))
 
 
 def test_trustgraph_sign_direction_and_self_fallback() -> None:
