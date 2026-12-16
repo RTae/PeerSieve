@@ -223,8 +223,8 @@ def test_v2_sketch_batch_adjoint_commit_reveal_and_adaptive_margin() -> None:
         assert abs(lhs - rhs) / max(abs(lhs), 1.0) < 1e-5
 
     # Commit-then-reveal helpers bind payload, nonce, round, and sender strictly.
-    n0 = make_round_nonce(42, peer_id=0, round_idx=3)
-    n1 = make_round_nonce(42, peer_id=1, round_idx=3)
+    n0 = make_round_nonce()
+    n1 = make_round_nonce()
     assert len(n0) == NONCE_BYTES and n0 != n1
     c0 = compute_payload_commitment(a, n0, round_idx=3, sender_id=0)
     assert len(c0) == COMMIT_BYTES
@@ -237,7 +237,7 @@ def test_v2_sketch_batch_adjoint_commit_reveal_and_adaptive_margin() -> None:
 
     seed_a = derive_revealed_round_seed(42, 3, {0: n0, 1: n1})
     seed_b = derive_revealed_round_seed(42, 3, {1: n1, 0: n0})
-    seed_c = derive_revealed_round_seed(42, 3, {0: n0, 1: make_round_nonce(42, peer_id=2, round_idx=3)})
+    seed_c = derive_revealed_round_seed(42, 3, {0: n0, 1: make_round_nonce()})
     assert seed_a == seed_b and seed_a != seed_c
 
     # Row-IQR adaptive margin lifts borderline noisy vectors above cutoff while still dropping negative ones.
@@ -275,6 +275,20 @@ def test_v2_sketch_batch_adjoint_commit_reveal_and_adaptive_margin() -> None:
     )
     assert ok_strict is False
     assert ok_bounded is True
+
+
+def test_round_nonce_uses_cryptographic_random_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    supplied = iter((bytes([7]) * NONCE_BYTES, bytes([19]) * NONCE_BYTES))
+    observed_sizes: list[int] = []
+
+    def draw(size: int) -> bytes:
+        observed_sizes.append(size)
+        return next(supplied)
+
+    monkeypatch.setattr("src.sketch.secrets.token_bytes", draw)
+    assert make_round_nonce() == bytes([7]) * NONCE_BYTES
+    assert make_round_nonce() == bytes([19]) * NONCE_BYTES
+    assert observed_sizes == [NONCE_BYTES, NONCE_BYTES]
 
 
 def test_fast_hash_avalanche_eliminates_lattice_bucket_gaps() -> None:

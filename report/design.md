@@ -69,7 +69,9 @@ with $\tau = 0.003$, static margin $m \ge 0$, and adaptive spread multiplier $z 
 
 Under deterministic round seeds derived from public `(seed, round_idx)`, an adaptive adversary (`adaptive_sketch_spoof`, solved via Jacobi-preconditioned conjugate gradient in `craft_nullspace_collision`) knows $S_t$ before transmitting and crafts a forged update $\delta_{\text{adv}}$ satisfying $S_t \delta_{\text{adv}} = S_t \delta_{\text{benign}}$, i.e., $\delta_{\text{adv}} - \delta_{\text{benign}} \in \ker(S_t)$. Such a nullspace collision passes both pre-transfer screening and post-download sketch verification with zero residual.
 
-PeerSieve prevents adaptive nullspace forgery with a lightweight pre-sketch commit-reveal handshake (`65 B` per active edge):
+PeerSieve aims to prevent adaptive nullspace forgery with a lightweight pre-sketch commit-reveal handshake (`65 B` per active edge):
+
+The current implementation draws each nonce from the operating system's cryptographic random source. Earlier Figure 14 and Figure 15c runs used deterministic nonces derived from a public seed, so their `0%` observed acceptance does not establish adaptive security. The corrected protocol needs a new adaptive evaluation; the matched component ablation excludes that attack.
 
 1. **Commit (`32 B`).** Before learning $S_t$, each peer prepares its exact serialized outgoing payload buffer (FP32 or quantized bytes), generates a 32-byte random nonce $n_j^t$, and sends `SHA-256(payload_bytes || round_idx || sender_id || nonce)` (`compute_payload_commitment`).
 2. **Reveal (`32 B`).** Only after receiving commitments from all unmuted neighbors do peers reveal their nonces $n_j^t$. Every peer deterministically derives the round CountSketch seed from all revealed nonces (`derive_revealed_round_seed`). Because the payload is cryptographically bound before $S_t$ exists, an adversary cannot solve for a nullspace collision against $S_t$.

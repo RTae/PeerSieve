@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import time
 
 import numpy as np
@@ -15,7 +16,7 @@ import torch
 
 from src.attacks import label_flip_mode_for_attack
 from src.data import PartitionedDataset, apply_label_flip
-from src.logging_utils import get_logger, run_log_sink
+from src.logging_utils import current_git_commit, get_logger, run_log_sink
 from src.metrics import MetricsTracker
 from src.models import build_model, evaluate_accuracy, model_to_vector, vector_to_model
 from src.peer import PeerNode
@@ -368,6 +369,7 @@ def run_distributed_peer(
                     round_idx=r,
                     delta_mode=run_cfg.trustgraph_delta_mode,
                 )
+                round_seed: int | None = None
                 if sketch_cfg.enabled:
                     serve_map = peer.build_serve_map(sketch_cfg, r) if (sketch_cfg.reciprocal and not is_byz) else None
                     sk_send_targets = list(neighbors)
@@ -383,12 +385,11 @@ def run_distributed_peer(
 
                     pre_comp_map: dict[int, torch.Tensor] | None = None
                     enc_sec = 0.0
-                    round_seed: int | None = None
                     nbr_commits: dict[int, bytes] | None = None
                     nbr_nonces: dict[int, bytes] | None = None
                     net_commit_sec = 0.0
                     if sketch_cfg.commit_reveal:
-                        local_nonce = make_round_nonce(sketch_cfg.seed, rank, r)
+                        local_nonce = make_round_nonce()
                         commits_out: dict[int, bytes] = {}
                         if quant_cfg.enabled:
                             pre_comp_map, enc_sec = peer.compress_for_neighbors(
@@ -471,7 +472,13 @@ def run_distributed_peer(
                             sketch_bytes_sent_override=sk_tx_override,
                         )
                         received, dec_sec = peer.decompress_from_neighbors(
-                            rx_wire, quant_cfg, bool(transport.send_both_vectors)
+                            rx_wire,
+                            quant_cfg,
+                            bool(transport.send_both_vectors),
+                            neighbor_commitments=nbr_commits,
+                            neighbor_nonces=nbr_nonces,
+                            round_idx=r,
+                            require_commitment=sketch_cfg.commit_reveal,
                         )
                         agg_res, agg_sec = peer.aggregate_received(
                             step,
@@ -485,9 +492,10 @@ def run_distributed_peer(
                             quant_cfg=quant_cfg,
                             peer_refused_ids=tx_stats.peer_refused_ids,
                             round_seed=round_seed,
-                            neighbor_commitments=nbr_commits,
-                            neighbor_nonces=nbr_nonces,
+                            neighbor_commitments=None,
+                            neighbor_nonces=None,
                             received_wire=rx_wire,
+                            commitment_preverified=sketch_cfg.commit_reveal,
                         )
                         sketch_sec = out_sk_sec + scr_sec
                         quant_sec = enc_sec + dec_sec
@@ -642,6 +650,8 @@ def run_distributed_peer(
                         eval_metrics=eval_metrics,
                         round_wall_sec=time.perf_counter() - t_round_start,
                     )
+                    if round_seed is not None:
+                        rec["sketch_round_seed"] = round_seed
                     if history_file is not None:
                         history_file.write(json.dumps(rec) + "\n")
                         history_file.flush()
@@ -686,6 +696,9 @@ def run_distributed_peer(
                     peak_gpu_reserved_mib=round(max(resvs), 2) if resvs else None,
                 )
                 summary["execution_mode"] = "distributed"
+                summary["git_commit"] = current_git_commit()
+                summary["slurm_job_id"] = os.environ.get("SLURM_JOB_ID", "")
+                summary["hostname"] = socket.gethostname()
                 summary["world_size"] = world_size
                 summary["send_both_vectors"] = bool(transport.send_both_vectors)
                 summary["wire_bytes_per_neighbor"] = int(transport.wire_bytes_per_neighbor)

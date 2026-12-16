@@ -8,6 +8,7 @@ This guide gives the commands to reproduce the Phase 1 TrustGraph-DFL CIFAR-10 e
 | [motivation_report.md](../../report/phase1/motivation_report.md) | [phase1_v100_distributed_2node.json](../../report/data/phase1_v100_distributed_2node.json) | `fig5`, `fig6` |
 | [screening_report.md](../../report/phase2/screening_report.md) | [phase2_v100_screening_2node.json](../../report/data/phase2_v100_screening_2node.json), [phase2_octave_50k_3seed.json](../../report/data/phase2_octave_50k_3seed.json) | `fig7` to `fig9` |
 | [quantization_report.md](../../report/phase2/quantization_report.md) | [phase2_v100_quant_2node.json](../../report/data/phase2_v100_quant_2node.json), [phase2_octave_quant_50k_3seed.json](../../report/data/phase2_octave_quant_50k_3seed.json) | `fig10` to `fig12` |
+| [ablation_report.md](../../report/phase2/ablation_report.md) | New matched datasets after approved runs | Tables; see [ABLATION.md](../phase2/ABLATION.md) |
 
 ## Step 1. Set up the environment and offline caches
 

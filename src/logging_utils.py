@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from collections.abc import Iterator
 from pathlib import Path
 import socket
+import subprocess
 import sys
 
 from loguru import logger as _base_logger
@@ -17,6 +18,18 @@ _DEFAULT_FORMAT = (
 _FILE_FORMAT = "{time:YYYY-MM-DD HH:mm:ss} | {level: <7} | {extra[ctx]}{message}"
 
 _CONFIGURED = False
+
+
+def current_git_commit() -> str:
+    """Return the checkout commit for run provenance, or an empty string outside Git."""
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def _format_context(rank: int | None = None, include_host: bool = False) -> str:

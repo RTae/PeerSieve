@@ -11,7 +11,7 @@ from src.attacks import AttackConfig
 from src.models import build_model, model_to_vector
 from src.peer import PeerNode, PeerPayload
 from src.quant import QuantConfig, quantize_pack_4bit
-from src.sketch import SketchConfig, compute_countsketch
+from src.sketch import SketchConfig, compute_countsketch, compute_payload_commitment
 from src.transport import LocalTransport
 
 
@@ -546,7 +546,7 @@ def test_peer_sender_quant_ef_verify_passes_across_skipped_round_and_lr_decay() 
             assert res.neighbor_weights[1] > 0.99
 
 
-def test_peer_nan_wire_does_not_poison_shadow_and_is_rejected() -> None:
+def test_peer_nan_wire_does_not_poison_shadow_and_hard_bans_sender() -> None:
     torch.manual_seed(31)
     rx = _make_peer(0, [1], is_byzantine=False)
     shared_init = rx.model_vec.clone()
@@ -559,6 +559,8 @@ def test_peer_nan_wire_does_not_poison_shadow_and_is_rejected() -> None:
     bad_wire[:4] = torch.tensor(list(struct.pack("<f", float("nan"))), dtype=torch.uint8)
     dec_bad, _ = rx.decompress_from_neighbors({1: bad_wire}, q_cfg, send_both_vectors=False)
     assert torch.equal(rx._rx_shadow[1], shared_init)
+    assert dec_bad == {}
+    assert 1 in rx._hard_banned_ids
 
     # Both ReLU and non-ReLU aggregation reject non-finite payloads cleanly without shrinking self weights.
     for use_relu in (True, False):
@@ -575,12 +577,42 @@ def test_peer_nan_wire_does_not_poison_shadow_and_is_rejected() -> None:
         assert 1 not in res.scores
         assert torch.allclose(rx.model_vec, step.post_model)
 
-    # Next valid compressed payload still reconstructs against the uncorrupted shadow.
+    # A hard-fault sender stays excluded even if it later offers a well-formed payload.
     clean_delta = torch.full((rx.param_count,), 0.02, dtype=torch.float32)
-    clean_wire, clean_rec = quantize_pack_4bit(clean_delta, q_cfg)
+    clean_wire, _ = quantize_pack_4bit(clean_delta, q_cfg)
     dec_ok, _ = rx.decompress_from_neighbors({1: clean_wire}, q_cfg, send_both_vectors=False)
-    assert torch.allclose(dec_ok[1].post_model, shared_init + clean_rec)
+    assert dec_ok == {}
+    assert torch.equal(rx._rx_shadow[1], shared_init)
     assert bool(torch.isfinite(rx._rx_shadow[1]).all().item())
+
+
+def test_finite_commitment_mismatch_does_not_advance_receiver_shadow() -> None:
+    rx = _make_peer(0, [1], is_byzantine=False)
+    init = rx.model_vec.clone()
+    q_cfg = QuantConfig(enabled=True, bits=4, block_size=64, error_feedback=True)
+    rx.init_quant_state(init, q_cfg)
+    nonce = bytes(range(32))
+    good_wire, _ = quantize_pack_4bit(torch.full_like(init, 0.02), q_cfg)
+    commitment = compute_payload_commitment(good_wire, nonce, 0, 1)
+    altered_wire = good_wire.clone()
+    altered_wire[-1] ^= 1
+    received, _ = rx.decompress_from_neighbors(
+        {1: altered_wire}, q_cfg, False,
+        neighbor_commitments={1: commitment}, neighbor_nonces={1: nonce}, round_idx=0,
+    )
+    assert received == {}
+    assert torch.equal(rx._rx_shadow[1], init)
+    assert 1 in rx._hard_banned_ids
+    assert rx.build_serve_map(SketchConfig(enabled=True), 100)[1] is False
+
+    missing = _make_peer(0, [1], is_byzantine=False)
+    missing_init = missing.model_vec.clone()
+    missing.init_quant_state(missing_init, q_cfg)
+    missing_payloads, _ = missing.decompress_from_neighbors(
+        {1: good_wire}, q_cfg, False, round_idx=0, require_commitment=True
+    )
+    assert missing_payloads == {}
+    assert torch.equal(missing._rx_shadow[1], missing_init)
 
 
 def test_peer_compress_sender_quantizes_update_once_for_all_targets(monkeypatch: pytest.MonkeyPatch) -> None:
