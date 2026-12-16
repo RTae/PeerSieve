@@ -1,18 +1,48 @@
 \section{Experiments}
 
-\begin{frame}[t]{Experiment slide title}
+\begin{frame}[t]{Ablation: residual error feedback matters}
   \small
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.57\textwidth}
-      \centering
-      % \includegraphics[width=\linewidth,height=0.63\textheight,keepaspectratio]{fig1-attacks-50k.pdf}
-    \end{column}
-    \begin{column}{0.40\textwidth}
-      \footnotesize
-      \begin{itemize}\setlength{\itemsep}{2pt}
-        \item Finding 1
-        \item Finding 2
-      \end{itemize}
-    \end{column}
-  \end{columns}
+  \centering
+  \footnotesize
+  \begin{tabular}[t]{llccc}
+    \toprule
+    Attack & 4-bit variant & Final Acc & Cons Acc & Traffic (MB/r) \\
+    \midrule
+    None & With error feedback & 91.50 & 91.85 & 18.87 \\
+    None & No error feedback & 89.76 & 91.27 & 18.87 \\
+    Model poison & With error feedback & 90.11 & 90.49 & 18.87 \\
+    Model poison & No error feedback & 88.88 & 90.16 & 18.87 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{8pt}
+
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item Removing error feedback costs 1.23--1.74 points in per-peer accuracy at the same traffic.
+    \item This is a focused 4-peer V100 test; the separate matched 20-peer ablation matrix is still pending.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[t]{Results: accuracy holds while traffic falls}
+  \small
+  \centering
+  \footnotesize
+  \begin{tabular}[t]{lccccc}
+    \toprule
+    20-peer attack & Final Acc & Cons Acc & FPR & Byz. accept & BW saved \\
+    \midrule
+    None & 91.97 & 92.96 & 7.80 & 0.00 & 86.05 \\
+    Model poison & 90.85 & 92.35 & 9.63 & 20.09 & 90.27 \\
+    Random noise & 90.65 & 92.49 & 8.61 & 0.00 & 90.48 \\
+    ALIE & 90.82 & 92.05 & 8.23 & 94.89 & 86.09 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{3pt}
+
+  \scriptsize Three-seed means; accuracy/FPR/acceptance in \%, traffic saved vs. unscreened FP32.
+  \vspace{8pt}
+
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item Full PeerSieve keeps benign accuracy near the FP32 baseline while saving 86--90\% of traffic.
+    \item Similar-to-benign attacks remain hard: ALIE is accepted 94.89\% of the time.
+  \end{itemize}
 \end{frame}

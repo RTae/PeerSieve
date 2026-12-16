@@ -5,9 +5,12 @@
 
 % Use thubeamer theme (English mode)
 \usetheme[en]{thubeamer}
+\setbeamertemplate{blocks}[default]
+\setbeamertemplate{itemize item}{\raisebox{0.15ex}{\scriptsize$\bullet$}}
+\setbeamertemplate{itemize subitem}{\raisebox{0.15ex}{\tiny$\bullet$}}
+\setbeamertemplate{itemize subsubitem}{\raisebox{0.15ex}{\tiny$\bullet$}}
 
 \usepackage{natbib}
-\usepackage{appendixnumberbeamer}
 \usepackage{CJKutf8}
 
 % Avoid hyperref bookmark warnings from beamer translation macros.
@@ -23,15 +26,15 @@
 \definecolor{thupurple}{RGB}{129,48,140}
 
 % Presentation details
-\title[PeerSieve]{\textbf{PeerSieve: Presentation Title}}
+\title[PeerSieve]{\textbf{PeerSieve: Efficient and Robust Decentralized Learning}}
 \DeclareRobustCommand{\zhname}{\begin{CJK*}{UTF8}{gbsn}潘奕轩\end{CJK*}}
 \author[Natthanan Bhukan, Germain Dal]{Natthanan Bhukan (2025280434) \and Germain Dal (2025280175)}
-\subtitle{Reliable Systems Project Report}
+\subtitle{Screening and compression for Byzantine-resilient DFL}
 \institute[Tsinghua University]{Tsinghua University}
-\date{\small \vskip -20pt 18 December 2026}
+\date{\small \vskip -20pt 17 December 2026}
 
 \hypersetup{
-  pdftitle={PeerSieve: Presentation Title},
+  pdftitle={PeerSieve: Efficient and Robust Decentralized Learning},
   pdfauthor={Natthanan Bhukan and Germain Dal},
   pdfsubject={Reliable Systems Project Report}
 }
@@ -48,10 +51,10 @@
 \section*{Outline}
 \begin{frame}[t]{Outline}
   \begin{itemize}
-    \item \textbf{Introduction}
-    \item \textbf{Method}
-    \item \textbf{Experiments}
-    \item \textbf{Discussion}
+    \item \textbf{Why DFL needs protection}
+    \item \textbf{PeerSieve: screen, then compress}
+    \item \textbf{Reproduction and results}
+    \item \textbf{Takeaways}
   \end{itemize}
 \end{frame}
 
@@ -76,12 +79,5 @@
     {\Large Questions \& Discussion}
   \end{center}
 \end{frame}
-
-%% ============================================================
-%% Appendix (optional backup slides for Q&A)
-%% ============================================================
-
-\appendix
-\input{slide-sections/appendix}
 
 \end{document}

@@ -1,34 +1,81 @@
 \section{Method}
 
-% Pattern: Problem -> Solution -> How it works.
+\begin{frame}[t]{Why adapt the paper's CNN to ResNet-18?}
+  \footnotesize
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.46\textwidth}
+      \textbf{Paper setup}
+      \begin{itemize}\setlength{\itemsep}{5pt}
+        \item Two-convolution CNN; 10k training images.
+        \item Filter widths, normalization, augmentation and evaluation details are unspecified.
+        \item Our reasonable CNN instantiation reached only 54.84\% consensus accuracy.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.50\textwidth}
+      \textbf{Our high-accuracy testbed}
+      \begin{itemize}\setlength{\itemsep}{5pt}
+        \item Pretrained ResNet-18, all 50k images, crop/flip augmentation.
+        \item 91.39\% per-peer and 92.87\% consensus accuracy in 25 rounds.
+        \item Also correct validation descent, clip magnitudes, and use balanced validation with receiver-anchored scoring.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vfill
+  \centering
+  \scriptsize These changes stabilize and strengthen the benchmark; they do not establish an exact CNN reproduction.
+\end{frame}
 
-\begin{frame}[t]{Method slide title}
+\begin{frame}[t]{Motivation: score-after-download wastes the network}
   \small
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.48\textwidth}
-      \begin{block}{Problem}
-        % TODO
-      \end{block}
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      \begin{block}{Solution}
-        % TODO
-      \end{block}
-    \end{column}
-  \end{columns}
-  \medskip
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.48\textwidth}
       \centering
-      % \includegraphics[width=\linewidth,height=0.45\textheight,keepaspectratio]{fig-design-c1-low-level-frame.png}
+      {\Large\bfseries 34--52\%}\\[-2pt]
+      \footnotesize of received bytes discarded in 4-peer tests\\[10pt]
+      {\Large\bfseries 3.08 s / round}\\[-2pt]
+      \footnotesize TCP transfer time on 1 Gb/s Ethernet\\
+      \footnotesize (about 60\% of a 5.19 s round)
     \end{column}
     \begin{column}{0.48\textwidth}
       \footnotesize
-      \textbf{How it works}
-      \begin{enumerate}\setlength{\itemsep}{0pt}
-        \item Step 1
-        \item Step 2
-      \end{enumerate}
+      \begin{itemize}\setlength{\itemsep}{6pt}
+        \item A ResNet-18 FP32 model is \textbf{44.73 MB}.
+        \item TrustGraph downloads first, then discovers that a neighbor may be unhelpful or malicious.
+        \item Even receiver-anchored updates still move one full model per neighbor.
+      \end{itemize}
     \end{column}
   \end{columns}
+  \vfill
+  \centering
+  \textbf{Goal: decide what to fetch before moving the full model.}
+\end{frame}
+
+\begin{frame}[t]{PeerSieve: screen first, then compress}
+  \footnotesize
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.32\textwidth}
+      \textbf{Sketch screening}
+      \begin{itemize}\setlength{\itemsep}{4pt}
+        \item Send a compact CountSketch first.
+        \item Request the full update only if it passes.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \textbf{Quarantine}
+      \begin{itemize}\setlength{\itemsep}{4pt}
+        \item Repeated failures trigger a cooldown.
+        \item Skip transfers on quarantined links; verify accepted payloads exactly.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \textbf{4-bit compression}
+      \begin{itemize}\setlength{\itemsep}{4pt}
+        \item Per-layer blocks: 44.73 MB $\rightarrow$ 6.32 MB.
+        \item Residual error feedback recovers quantization error.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vfill
+  \centering
+  \textbf{Reject before download; make useful updates smaller.}
 \end{frame}
