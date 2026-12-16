@@ -1,0 +1,87 @@
+% !Mode:: "TeX:UTF-8"
+% !TEX program  = pdflatex
+
+\documentclass[aspectratio=169]{beamer}
+
+% Use thubeamer theme (English mode)
+\usetheme[en]{thubeamer}
+
+\usepackage{natbib}
+\usepackage{appendixnumberbeamer}
+\usepackage{CJKutf8}
+
+% Avoid hyperref bookmark warnings from beamer translation macros.
+\pdfstringdefDisableCommands{%
+  \def\translate#1{#1}%
+}
+
+\graphicspath{{figures/}}
+
+\input{macros}
+
+\usetikzlibrary{decorations.pathreplacing}
+\definecolor{thupurple}{RGB}{129,48,140}
+
+% Presentation details
+\title[PeerSieve]{\textbf{PeerSieve: Presentation Title}}
+\DeclareRobustCommand{\zhname}{\begin{CJK*}{UTF8}{gbsn}潘奕轩\end{CJK*}}
+\author[Natthanan Bhukan, Germain Dal]{Natthanan Bhukan (2025280434) \and Germain Dal (2025280175)}
+\subtitle{Reliable Systems Project Report}
+\institute[Tsinghua University]{Tsinghua University}
+\date{\small \vskip -20pt 18 December 2026}
+
+\hypersetup{
+  pdftitle={PeerSieve: Presentation Title},
+  pdfauthor={Natthanan Bhukan and Germain Dal},
+  pdfsubject={Reliable Systems Project Report}
+}
+
+\begin{document}
+
+% Title page
+\begin{frame}
+  \maketitle
+  \vspace{-0.25cm}
+\end{frame}
+
+% Outline
+\section*{Outline}
+\begin{frame}[t]{Outline}
+  \begin{itemize}
+    \item \textbf{Introduction}
+    \item \textbf{Method}
+    \item \textbf{Experiments}
+    \item \textbf{Discussion}
+  \end{itemize}
+\end{frame}
+
+%% ============================================================
+%% Sections (edit each file separately in slide-sections/)
+%% ============================================================
+
+\input{slide-sections/introduction}
+\input{slide-sections/method}
+\input{slide-sections/experiments}
+\input{slide-sections/discussion}
+
+%% ============================================================
+%% Closing
+%% ============================================================
+
+\begin{frame}
+  \begin{center}
+    {\Huge\bfseries Thank you}
+    \vspace{1cm}
+
+    {\Large Questions \& Discussion}
+  \end{center}
+\end{frame}
+
+%% ============================================================
+%% Appendix (optional backup slides for Q&A)
+%% ============================================================
+
+\appendix
+\input{slide-sections/appendix}
+
+\end{document}

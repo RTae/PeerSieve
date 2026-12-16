@@ -15,11 +15,17 @@ logs/
 *.fdb_latexmk
 *.fls
 *.log
+*.nav
 *.out
+*.snm
 *.synctex.gz
 *.synctex(busy)
+*.toc
+*.vrb
 TrustGraph-DFL.pdf
 
 # other tex files
 proposal.tex
 out/
+.olauth
+.olsync-state.json

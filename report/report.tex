@@ -1,0 +1,73 @@
+\documentclass{article}
+
+% Load amsmath first so the style's author separator \And takes precedence.
+\usepackage{amsmath,amssymb}
+\usepackage[preprint]{neurips_2025}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs,tabularx,array}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{capt-of}
+\usepackage{flafter}
+\usepackage{enumitem}
+\usepackage{hyperref}
+
+\graphicspath{{figures/}}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlist[enumerate]{leftmargin=1.8em,itemsep=2pt,topsep=2pt}
+
+% Keep the artwork and caption together, directly above the discussion.
+\newenvironment{inlinefigure}{%
+  \par\addvspace{\intextsep}%
+  \noindent\begin{minipage}[b]{\linewidth}%
+  \centering
+}{%
+  \end{minipage}\par\nopagebreak[4]%
+}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue,
+  pdftitle={PeerSieve: Project Report},
+  pdfauthor={Natthanan Bhukan and Germain Dal}
+}
+
+\title{PeerSieve: Project Report Title}
+
+\author{%
+  Natthanan Bhukan \\
+  Tsinghua University \\
+  2025280434 \\
+  \href{mailto:panyx25@mails.tsinghua.edu.cn}{\texttt{panyx25@mails.tsinghua.edu.cn}} \\
+  \And
+  Germain Dal \\
+  Tsinghua University \\
+  2025280175 \\
+  \href{mailto:xhm25@mails.tsinghua.edu.cn}{\texttt{xhm25@mails.tsinghua.edu.cn}} \\
+}
+
+\begin{document}
+\raggedbottom
+\maketitle
+
+%% ============================================================
+%% Sections (edit each file separately in report-sections/)
+%% ============================================================
+
+\input{report-sections/abstract}
+\input{report-sections/introduction}
+\input{report-sections/motivation}
+\input{report-sections/design}
+\input{report-sections/evaluation}
+\input{report-sections/discussion}
+\input{report-sections/conclusion}
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\end{document}
