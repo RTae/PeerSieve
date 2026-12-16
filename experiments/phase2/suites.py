@@ -19,6 +19,16 @@ _SIX_V2_ATTACKS: tuple[tuple[str, int], ...] = (
     ("alie", 0),
 )
 
+# Quarantine is nested under screening: a no-sketch quarantine arm has no operational meaning.
+ABLATION_ARMS: tuple[tuple[str, bool, bool, bool], ...] = (
+    ("basic", False, False, False),
+    ("sketch", True, False, False),
+    ("sketch_quarantine", True, False, True),
+    ("q4", False, True, False),
+    ("q4_sketch", True, True, False),
+    ("full", True, True, True),
+)
+
 
 def _v2_sketch_overrides() -> dict[str, object]:
     """Return canonical PeerSieve v2 screening overrides (commit-reveal, adaptive margin, quarantine skip, probation)."""
@@ -43,6 +53,54 @@ def _v2_q4_overrides() -> dict[str, object]:
         "quant_preserve_small_tensors": True,
         "quant_analytical_verify_bound": True,
     }
+
+
+def build_ablation_runs(base: ExperimentConfig, anchor: str) -> list[tuple[str, ExperimentConfig]]:
+    """Build the matched six-arm, six-attack grid for one scoring anchor."""
+    if anchor not in {"receiver", "sender"}:
+        raise ValueError(f"Unknown ablation anchor {anchor!r}.")
+    prefix = "ablation_50k_rxdelta" if anchor == "receiver" else "ablation_50k_sender"
+    common = _default_resnet18_config(base, **_default_trustgraph_overrides(trustgraph_delta_mode=anchor))
+    runs: list[tuple[str, ExperimentConfig]] = []
+    for attack, byz_epochs in _SIX_V2_ATTACKS:
+        for arm, sketch_on, quant_on, quarantine_on in ABLATION_ARMS:
+            overrides: dict[str, object] = {
+                "attack": attack,
+                "byz_local_epochs": byz_epochs,
+                "sketch_enabled": sketch_on,
+                "quant_enabled": quant_on,
+            }
+            if sketch_on:
+                overrides.update(_v2_sketch_overrides())
+                if not quarantine_on:
+                    overrides["sketch_quarantine_rounds"] = 0
+                    overrides["sketch_quarantine_streak"] = 0
+            if quant_on:
+                overrides.update(_v2_q4_overrides())
+            runs.append((f"{prefix}/{attack}__{arm}", replace(common, **overrides)))
+    return runs
+
+
+def _build_ablation_50k_rxdelta(base: ExperimentConfig) -> list[tuple[str, ExperimentConfig]]:
+    return build_ablation_runs(base, "receiver")
+
+
+def _build_ablation_50k_sender(base: ExperimentConfig) -> list[tuple[str, ExperimentConfig]]:
+    return build_ablation_runs(base, "sender")
+
+
+def _build_ablation_smoke(base: ExperimentConfig) -> list[tuple[str, ExperimentConfig]]:
+    """Exercise all six arms and both anchors on short synthetic four-peer runs."""
+    runs = [run for anchor in ("receiver", "sender") for run in build_ablation_runs(base, anchor)]
+    return [
+        (name.replace("ablation_50k_rxdelta/", "ablation_smoke/rxdelta/").replace(
+            "ablation_50k_sender/", "ablation_smoke/sender/"
+        ), replace(
+            cfg, model_name="cnn2x2", n_nodes=4, samples_per_node=40,
+            rounds=2, eval_every=1, er_p=1.0, byzantine_frac=0.25,
+        ))
+        for name, cfg in runs if cfg.attack == "model_poison"
+    ]
 
 
 def _build_screening_smoke(base: ExperimentConfig) -> list[tuple[str, ExperimentConfig]]:
@@ -377,6 +435,9 @@ def _build_v2_adaptive_50k(base: ExperimentConfig) -> list[tuple[str, Experiment
 
 
 SUITES: dict[str, Callable[[ExperimentConfig], list[tuple[str, ExperimentConfig]]]] = {
+    "ablation_smoke": _build_ablation_smoke,
+    "ablation_50k_rxdelta": _build_ablation_50k_rxdelta,
+    "ablation_50k_sender": _build_ablation_50k_sender,
     "screening_smoke": _build_screening_smoke,
     "screening_50k": _build_screening_50k,
     "screening_50k_sender": _build_screening_50k_sender,

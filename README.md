@@ -9,7 +9,9 @@ This repository reproduces [TrustGraph-DFL.pdf](TrustGraph-DFL.pdf) (Xu et al., 
 | [report/phase1/motivation_report.md](report/phase1/motivation_report.md) | Real multi-node V100 `1 Gb/s` Ethernet bandwidth and round-time bottlenecks (`fig5`, `fig6`) |
 | [report/phase2/screening_report.md](report/phase2/screening_report.md) | Pre-transfer CountSketch screening, commit-reveal, and fast hashing experiments (`fig7`–`fig9`, `fig14`, `fig15`) |
 | [report/phase2/quantization_report.md](report/phase2/quantization_report.md) | Flat and per-layer 4-bit block compression + EF, INT8/Top-k baselines, and probation experiments (`fig10`–`fig13`, `fig15`) |
+| [report/phase2/ablation_report.md](report/phase2/ablation_report.md) | Matched six-arm sketch, quarantine, quantization, and anchor study (cluster results pending) |
 | [experiments/phase1/REPRODUCE.md](experiments/phase1/REPRODUCE.md) | Full 50k/10k suites, Slurm commands, and figure reproduction steps |
+| [experiments/phase2/ABLATION.md](experiments/phase2/ABLATION.md) | Matched ablation matrix, run manifest, approved-job templates, and summary export |
 
 ## Quick start
 
@@ -276,6 +278,9 @@ You can override any field on [ExperimentConfig](src/simulator.py) with `--set k
 | `v2_50k` | `phase2` | 12 | 20-peer 50k `rxdelta` PeerSieve v2 `v2_q4_ef` vs. `v2_full` across 6 attacks including `alie` |
 | `v2_baselines_50k` | `phase2` | 12 | 20-peer 50k `rxdelta` compression baselines (`block_q8` and matched-budget `topk`) across 3 attacks |
 | `v2_adaptive_50k` | `phase2` | 4 | 20-peer 50k `rxdelta` `adaptive_sketch_spoof` comparing `v1_det` vs. `v2_cr` in FP32 and 4-bit |
+| `ablation_smoke` | `phase2` | 12 | Offline synthetic check of all six matched arms and both anchors |
+| `ablation_50k_rxdelta` | `phase2` | 36 | Matched six-arm grid for `rxdelta` across six attacks; three seeds planned |
+| `ablation_50k_sender` | `phase2` | 36 | Matched six-arm grid for `sender` across six attacks; three seeds planned |
 
 ## Project structure
 

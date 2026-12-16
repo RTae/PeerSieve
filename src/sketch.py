@@ -4,6 +4,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 import math
+import secrets
 import struct
 import threading
 
@@ -158,21 +159,9 @@ def make_fast_hash_params(rows: int, base_seed: int, round_idx: int) -> list[tup
     return params
 
 
-def make_round_nonce(base_seed: int, peer_id: int, round_idx: int) -> bytes:
-    """Derive a deterministic 32-byte per-peer round nonce for reproducible commit-reveal runs.
-
-    Args:
-        base_seed: Experiment or sketch base seed.
-        peer_id: Sender peer ID.
-        round_idx: Zero-based round index.
-
-    Returns:
-        32-byte digest used as this peer's random nonce for commit-then-reveal.
-    """
-    h = hashlib.sha256()
-    h.update(b"peersieve-v2-nonce")
-    h.update(struct.pack("!QII", base_seed & 0xFFFFFFFFFFFFFFFF, peer_id, round_idx))
-    return h.digest()
+def make_round_nonce() -> bytes:
+    """Return an unpredictable nonce for one peer and communication round."""
+    return secrets.token_bytes(NONCE_BYTES)
 
 
 def compute_payload_commitment(

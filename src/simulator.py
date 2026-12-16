@@ -3,8 +3,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import json
 import math
+import os
 from pathlib import Path
 import random
+import socket
 import time
 
 import numpy as np
@@ -26,7 +28,7 @@ from src.data import (
     make_synthetic_cifar_tensors,
     partition_dirichlet_balanced,
 )
-from src.logging_utils import get_logger, run_log_sink
+from src.logging_utils import current_git_commit, get_logger, run_log_sink
 from src.metrics import MetricsTracker
 from src.models import build_model, evaluate_accuracy, model_to_vector, vector_to_model
 from src.peer import LocalStepResult, PeerNode, PeerPayload, sync_device
@@ -584,7 +586,7 @@ def run_experiment(
                 round_commits: dict[int, dict[int, bytes]] | None = None
                 round_nonces: dict[int, bytes] | None = None
                 if sketch_cfg.enabled and sketch_cfg.commit_reveal:
-                    round_nonces = {i: make_round_nonce(sketch_cfg.seed, i, r) for i in range(cfg.n_nodes)}
+                    round_nonces = {i: make_round_nonce() for i in range(cfg.n_nodes)}
                     round_commits = {i: {} for i in range(cfg.n_nodes)}
                     if quant_cfg.enabled:
                         for src in range(cfg.n_nodes):
@@ -720,7 +722,15 @@ def run_experiment(
                     )
                     if quant_cfg.enabled:
                         rx_wire = {j: compressed_from[j][i] for j in peer.neighbors if i in compressed_from[j]}
-                        received, dec_sec = peer.decompress_from_neighbors(rx_wire, quant_cfg, send_both_vectors)
+                        received, dec_sec = peer.decompress_from_neighbors(
+                            rx_wire,
+                            quant_cfg,
+                            send_both_vectors,
+                            neighbor_commitments=nbr_commits_i,
+                            neighbor_nonces=nbr_nonces_i,
+                            round_idx=r,
+                            require_commitment=sketch_cfg.commit_reveal,
+                        )
                         quant_sec_sum += enc_sec_by_peer[i] + dec_sec
                         payload_bytes_sum += float(sum(int(b.numel()) for b in rx_wire.values()))
                         if sketch_cfg.enabled:
@@ -743,9 +753,10 @@ def run_experiment(
                                 quant_cfg=quant_cfg,
                                 peer_refused_ids=refused_ids,
                                 round_seed=round_seed,
-                                neighbor_commitments=nbr_commits_i,
-                                neighbor_nonces=nbr_nonces_i,
+                                neighbor_commitments=None,
+                                neighbor_nonces=None,
                                 received_wire=rx_wire,
+                                commitment_preverified=sketch_cfg.commit_reveal,
                             )
                             sketch_sec_sum += out_sketch_secs[i] + scr_sec
                             agg_sec_sum += a_sec
@@ -888,6 +899,8 @@ def run_experiment(
                     eval_metrics=eval_metrics,
                     round_wall_sec=time.perf_counter() - t_round_start,
                 )
+                if round_seed is not None:
+                    record["sketch_round_seed"] = round_seed
                 if history_file is not None:
                     history_file.write(json.dumps(record) + "\n")
                     history_file.flush()
@@ -934,6 +947,9 @@ def run_experiment(
             peak_gpu_reserved_mib=peak_resv,
         )
         summary["execution_mode"] = "local"
+        summary["git_commit"] = current_git_commit()
+        summary["slurm_job_id"] = os.environ.get("SLURM_JOB_ID", "")
+        summary["hostname"] = socket.gethostname()
         if out_path is not None:
             tmp_summary = out_path / "summary.json.tmp"
             with open(tmp_summary, "w", encoding="utf-8") as f:

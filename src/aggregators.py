@@ -142,6 +142,15 @@ def aggregate_trustgraph(
     scores: dict[int, float] = {}
     raw_weights: dict[int, float] = {}
     for j in neighbor_ids:
+        post_finite = bool(torch.isfinite(neighbor_posts[j]).all().item())
+        upd_finite = (
+            post_finite
+            if (cfg.trustgraph_delta_mode == "receiver" or cfg.trustgraph_metric != "cosine")
+            else bool(torch.isfinite(neighbor_updates[j]).all().item())
+        )
+        if not post_finite or not upd_finite:
+            raw_weights[j] = 0.0
+            continue
         if cfg.name == "uniform":
             raw_weights[j] = 1.0
         elif cfg.trustgraph_metric == "cosine":

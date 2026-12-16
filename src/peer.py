@@ -128,7 +128,38 @@ class PeerNode:
         self._quarantine_offenses: dict[int, int] = {}
         self._cosine_offenses: dict[int, int] = {}
         self._probation_left: dict[int, int] = {}
-        self._optimizer_state: dict[str, object] | None = None
+        self._tx_shadow: dict[int, torch.Tensor] = {}
+        self._rx_shadow: dict[int, torch.Tensor] = {}
+        self._tx_exact_last: dict[int, torch.Tensor] = {}
+        self._rx_last_rms_err: dict[int, float] = {}
+        self._rx_last_delta: dict[int, torch.Tensor] = {}
+        self._last_rx_post: dict[int, torch.Tensor] = {}
+        self._pending_tx_qpost: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        self._hard_banned_ids: set[int] = set()
+        self._hard_faults_pending: set[int] = set()
+
+    def init_quant_state(self, init_vec: torch.Tensor, quant_cfg: QuantConfig) -> None:
+        """Initialize copy-on-write shared sender shadows and per-neighbor receiver shadows.
+
+        Args:
+            init_vec: Initial synchronized parameter vector shared across all peers.
+            quant_cfg: Validated QuantConfig controlling error_feedback behavior.
+
+        Returns:
+            None.
+        """
+        base = init_vec.detach().clone().to(self.device)
+        shared_tx = base.clone()
+        if quant_cfg.error_feedback:
+            self._tx_shadow = {j: shared_tx for j in self.neighbors}
+            self._tx_exact_last = {}
+        else:
+            self._tx_shadow = {}
+            self._tx_exact_last = {j: shared_tx for j in self.neighbors}
+        self._rx_shadow = {j: base.clone() for j in self.neighbors}
+        self._rx_last_rms_err = {}
+        self._rx_last_delta = {}
+        self._pending_tx_qpost = {}
 
     @property
     def param_count(self) -> int:
@@ -372,7 +403,7 @@ class PeerNode:
         """
         if self.is_byzantine:
             return set()
-        return {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
+        return self._hard_banned_ids | {j for j in self.neighbors if self._quarantine_until.get(j, -1) >= round_idx}
 
     @torch.no_grad()
     def compute_outgoing_sketch(
@@ -509,9 +540,13 @@ class PeerNode:
         Returns:
             Map from neighbor ID to True if uploads are allowed, False if quarantined.
         """
-        if self.is_byzantine or not sketch_cfg.reciprocal:
+        if self.is_byzantine:
             return {j: True for j in self.neighbors}
-        return {j: (self._quarantine_until.get(j, -1) < round_idx) for j in self.neighbors}
+        return {
+            j: j not in self._hard_banned_ids
+            and (not sketch_cfg.reciprocal or self._quarantine_until.get(j, -1) < round_idx)
+            for j in self.neighbors
+        }
 
     @torch.no_grad()
     def compress_for_neighbors(
@@ -637,6 +672,11 @@ class PeerNode:
         received_wire: dict[int, torch.Tensor],
         quant_cfg: QuantConfig,
         send_both_vectors: bool,
+        *,
+        neighbor_commitments: dict[int, bytes] | None = None,
+        neighbor_nonces: dict[int, bytes] | None = None,
+        round_idx: int = 0,
+        require_commitment: bool = False,
     ) -> tuple[dict[int, PeerPayload], float]:
         """Decompress received compressed wire buffers into neighbor PeerPayloads and track RMS bounds.
 
@@ -644,6 +684,10 @@ class PeerNode:
             received_wire: Map of neighbor ID to packed uint8 wire buffer.
             quant_cfg: Validated QuantConfig specifying mode and block_size.
             send_both_vectors: True when wire buffer contains packed update after delta_post.
+            neighbor_commitments: Optional pre-reveal commitments; when present, authenticate before decoding.
+            neighbor_nonces: Revealed per-sender nonces paired with neighbor_commitments.
+            round_idx: Communication round bound into each commitment.
+            require_commitment: Reject a payload if its commitment or nonce is missing.
 
         Returns:
             Tuple of ({neighbor_id: PeerPayload}, elapsed_sec).
@@ -659,23 +703,42 @@ class PeerNode:
         expected_len = vec_bytes * (2 if send_both_vectors else 1)
         payloads: dict[int, PeerPayload] = {}
         for j, wire_buf in received_wire.items():
-            if wire_buf.numel() != expected_len:
-                raise ValueError(f"Neighbor {j} sent {wire_buf.numel()} wire bytes, expected {expected_len}.")
-            q_post, rms_post = self._decode_one_vec(wire_buf[:vec_bytes], quant_cfg)
-            if bool(torch.isfinite(q_post).all().item()):
-                self._rx_shadow[j].add_(q_post)
-                post_j = self._rx_shadow[j].clone()
-                self._rx_last_delta[j] = q_post
-            else:
-                # Preserve _rx_shadow[j] on non-finite wire payloads so later valid rounds stay uncorrupted.
-                post_j = q_post
-            if send_both_vectors:
-                upd_j, rms_upd = self._decode_one_vec(wire_buf[vec_bytes : 2 * vec_bytes], quant_cfg)
-                self._rx_last_rms_err[j] = rms_upd
-            else:
-                upd_j = post_j
-                self._rx_last_rms_err[j] = rms_post
-            payloads[j] = PeerPayload(sender_id=j, post_model=post_j, update=upd_j)
+            if j in self._hard_banned_ids:
+                continue
+            if require_commitment or neighbor_commitments is not None:
+                if (
+                    neighbor_commitments is None
+                    or neighbor_nonces is None
+                    or j not in neighbor_commitments
+                    or j not in neighbor_nonces
+                    or not verify_payload_commitment(
+                        wire_buf, neighbor_nonces[j], neighbor_commitments[j], round_idx, j
+                    )
+                ):
+                    self._hard_banned_ids.add(j)
+                    self._hard_faults_pending.add(j)
+                    continue
+            try:
+                if wire_buf.numel() != expected_len:
+                    raise ValueError(f"Neighbor {j} sent {wire_buf.numel()} wire bytes, expected {expected_len}.")
+                q_post, rms_post = self._decode_one_vec(wire_buf[:vec_bytes], quant_cfg)
+                if send_both_vectors:
+                    upd_j, rms_upd = self._decode_one_vec(wire_buf[vec_bytes : 2 * vec_bytes], quant_cfg)
+                else:
+                    upd_j, rms_upd = None, rms_post
+                if not bool(torch.isfinite(q_post).all().item()) or (
+                    upd_j is not None and not bool(torch.isfinite(upd_j).all().item())
+                ):
+                    raise ValueError(f"Neighbor {j} sent a non-finite compressed payload.")
+            except (ValueError, RuntimeError, IndexError):
+                self._hard_banned_ids.add(j)
+                self._hard_faults_pending.add(j)
+                continue
+            self._rx_shadow[j].add_(q_post)
+            post_j = self._rx_shadow[j].clone()
+            self._rx_last_delta[j] = q_post
+            self._rx_last_rms_err[j] = rms_upd
+            payloads[j] = PeerPayload(sender_id=j, post_model=post_j, update=upd_j if upd_j is not None else post_j)
         sync_device(self.device)
         return payloads, time.perf_counter() - t0
 
@@ -696,6 +759,7 @@ class PeerNode:
         neighbor_commitments: dict[int, bytes] | None = None,
         neighbor_nonces: dict[int, bytes] | None = None,
         received_wire: dict[int, torch.Tensor] | None = None,
+        commitment_preverified: bool = False,
     ) -> tuple[AggregationResult | None, float]:
         """Verify and aggregate received neighbor payloads and update model_vec in-place.
 
@@ -714,6 +778,7 @@ class PeerNode:
             neighbor_commitments: Optional Stage 0 SHA-256 commitments keyed by neighbor ID.
             neighbor_nonces: Optional revealed Stage 0 nonces keyed by neighbor ID.
             received_wire: Optional raw compressed uint8 wire buffers checked against neighbor_commitments.
+            commitment_preverified: True when compressed bytes were authenticated before decompression.
 
         Returns:
             Tuple of (AggregationResult for benign peers or None for Byzantine peers, elapsed seconds).
@@ -724,19 +789,23 @@ class PeerNode:
         self._cached_prev_sketch = None
         cached_quarantined = self._last_quarantined_ids
         self._last_quarantined_ids = None
+        hard_fault_ids = self._hard_faults_pending
+        self._hard_faults_pending = set()
 
         if not self.is_byzantine:
             if step.val_grad is None:
                 raise RuntimeError(f"Benign peer {self.peer_id} is missing its validation gradient.")
             pulled_ids = [j for j in self.neighbors if j in received]
             refused_ids = set(peer_refused_ids or ())
-            screened_out_ids = {j for j in self.neighbors if j not in received and j not in refused_ids}
+            screened_out_ids = {
+                j for j in self.neighbors if j not in received and j not in refused_ids and j not in hard_fault_ids
+            }
             quarantined_ids = (
                 set(cached_quarantined[1])
                 if (cached_quarantined is not None and cached_quarantined[0] == round_idx)
                 else set()
             )
-            verify_rejected_ids: set[int] = set()
+            verify_rejected_ids: set[int] = set(hard_fault_ids)
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.verify and neighbor_sketches is not None:
                 use_analytical = (
                     quant_cfg is not None
@@ -760,9 +829,13 @@ class PeerNode:
                 for j in pulled_ids:
                     cand_vec = received[j].post_model if agg_cfg.trustgraph_delta_mode == "receiver" else received[j].update
                     # Stage 0 SHA-256 commitment check blocks post-reveal payload substitution.
-                    if sketch_cfg.commit_reveal and neighbor_commitments is not None and neighbor_nonces is not None:
-                        if j not in neighbor_commitments or j not in neighbor_nonces:
+                    if sketch_cfg.commit_reveal and not commitment_preverified:
+                        if (
+                            neighbor_commitments is None or neighbor_nonces is None
+                            or j not in neighbor_commitments or j not in neighbor_nonces
+                        ):
                             verify_rejected_ids.add(j)
+                            self._hard_banned_ids.add(j)
                             continue
                         commit_tensor = (
                             received_wire[j]
@@ -777,6 +850,7 @@ class PeerNode:
                             j,
                         ):
                             verify_rejected_ids.add(j)
+                            self._hard_banned_ids.add(j)
                             continue
 
                     q_bound = (
@@ -851,7 +925,7 @@ class PeerNode:
 
             if sketch_cfg is not None and sketch_cfg.enabled and sketch_cfg.quarantine_rounds > 0:
                 for j in self.neighbors:
-                    if j in quarantined_ids or j in refused_ids:
+                    if j in quarantined_ids or j in refused_ids or j in self._hard_banned_ids:
                         continue
                     if j in verify_rejected_ids:
                         self._enter_quarantine(j, round_idx, sketch_cfg.quarantine_rounds, escalate=True)
