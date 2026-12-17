@@ -47,15 +47,3 @@
     \item \textbf{Screening with quarantine} halves poisoning acceptance (\textbf{46.1\% to 23.5\%}), blocks sketch forgery (\textbf{46.1\% to 0.0\%}), and pushes savings to \textbf{89.9--91.0\%} at \textbf{2.34 s} per round.
   \end{itemize}
 \end{frame}
-
-\begin{frame}[t]{Compression baselines, hashing speed, and forgery defense}
-  \centering
-  \includegraphics[width=0.99\textwidth,height=0.51\textheight,keepaspectratio]{fig18-phase2-baselines-and-controls.pdf}
-  \vspace{4pt}
-  \footnotesize
-  \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Compression baselines (a).} Per-layer 4-bit matches INT8 at \textbf{1.83--1.88$\times$ less traffic} and beats equal-budget Top-$k$ by \textbf{0.66--0.79 pp}.
-    \item \textbf{Speed and forgery defense (b, c).} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} (\textbf{22--32 ms} on V100), and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
-  \end{itemize}
-  \takeaway{Stealthy ALIE can pass direction checks, yet norm clipping still holds accuracy at 90.8\%.}
-\end{frame}

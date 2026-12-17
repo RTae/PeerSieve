@@ -23,3 +23,15 @@
     \item \textbf{Step 3: Decode and carry error forward.} Both peers update a matching saved copy only on sent edges so skipped rounds stay bit-synced, carrying rounding error into the next round (\textbf{+1.2--1.7 pp}).
   \end{itemize}
 \end{frame}
+
+\begin{frame}[t,noframenumbering]{Appendix: Baselines, hashing speed, and forgery defense}
+  \centering
+  \includegraphics[width=0.99\textwidth,height=0.51\textheight,keepaspectratio]{fig18-phase2-baselines-and-controls.pdf}
+  \vspace{4pt}
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{4pt}
+    \item \textbf{Compression baselines (a).} Per-layer 4-bit matches INT8 at \textbf{1.83--1.88$\times$ less traffic} and beats equal-budget Top-$k$ by \textbf{0.66--0.79 pp}.
+    \item \textbf{Speed and forgery defense (b, c).} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} (\textbf{22--32 ms} on V100), and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
+  \end{itemize}
+  \takeaway{Stealthy ALIE can pass direction checks, yet norm clipping still holds accuracy at 90.8\%.}
+\end{frame}
