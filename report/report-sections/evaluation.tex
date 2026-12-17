@@ -39,8 +39,8 @@ We synchronize CUDA streams around every GPU stage and report 25-round medians f
 We start with our main end-to-end results on both testbeds. First, we measure physical 1~Gb/s Ethernet round latency, traffic savings, and accuracy recovery on two V100 servers. Next, we evaluate 20-peer convergence across six Byzantine attacks on eight A100 GPUs and compare per-layer 4-bit quantization against INT8 and Top-$k$ compression baselines.
 
 \begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig11-phase2-v100-quant-ethernet-speedup.pdf}
-  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet comparing unscreened FP32, FP32 screening labeled C1, and combined screening plus 4-bit compression labeled C1+C2. The bars plot the flat 4-bit timing sweep, while Table~\ref{tab:c2-v100-v2} lists the updated per-layer 4-bit timings of 2.32 to 2.64~s.}
+  \includegraphics[width=0.82\linewidth]{fig11-phase2-v100-quant-ethernet-speedup.pdf}
+  \captionof{figure}{Four-peer per-peer round time breakdown over 1~Gb/s Ethernet comparing unscreened FP32, FP32 screening labeled C1, and combined screening plus 4-bit compression labeled C1+C2. The bars plot the flat 4-bit timing sweep, while Table~\ref{tab:c2-v100-v2} lists the updated per-layer 4-bit timings of 2.32 to 2.64~s.}
   \label{fig:c2-v100-speedup}
 \end{inlinefigure}
 
@@ -86,34 +86,9 @@ Figure~\ref{fig:c2-v100-v2} also shows why per-layer 4-bit formatting and refere
   \label{fig:c2-octave-v2}
 \end{inlinefigure}
 
-Figure~\ref{fig:c2-octave-v2}a and Table~\ref{tab:c2-octave-v2} report 20-peer, three-seed accuracy across six attacks on eight A100 GPUs. Peak allocated GPU memory stays between 16.84 and 24.36~GiB with a median runtime of 311.0~s per run. Without attacks, full PeerSieve reaches $91.97 \pm 0.19\%$ per-peer accuracy at 40.35~MB/r, which matches unscreened FP32 at 91.95\% while cutting traffic by 86.05\%. Across label flipping, model poisoning, random noise, and sketch forgery, full PeerSieve holds per-peer accuracy between 90.48\% and 90.85\%, within 0.02 percentage points of FP32 screening. Consensus accuracy reaches 92.35\% to 92.57\% while wire traffic drops 6.0 to 6.5 times below FP32 screening, or 87.20\% to 90.91\% below unscreened FP32. Under model poisoning, the analytical $2\sigma$ rounding bound eliminates flat 4-bit's 7.7 false verification rejections per seed. That cuts Byzantine acceptance from 24.26\% to 20.09\% and lifts per-peer accuracy from 90.19\% to 90.85\%. Under stealthy ALIE updates at $z = 1.5$~\cite{baruch2019a}, attackers stay inside the honest cosine cone and pass at 94.89\% across all compression schemes. Receiver-norm clipping at $2r_i$ still stops divergence, holds per-peer accuracy at 90.82\% and consensus accuracy at 92.05\%, and saves 86.09\% of traffic.
+Figure~\ref{fig:c2-octave-v2}a summarizes 20-peer, three-seed accuracy across six attacks on eight A100 GPUs. Peak allocated GPU memory stays between 16.84 and 24.36~GiB with a median runtime of 311.0~s per run. Without attacks, full PeerSieve reaches $91.97 \pm 0.19\%$ per-peer accuracy at 40.35~MB/r, which matches unscreened FP32 at 91.95\% while cutting traffic by 86.05\%. Across label flipping, model poisoning, random noise, and sketch forgery, full PeerSieve holds per-peer accuracy between 90.48\% and 90.85\%, within 0.02 percentage points of FP32 screening. Consensus accuracy reaches 92.35\% to 92.57\% while wire traffic drops 6.0 to 6.5 times below FP32 screening, or 87.20\% to 90.91\% below unscreened FP32. Under model poisoning, the analytical $2\sigma$ rounding bound eliminates flat 4-bit's 7.7 false verification rejections per seed. That cuts Byzantine acceptance from 24.26\% to 20.09\% and lifts per-peer accuracy from 90.19\% to 90.85\%. Under stealthy ALIE updates at $z = 1.5$~\cite{baruch2019a}, attackers stay inside the honest cosine cone and pass at 94.89\% across all compression schemes. Receiver-norm clipping at $2r_i$ still stops divergence, holds per-peer accuracy at 90.82\% and consensus accuracy at 92.05\%, and saves 86.09\% of traffic. Table~\ref{tab:ablation-rx} in Section~\ref{sec:eval-ablation} reports the full 20-peer six-attack breakdown across all four system configurations on matched seeds.
 
 Figure~\ref{fig:c2-octave-v2}b and Table~\ref{tab:c2-baselines} compare per-layer 4-bit quantization against per-layer INT8 and equal-budget 7.03\% Top-$k$ sparsification under identical pre-transfer screening. Per-layer INT8 sends 11.88~MB per payload, or $3.76\times$ compression. Across no attack, model poisoning, and ALIE, per-layer 4-bit matches or beats INT8 accuracy while cutting traffic by 1.83 to 1.88 times, from 74.04, 50.12, and 70.43~MB/r down to 40.35, 26.68, and 38.21~MB/r. Matched-budget 7.03\% Top-$k$ uses the same 6.290~MB wire size as flat 4-bit yet drops 92.97\% of weights. That sparsity creates 64.5\% single-step relative $L_2$ distortion, 0.765 cosine alignment, and 1.000 relative BatchNorm error. Even after relaxing its verification floor to 0.80 to prevent benign lockouts, Top-$k$ still triggers 0.3 to 2.7 false rejections per seed and trails per-layer 4-bit by 0.66 to 0.79 percentage points across all three workloads.
-
-\begin{table}[htbp]
-  \caption{20-peer, three-seed 50k per-layer 4-bit results under receiver-anchored scoring (30\% Byzantine on attacks, zero crashes).}
-  \label{tab:c2-octave-v2}
-  \centering\scriptsize
-  \setlength{\tabcolsep}{2.4pt}
-  \begin{tabular}{@{}llrrrrrr@{}}
-    \toprule
-    Attack & Mode & Peer Acc (\%) & Cons. Acc (\%) & FPR (\%) & Byz. acc. (\%) & Recv (MB/r) & Saved (\%) \\
-    \midrule
-    No attack & 4-bit only & 91.95 $\pm$ 0.18 & 92.96 $\pm$ 0.25 & 7.63 $\pm$ 0.62 & 0.00 $\pm$ 0.00 & 40.89 & 85.86 \\
-    No attack & Full & 91.97 $\pm$ 0.19 & 92.96 $\pm$ 0.26 & 7.80 $\pm$ 0.81 & 0.00 $\pm$ 0.00 & 40.35 & 86.05 \\
-    Label flip & 4-bit only & 90.49 $\pm$ 0.84 & 92.62 $\pm$ 0.30 & 7.13 $\pm$ 0.82 & 70.61 $\pm$ 9.26 & 38.84 & 85.86 \\
-    Label flip & Full & 90.48 $\pm$ 0.80 & 92.57 $\pm$ 0.32 & 7.41 $\pm$ 0.44 & 68.43 $\pm$ 10.68 & 35.14 & 87.20 \\
-    Model poison & 4-bit only & 90.44 $\pm$ 0.67 & 91.78 $\pm$ 0.50 & 8.41 $\pm$ 0.71 & 46.15 $\pm$ 6.50 & 38.84 & 85.86 \\
-    Model poison & Full & 90.85 $\pm$ 0.50 & 92.35 $\pm$ 0.29 & 9.63 $\pm$ 0.18 & 20.09 $\pm$ 8.23 & 26.68 & 90.27 \\
-    Random noise & 4-bit only & 90.69 $\pm$ 0.82 & 92.46 $\pm$ 0.33 & 8.62 $\pm$ 0.67 & 0.00 $\pm$ 0.00 & 38.84 & 85.86 \\
-    Random noise & Full & 90.65 $\pm$ 0.82 & 92.49 $\pm$ 0.34 & 8.61 $\pm$ 0.34 & 0.00 $\pm$ 0.00 & 26.11 & 90.48 \\
-    Sketch forgery & 4-bit only & 90.44 $\pm$ 0.67 & 91.78 $\pm$ 0.50 & 8.41 $\pm$ 0.71 & 46.15 $\pm$ 6.50 & 38.84 & 85.86 \\
-    Sketch forgery & Full & 90.65 $\pm$ 0.82 & 92.49 $\pm$ 0.34 & 8.61 $\pm$ 0.34 & 0.00 $\pm$ 0.00 & 24.94 & 90.91 \\
-    ALIE ($z=1.5$) & 4-bit only & 90.78 $\pm$ 0.50 & 92.02 $\pm$ 0.37 & 8.67 $\pm$ 1.08 & 94.89 $\pm$ 2.15 & 38.84 & 85.86 \\
-    ALIE ($z=1.5$) & Full & 90.82 $\pm$ 0.50 & 92.05 $\pm$ 0.37 & 8.23 $\pm$ 1.02 & 94.89 $\pm$ 2.21 & 38.21 & 86.09 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
 
 \begin{table}[htbp]
   \caption{20-peer, three-seed compression baseline comparison under receiver-anchored scoring with pre-transfer screening enabled.}
