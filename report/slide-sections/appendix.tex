@@ -33,13 +33,13 @@
     \toprule
     \textbf{Attack} & \textbf{Type} & \textbf{Attacker behavior} & \textbf{PeerSieve result (20-peer)} \\
     \midrule
-    \textbf{Label flipping} & Data poisoning & Swaps classes 0 and 1 and trains locally for 2 epochs ($E_b = 2$). & Norm clipping holds \textbf{90.5\%} acc. with \textbf{87.2\%} less traffic. \\
+    \textbf{Label flipping} & Data poisoning & Swaps classes 0 and 1 and trains locally for 2 epochs ($E_b = 2$). & Norm clipping holds \textbf{90.5\%} accuracy with \textbf{87.2\%} less traffic. \\
     \rowcolor{pssoft!60}
     \textbf{Model poisoning} & Update reversal & Reverses and scales mean honest update by $-10\times$ ($\lambda = 10$). & Halves acceptance (\textbf{46.1\% to 23.5\%}), \textbf{89.9\%} less traffic. \\
-    \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise ($\sigma = 0.5$). & Blocked before download (\textbf{0.0\%} accpt.), \textbf{90.6\%} less traffic. \\
+    \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise ($\sigma = 0.5$). & Blocked before download (\textbf{0.0\%} accepted), \textbf{90.6\%} less traffic. \\
     \rowcolor{pssoft!60}
-    \textbf{Sketch forgery} & Protocol attack & Sends benign sketch with poisoned weights (naive or nullspace). & Commit-reveal catches \textbf{100\%} (\textbf{0.0\%} accpt.) and mutes peer. \\
-    \textbf{ALIE ($z = 1.5$)} & Stealthy poisoning & Shifts honest mean by $-1.5\sigma$ per weight inside honest cone. & Passes cosine checks, but $2r_i$ clipping holds \textbf{90.8\%} acc. \\
+    \textbf{Sketch forgery} & Protocol attack & Sends benign sketch with poisoned weights (naive or nullspace). & Commit-reveal catches \textbf{100\%} (\textbf{0.0\%} accepted) and mutes peer. \\
+    \textbf{ALIE ($z = 1.5$)} & Stealthy poisoning & Shifts honest mean by $-1.5\sigma$ per weight inside honest cone. & Passes cosine checks, but $2r_i$ clipping holds \textbf{90.8\%} accuracy. \\
     \bottomrule
   \end{tabularx}
   \takeaway{Evaluated with 30\% omniscient Byzantine peers in 20-peer CIFAR-10 and 25\% on the 4-peer V100 Ethernet cluster.}
