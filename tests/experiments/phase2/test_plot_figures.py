@@ -34,6 +34,7 @@ def test_phase2_plot_figures_cli_renders_wire_and_speedup_figures(tmp_path: Path
         "fig16-phase2-ablation-v100-ethernet",
         "fig17-phase2-ablation-20peer-50k",
         "fig18-phase2-baselines-and-controls",
+        "fig19-phase2-e2e-summary",
     ):
         assert (tmp_path / "figs" / f"{stem}.png").exists()
         assert (tmp_path / "figs" / f"{stem}.pdf").exists()

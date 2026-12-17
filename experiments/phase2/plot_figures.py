@@ -2122,20 +2122,20 @@ def plot_phase2_ablation_v100_ethernet(
     ax.set_xticks(x)
     ax.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.8)
     ax.set_ylabel("Median Per-Peer Round Time (seconds)")
-    ax.set_title("Matched 4-Peer 1 Gb/s Ethernet Round Time (Receiver-Anchored, 6 Attacks)", pad=10, fontweight="bold")
+    ax.set_title("Component Ablation: 4-Peer 1 Gb/s Ethernet Round Time (6 Attacks)", pad=10, fontweight="bold")
     ax.set_xlim(x[0] - 0.62, x[-1] + 0.68)
     ax.set_ylim(0, ymax)
     ax.legend(loc="upper center", ncol=3, fontsize=9.2, columnspacing=1.1, handletextpad=0.5)
 
     top = fs.header(
         fig,
-        "Matched 1 Gb/s Ethernet Round Time Across All Four Ablation Arms",
+        "Component Ablation: 1 Gb/s Ethernet Round Time Across Four Configurations",
         "2x Tesla V100-PCIE-16GB (4 peers, degree 3, 1 Gb/s Ethernet MTU 1500, ResNet-18, 25 rounds, seed 42, receiver-anchored)",
     )
     bot = fs.footnote(
         fig,
-        "Four bars per workload: FP32 Baseline, Pre-Transfer Screening, 4-Bit Compression, and Full PeerSieve (matched commit 456a1ff).",
-        "Full PeerSieve cuts round time by 31-36% on five workloads (2.34-2.50 s, 83-89% GPU compute) and cuts 25-round wall time by 23.1% on label flipping.",
+        "Four bars per workload: FP32 Baseline, Pre-Transfer Screening, 4-Bit Compression, and Full PeerSieve.",
+        "4-bit compression drives the main round-time drop; adding screening makes poisoning, noise, and forgery fastest (2.34 s).",
     )
     fig.subplots_adjust(left=0.068, right=0.985, top=top - 0.09, bottom=bot + 0.85 / 5.9)
     fs.save(fig, out_dir, "fig16-phase2-ablation-v100-ethernet")
@@ -2406,6 +2406,121 @@ def plot_phase2_baselines_and_controls(
     fs.save(fig, out_dir, "fig18-phase2-baselines-and-controls")
 
 
+def plot_phase2_e2e_summary(
+    ablation_v100_data: dict[str, object],
+    ablation_octave_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot end-to-end comparison of TrustGraph-DFL (FP32) vs. PeerSieve on V100 Ethernet and 20-peer A100 (Fig. 19).
+
+    Args:
+        ablation_v100_data: Parsed report/data/phase2_ablation_v100_2node.json dictionary.
+        ablation_octave_data: Parsed report/data/phase2_ablation_octave_50k_3seed.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    atk_specs = [
+        ("none", "No\nAttack"),
+        ("label_flip_all", "Label\nFlip"),
+        ("model_poison", "Model\nPoison"),
+        ("random_noise", "Random\nNoise"),
+        ("sketch_spoof", "Sketch\nForgery"),
+        ("alie", "ALIE"),
+    ]
+    rx_v100 = {
+        (str(r["attack"]), str(r["arm"])): r["metrics"]
+        for r in ablation_v100_data["runs"]
+        if str(r["anchor"]) == "receiver"
+    }
+    rx_oct: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for r in ablation_octave_data["runs"]:
+        if str(r["anchor"]) != "receiver":
+            continue
+        rx_oct.setdefault((str(r["attack"]), str(r["arm"])), []).append(r["metrics"])
+
+    fig, (ax_lat, ax_net) = plt.subplots(1, 2, figsize=(15.4, 5.8), gridspec_kw={"width_ratios": [1.05, 1.0]})
+    fs.light_grid(ax_lat, "y")
+    fs.light_grid(ax_net, "y")
+
+    x = np.arange(len(atk_specs), dtype=float)
+    bw = 0.34
+    off = 0.19
+
+    # Panel (a): 4-Peer 1 Gb/s Ethernet Round Time (TrustGraph-DFL FP32 vs PeerSieve)
+    b_c, b_tx, f_c, f_ov, f_tx = [], [], [], [], []
+    b_tot, f_tot = [], []
+    for atk, _ in atk_specs:
+        mb = rx_v100[(atk, "basic")]
+        mf = rx_v100[(atk, "full")]
+        rcb = mb["round_components_sec"]
+        rcf = mf["round_components_sec"]
+        b_c.append(float(rcb["train"]) + float(rcb["val"]) + float(rcb["agg"]))
+        b_tx.append(float(rcb["d2h"]) + float(rcb["tcp"]) + float(rcb["h2d"]))
+        f_c.append(float(rcf["train"]) + float(rcf["val"]) + float(rcf["agg"]))
+        f_ov.append(float(rcf["quant"]) + float(rcf["screen"]))
+        f_tx.append(float(rcf["d2h"]) + float(rcf["tcp"]) + float(rcf["h2d"]))
+        b_tot.append(float(mb["round_latency_sec"]))
+        f_tot.append(float(mf["round_latency_sec"]))
+
+    b_c_a, b_tx_a = np.array(b_c), np.array(b_tx)
+    f_c_a, f_ov_a, f_tx_a = np.array(f_c), np.array(f_ov), np.array(f_tx)
+    ax_lat.bar(x - off, b_c_a, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.4, label="GPU Compute", zorder=3)
+    ax_lat.bar(x - off, b_tx_a, bottom=b_c_a, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.4, label="Transfer: TrustGraph-DFL (FP32)", zorder=3)
+    ax_lat.bar(x + off, f_c_a, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.4, zorder=3)
+    ax_lat.bar(x + off, f_ov_a, bottom=f_c_a, width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.4, label="Screen + Quant Overhead", zorder=3)
+    ax_lat.bar(x + off, f_tx_a, bottom=f_c_a + f_ov_a, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.4, label="Transfer: PeerSieve", zorder=3)
+
+    for idx, (tb, tf) in enumerate(zip(b_tot, f_tot)):
+        diff = 100.0 * (tf - tb) / max(tb, 1e-9)
+        ax_lat.text(x[idx] - off, tb + 0.08, f"{tb:.2f}s", ha="center", va="bottom", fontsize=8.5, color=fs.INK)
+        ax_lat.text(x[idx] + off + 0.02, tf + 0.08, f"{tf:.2f}s\n({diff:+.0f}%)", ha="center", va="bottom", fontsize=8.3, fontweight="bold", color=fs.PALETTE["blue_main"])
+
+    ax_lat.set_xticks(x)
+    ax_lat.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.2)
+    ax_lat.set_ylabel("Median Per-Peer Round Time (seconds)")
+    ax_lat.set_title("(a) 4-Peer 1 Gb/s Ethernet Round Time", pad=10, fontweight="bold")
+    ax_lat.set_xlim(-0.55, len(atk_specs) - 0.45)
+    ax_lat.set_ylim(0, 5.25)
+    ax_lat.legend(loc="upper center", ncol=2, fontsize=8.5, columnspacing=1.0, handletextpad=0.4)
+
+    # Panel (b): 20-Peer 3-Seed Receive Traffic & Accuracy (TrustGraph-DFL FP32 vs PeerSieve)
+    bw_vals, fw_vals, ba_vals, fa_vals = [], [], [], []
+    for atk, _ in atk_specs:
+        ms_b = rx_oct[(atk, "basic")]
+        ms_f = rx_oct[(atk, "full")]
+        bw_vals.append(float(np.mean([float(m["wire_mb_per_peer_round"]) for m in ms_b])))
+        fw_vals.append(float(np.mean([float(m["wire_mb_per_peer_round"]) for m in ms_f])))
+        ba_vals.append(float(np.mean([float(m["final_acc_pct"]) for m in ms_b])))
+        fa_vals.append(float(np.mean([float(m["final_acc_pct"]) for m in ms_f])))
+
+    ax_net.bar(x - off, bw_vals, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.4, label="TrustGraph-DFL (FP32)", zorder=3)
+    ax_net.bar(x + off, fw_vals, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.4, label="PeerSieve", zorder=3)
+    for idx, (wb, wf, ab, af) in enumerate(zip(bw_vals, fw_vals, ba_vals, fa_vals)):
+        sav = 100.0 * (1.0 - wf / max(wb, 1e-9))
+        ax_net.text(x[idx] - off, wb + 5.5, f"{ab:.1f}%", ha="center", va="bottom", fontsize=8.3, color=fs.INK)
+        ax_net.text(x[idx] + off + 0.02, wf + 5.5, f"{af:.1f}%\n(-{sav:.0f}%)", ha="center", va="bottom", fontsize=8.2, fontweight="bold", color=fs.PALETTE["blue_main"])
+
+    ax_net.set_xticks(x)
+    ax_net.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.2)
+    ax_net.set_ylabel("Received Traffic / Peer / Round (MB)")
+    ax_net.set_title("(b) 20-Peer Traffic & Accuracy (3 Seeds)", pad=10, fontweight="bold")
+    ax_net.set_xlim(-0.55, len(atk_specs) - 0.45)
+    ax_net.set_ylim(0, 385.0)
+    ax_net.legend(loc="upper right", ncol=2, fontsize=8.6, columnspacing=1.0, handletextpad=0.4)
+
+    top = fs.header(
+        fig,
+        "End-to-End Performance: TrustGraph-DFL (FP32) vs. PeerSieve",
+        "4-peer V100 1 Gb/s Ethernet (panel a) and 20-peer 3-seed 50k CIFAR-10 A100 (panel b), receiver-anchored",
+    )
+    bot = fs.footnote(
+        fig,
+        "Panel (a): PeerSieve cuts V100 round time by 31-36% on five workloads (2.34-2.50 s, 83-89% GPU compute) and cuts 25-round wall time by 23.1% on label flip.",
+        "Panel (b): Numbers above bars show 3-seed per-peer accuracy; PeerSieve preserves FP32 accuracy while cutting traffic by 86.1-91.0%.",
+    )
+    fig.subplots_adjust(left=0.055, right=0.988, top=top - 0.09, bottom=bot + 0.90 / 5.8, wspace=0.18)
+    fs.save(fig, out_dir, "fig19-phase2-e2e-summary")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
@@ -2452,17 +2567,24 @@ def plot_cli(
     else:
         logger.info("Skipping fig15: {} not found.", data_octave_v2)
 
+    ablation_v100_data: dict[str, object] | None = None
     if data_ablation_v100.exists():
         ablation_v100_data = json.loads(data_ablation_v100.read_text(encoding="utf-8"))
         plot_phase2_ablation_v100_ethernet(ablation_v100_data, out_dir)
     else:
         logger.info("Skipping fig16: {} not found.", data_ablation_v100)
 
+    ablation_octave_data: dict[str, object] | None = None
     if data_ablation_octave.exists():
         ablation_octave_data = json.loads(data_ablation_octave.read_text(encoding="utf-8"))
         plot_phase2_ablation_20peer_50k(ablation_octave_data, out_dir)
     else:
         logger.info("Skipping fig17: {} not found.", data_ablation_octave)
+
+    if ablation_v100_data is not None and ablation_octave_data is not None:
+        plot_phase2_e2e_summary(ablation_v100_data, ablation_octave_data, out_dir)
+    else:
+        logger.info("Skipping fig19: ablation datasets not both present.")
 
     if v2_data is not None and octave_v2_data is not None:
         plot_phase2_baselines_and_controls(q_data, v2_data, octave_v2_data, out_dir)
