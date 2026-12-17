@@ -1,6 +1,6 @@
 \section{Introduction}
 
-\begin{frame}[t]{Context: Why decentralized learning needs protection}
+\begin{frame}[c]{Context: Why decentralized learning needs protection}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.38\textwidth}
       \footnotesize
@@ -19,35 +19,12 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}[t]{TrustGraph-DFL: local trust, local aggregation}
-  \small
-  \begin{center}
-    \[
-      s_{ij}=\cos\!\left(g_i^{\mathrm{val}},\Delta_j\right),
-      \qquad
-      w_{ij}\propto\operatorname{ReLU}(s_{ij})
-    \]
-  \end{center}
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.32\textwidth}
-      \textbf{1. Score}\\
-      \footnotesize Receiver $i$ compares each neighbor update with its own validation direction.
-    \end{column}
-    \begin{column}{0.32\textwidth}
-      \textbf{2. Filter}\\
-      \footnotesize Negative cosine scores get zero weight; positive scores are normalized.
-    \end{column}
-    \begin{column}{0.32\textwidth}
-      \textbf{3. Aggregate}\\
-      \footnotesize Mix trusted neighbors with the local model ($\alpha=0.5$).
-    \end{column}
-  \end{columns}
-  \vfill
+\begin{frame}[c]{TrustGraph-DFL: local trust, local aggregation}
   \centering
-  \footnotesize No coordinator and no extra trust-message exchange.
+  \includegraphics[width=0.96\textwidth,height=0.76\textheight,keepaspectratio]{trustgraph-dfl.png}
 \end{frame}
 
-\begin{frame}[t]{Reproduction: the literal setup and adapted benchmark}
+\begin{frame}[c]{Reproduction: the literal setup and adapted benchmark}
   \small
   \begin{itemize}\setlength{\itemsep}{5pt}
     \item Paper target: about \textbf{93\%} accuracy; 20 peers, 10k CIFAR-10 images, 2-convolution CNN, 200 rounds.
@@ -66,5 +43,8 @@
   \end{tabular}
   \vspace{6pt}
 
-  \parbox{0.9\textwidth}{\centering\scriptsize The stronger result uses a different model and data scale; it is an adapted benchmark, not an exact reproduction of the paper's CNN protocol.}
+  \vspace{4pt}
+  \begin{beamercolorbox}[wd=0.94\textwidth,sep=6pt,center,rounded=true]{contribution body}
+    \scriptsize For the main high-accuracy experiments, we use a pretrained ResNet-18 on all 50k images because the paper's CNN details are underspecified.
+  \end{beamercolorbox}
 \end{frame}
