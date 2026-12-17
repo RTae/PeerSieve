@@ -2001,12 +2001,15 @@ def plot_phase2_v2_octave_50k(
 def plot_phase2_ablation_v100_ethernet(
     ablation_v100_data: dict[str, object],
     out_dir: Path,
+    ablation_octave_data: dict[str, object] | None = None,
 ) -> None:
-    """Plot matched 4-peer 1 Gb/s Ethernet round time across all four 2x2 ablation arms (Fig. 16).
+    """Plot 2-panel component ablation: V100 Ethernet breakdown and 20-peer Byzantine acceptance (Fig. 16).
 
     Args:
         ablation_v100_data: Parsed report/data/phase2_ablation_v100_2node.json dictionary.
         out_dir: Output directory where PNG and header-free PDF are written.
+        ablation_octave_data: Optional parsed report/data/phase2_ablation_octave_50k_3seed.json dictionary
+            for Panel (b) Byzantine acceptance comparison (4-Bit Only vs. Full PeerSieve).
     """
     runs = ablation_v100_data["runs"]
     rx_map = {
@@ -2016,11 +2019,11 @@ def plot_phase2_ablation_v100_ethernet(
     }
 
     atk_specs = [
-        ("none", "No Attack"),
-        ("label_flip_all", "Label Flip"),
-        ("model_poison", "Model Poison"),
-        ("random_noise", "Random Noise"),
-        ("sketch_spoof", "Sketch Forgery"),
+        ("none", "No\nAttack"),
+        ("label_flip_all", "Label\nFlip"),
+        ("model_poison", "Model\nPoison"),
+        ("random_noise", "Random\nNoise"),
+        ("sketch_spoof", "Sketch\nForgery"),
         ("alie", "ALIE"),
     ]
     arm_specs = [
@@ -2030,61 +2033,81 @@ def plot_phase2_ablation_v100_ethernet(
         ("full", "Transfer: Full PeerSieve", fs.PALETTE["blue_main"]),
     ]
 
-    fig, ax = plt.subplots(1, 1, figsize=(12.6, 5.9))
-    fs.light_grid(ax, "y")
+    if ablation_octave_data is not None:
+        fig, (ax, ax_byz) = plt.subplots(1, 2, figsize=(17.6, 6.1), gridspec_kw={"width_ratios": [1.55, 0.95]})
+        fs.light_grid(ax, "y")
+        fs.light_grid(ax_byz, "y")
+    else:
+        fig, ax = plt.subplots(1, 1, figsize=(12.6, 6.0))
+        ax_byz = None
+        fs.light_grid(ax, "y")
 
     x = np.arange(len(atk_specs), dtype=float) * 1.15
     bw = 0.21
     offs = [-0.345, -0.115, +0.115, +0.345]
 
     totals_by_arm: dict[str, list[float]] = {arm: [] for arm, _, _ in arm_specs}
-    logger.info("Fig. 16 Matched 4-Peer V100 Receiver-Anchored Ablation Round Time (seconds)")
+    logger.info("Fig. 16 Component Ablation: 4-Peer V100 Receiver-Anchored Round Time (seconds)")
     for arm_idx, (arm, tx_label, tx_col) in enumerate(arm_specs):
-        comps, ovhs, txs = [], [], []
+        gpu_tv, aggs, ovhs, txs = [], [], [], []
         for atk, _ in atk_specs:
             m = rx_map[(atk, arm)]
             rc = m["round_components_sec"]
-            c = float(rc["train"]) + float(rc["val"]) + float(rc["agg"])
+            tv = float(rc["train"]) + float(rc["val"])
+            ag = float(rc["agg"])
             o = float(rc["quant"]) + float(rc["screen"])
             t = float(rc["d2h"]) + float(rc["tcp"]) + float(rc["h2d"])
-            comps.append(c)
+            gpu_tv.append(tv)
+            aggs.append(ag)
             ovhs.append(o)
             txs.append(t)
             totals_by_arm[arm].append(float(m["round_latency_sec"]))
-        c_arr = np.array(comps)
+        tv_arr = np.array(gpu_tv)
+        ag_arr = np.array(aggs)
         o_arr = np.array(ovhs)
         t_arr = np.array(txs)
         pos = x + offs[arm_idx]
         ax.bar(
             pos,
-            c_arr,
+            tv_arr,
             width=bw,
             color=fs.PALETTE["gray"],
             edgecolor="black",
-            linewidth=1.4,
-            label=("GPU Compute (+ Verify)" if arm_idx == 0 else None),
+            linewidth=1.3,
+            label=("GPU Train + Val" if arm_idx == 0 else None),
+            zorder=3,
+        )
+        ax.bar(
+            pos,
+            ag_arr,
+            bottom=tv_arr,
+            width=bw,
+            color=fs.PALETTE["highlight"],
+            edgecolor="black",
+            linewidth=1.1,
+            label=("SHA-256 Verify + Agg" if arm_idx == 1 else None),
             zorder=3,
         )
         if arm != "basic":
             ax.bar(
                 pos,
                 o_arr,
-                bottom=c_arr,
+                bottom=tv_arr + ag_arr,
                 width=bw,
                 color=fs.PALETTE["green_3"],
                 edgecolor="black",
-                linewidth=1.4,
-                label=("Screen + Quant Overhead" if arm_idx == 1 else None),
+                linewidth=1.2,
+                label=("Screen + Quant GPU" if arm_idx == 1 else None),
                 zorder=3,
             )
         ax.bar(
             pos,
             t_arr,
-            bottom=c_arr + o_arr,
+            bottom=tv_arr + ag_arr + o_arr,
             width=bw,
             color=tx_col,
             edgecolor="black",
-            linewidth=1.4,
+            linewidth=1.3,
             label=tx_label,
             zorder=3,
         )
@@ -2095,16 +2118,16 @@ def plot_phase2_ablation_v100_ethernet(
         t_q4 = totals_by_arm["q4"][idx]
         t_full = totals_by_arm["full"][idx]
         diff_pct = 100.0 * (t_full - t_base) / max(t_base, 1e-9)
-        ax.text(x[idx] + offs[0], t_base + 0.08, f"{t_base:.2f}s", ha="center", va="bottom", fontsize=8.4, color=fs.INK)
+        ax.text(x[idx] + offs[0], t_base + 0.08, f"{t_base:.2f}s", ha="center", va="bottom", fontsize=8.0, color=fs.INK)
         if atk == "label_flip_all":
-            ax.text(x[idx] + offs[1], t_scr + 0.08, f"{t_scr:.2f}s", ha="center", va="bottom", fontsize=8.1, color=fs.PALETTE["teal"], fontweight="bold")
+            ax.text(x[idx] + offs[1], t_scr + 0.08, f"{t_scr:.2f}s", ha="center", va="bottom", fontsize=7.9, color=fs.PALETTE["teal"], fontweight="bold")
         ax.text(
             x[idx] + offs[3] + 0.04,
             t_full + 0.08,
             f"{t_full:.2f}s\n({diff_pct:+.0f}%)",
             ha="center",
             va="bottom",
-            fontsize=8.2,
+            fontsize=7.9,
             fontweight="bold",
             color=fs.PALETTE["blue_main"],
         )
@@ -2118,26 +2141,87 @@ def plot_phase2_ablation_v100_ethernet(
             diff_pct,
         )
 
-    ymax = max(max(v) for v in totals_by_arm.values()) * 1.38
+    ax.annotate(
+        "2-epoch straggler wait\n(wall: 102.7s vs. 101.3s)",
+        xy=(x[1] + offs[3] + 0.04, totals_by_arm["full"][1] + 0.68),
+        xytext=(x[2] + 0.55, 4.95),
+        ha="center",
+        va="center",
+        fontsize=7.9,
+        color=fs.INK,
+        bbox={"boxstyle": "round,pad=0.28", "facecolor": "#F8F9FA", "edgecolor": fs.PALETTE["blue_main"], "linewidth": 1.0},
+        arrowprops={"arrowstyle": "->", "color": fs.PALETTE["blue_main"], "linewidth": 1.1, "connectionstyle": "arc3,rad=0.16"},
+        zorder=5,
+    )
+
+    ymax = max(max(v) for v in totals_by_arm.values()) * 1.44
     ax.set_xticks(x)
-    ax.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.8)
+    ax.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=9.8)
     ax.set_ylabel("Median Per-Peer Round Time (seconds)")
-    ax.set_title("Component Ablation: 4-Peer 1 Gb/s Ethernet Round Time (6 Attacks)", pad=10, fontweight="bold")
+    ax.set_title("(a) 4-Peer 1 Gb/s Ethernet Round Time (4 Configurations)" if ax_byz is not None else "Component Ablation: 4-Peer 1 Gb/s Ethernet Round Time (6 Attacks)", pad=10, fontweight="bold")
     ax.set_xlim(x[0] - 0.62, x[-1] + 0.68)
     ax.set_ylim(0, ymax)
-    ax.legend(loc="upper center", ncol=3, fontsize=9.2, columnspacing=1.1, handletextpad=0.5)
+    ax.legend(loc="upper center", ncol=4 if ax_byz is not None else 3, fontsize=8.0, columnspacing=0.8, handletextpad=0.4)
+
+    if ax_byz is not None and ablation_octave_data is not None:
+        oct_runs = ablation_octave_data["runs"]
+        byz_atks = [
+            ("label_flip_all", "Label\nFlip"),
+            ("model_poison", "Model\nPoison"),
+            ("random_noise", "Random\nNoise"),
+            ("sketch_spoof", "Sketch\nForgery"),
+            ("alie", "ALIE"),
+        ]
+        xb = np.arange(len(byz_atks), dtype=float)
+        bwb = 0.35
+        offb = 0.19
+        q4_byz, full_byz = [], []
+        for atk, _ in byz_atks:
+            q4_vals = [float(r["metrics"]["byz_accept_pct"]) for r in oct_runs if str(r["anchor"]) == "receiver" and str(r["attack"]) == atk and str(r["arm"]) == "q4"]
+            f_vals = [float(r["metrics"]["byz_accept_pct"]) for r in oct_runs if str(r["anchor"]) == "receiver" and str(r["attack"]) == atk and str(r["arm"]) == "full"]
+            q4_byz.append(float(np.mean(q4_vals)))
+            full_byz.append(float(np.mean(f_vals)))
+        ax_byz.bar(xb - offb, q4_byz, width=bwb, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.3, label="4-Bit Only", zorder=3)
+        ax_byz.bar(xb + offb, full_byz, width=bwb, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.3, label="Full PeerSieve (+ Screening)", zorder=3)
+        for idx, (atk, _) in enumerate(byz_atks):
+            vq, vf = q4_byz[idx], full_byz[idx]
+            ax_byz.text(xb[idx] - offb, vq + 1.8, f"{vq:.1f}%", ha="center", va="bottom", fontsize=7.8, color=fs.INK)
+            if atk in ("model_poison", "sketch_spoof"):
+                delta = vf - vq
+                ax_byz.text(
+                    xb[idx] + offb + 0.02,
+                    vf + 1.8,
+                    f"{vf:.1f}%\n({delta:.0f} pp)",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.8,
+                    fontweight="bold",
+                    color=fs.PALETTE["blue_main"],
+                )
+            else:
+                ax_byz.text(xb[idx] + offb, vf + 1.8, f"{vf:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=fs.PALETTE["blue_main"])
+        ax_byz.set_xticks(xb)
+        ax_byz.set_xticklabels([lbl for _, lbl in byz_atks], fontsize=9.8)
+        ax_byz.set_ylabel("Byzantine Acceptance (%)")
+        ax_byz.set_title("(b) Why Add Screening: 20-Peer Attacker Acceptance", pad=10, fontweight="bold")
+        ax_byz.set_xlim(-0.55, len(byz_atks) - 0.45)
+        ax_byz.set_ylim(0, 122.0)
+        ax_byz.legend(loc="upper left", ncol=1, fontsize=8.4)
 
     top = fs.header(
         fig,
-        "Component Ablation: 1 Gb/s Ethernet Round Time Across Four Configurations",
-        "2x Tesla V100-PCIE-16GB (4 peers, degree 3, 1 Gb/s Ethernet MTU 1500, ResNet-18, 25 rounds, seed 42, receiver-anchored)",
+        "Component Ablation: 1 Gb/s Ethernet Latency Breakdown and Byzantine Defense",
+        "4-peer V100 1 Gb/s Ethernet breakdown (panel a) and 20-peer 3-seed Byzantine acceptance (panel b), receiver-anchored",
     )
     bot = fs.footnote(
         fig,
-        "Four bars per workload: FP32 Baseline, Pre-Transfer Screening, 4-Bit Compression, and Full PeerSieve.",
-        "4-bit compression drives the main round-time drop; adding screening makes poisoning, noise, and forgery fastest (2.34 s).",
+        "Panel (a): Yellow SHA-256 band explains why FP32 screening alone slows down (+0.17-0.24 s); 4-bit cuts it >10x (0.01-0.02 s).",
+        "Panel (b): 4-bit alone leaves 46.2% poisoning and forgery acceptance; adding screening cuts them to 23.5% and 0.0%.",
     )
-    fig.subplots_adjust(left=0.068, right=0.985, top=top - 0.09, bottom=bot + 0.85 / 5.9)
+    if ax_byz is not None:
+        fig.subplots_adjust(left=0.048, right=0.988, top=top - 0.09, bottom=bot + 0.88 / 6.1, wspace=0.17)
+    else:
+        fig.subplots_adjust(left=0.068, right=0.985, top=top - 0.09, bottom=bot + 0.85 / 6.0)
     fs.save(fig, out_dir, "fig16-phase2-ablation-v100-ethernet")
 
 
@@ -2496,8 +2580,8 @@ def plot_phase2_e2e_summary(
     ax_net.bar(x + off, fw_vals, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.4, label="PeerSieve", zorder=3)
     for idx, (wb, wf, ab, af) in enumerate(zip(bw_vals, fw_vals, ba_vals, fa_vals)):
         sav = 100.0 * (1.0 - wf / max(wb, 1e-9))
-        ax_net.text(x[idx] - off, wb + 5.5, f"{ab:.1f}%", ha="center", va="bottom", fontsize=8.3, color=fs.INK)
-        ax_net.text(x[idx] + off + 0.02, wf + 5.5, f"{af:.1f}%\n(-{sav:.0f}%)", ha="center", va="bottom", fontsize=8.2, fontweight="bold", color=fs.PALETTE["blue_main"])
+        ax_net.text(x[idx] - off, wb + 5.5, f"{ab:.1f}% acc", ha="center", va="bottom", fontsize=7.5, color=fs.INK)
+        ax_net.text(x[idx] + off + 0.08, wf + 6.0, f"{af:.1f}% acc\n(-{sav:.0f}% BW)", ha="center", va="bottom", fontsize=7.1, fontweight="bold", color=fs.PALETTE["blue_main"])
 
     ax_net.set_xticks(x)
     ax_net.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.2)
@@ -2567,19 +2651,19 @@ def plot_cli(
     else:
         logger.info("Skipping fig15: {} not found.", data_octave_v2)
 
-    ablation_v100_data: dict[str, object] | None = None
-    if data_ablation_v100.exists():
-        ablation_v100_data = json.loads(data_ablation_v100.read_text(encoding="utf-8"))
-        plot_phase2_ablation_v100_ethernet(ablation_v100_data, out_dir)
-    else:
-        logger.info("Skipping fig16: {} not found.", data_ablation_v100)
-
     ablation_octave_data: dict[str, object] | None = None
     if data_ablation_octave.exists():
         ablation_octave_data = json.loads(data_ablation_octave.read_text(encoding="utf-8"))
         plot_phase2_ablation_20peer_50k(ablation_octave_data, out_dir)
     else:
         logger.info("Skipping fig17: {} not found.", data_ablation_octave)
+
+    ablation_v100_data: dict[str, object] | None = None
+    if data_ablation_v100.exists():
+        ablation_v100_data = json.loads(data_ablation_v100.read_text(encoding="utf-8"))
+        plot_phase2_ablation_v100_ethernet(ablation_v100_data, out_dir, ablation_octave_data)
+    else:
+        logger.info("Skipping fig16: {} not found.", data_ablation_v100)
 
     if ablation_v100_data is not None and ablation_octave_data is not None:
         plot_phase2_e2e_summary(ablation_v100_data, ablation_octave_data, out_dir)
