@@ -33,7 +33,7 @@
   \vspace{4pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Compress large layers, protect small ones.} Packing 21 Conv and linear layers into 4-bit blocks while keeping 41 BatchNorm and bias layers in FP32 cuts payloads from \textbf{44.73 MB to 6.32 MB} ($7.1\times$).
+    \item \textbf{Compress large layers, protect small ones.} Packing 21 Conv and linear layers into 4-bit blocks and keeping 41 BatchNorm and bias layers in FP32 cuts size from \textbf{44.73 MB to 6.32 MB} ($7.1\times$).
     \item \textbf{Match FP32 without flat 4-bit loss.} Separate per-layer scales keep tiny BatchNorm updates from rounding to zero (\textbf{+0.35--0.91 pp} over flat 4-bit) while cutting accepted traffic by \textbf{85.9\%}.
   \end{itemize}
 \end{frame}
