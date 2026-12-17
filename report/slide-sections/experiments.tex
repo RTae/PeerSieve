@@ -38,13 +38,13 @@
   \end{tabular}
 \begin{frame}[t]{End-to-end results: 1 Gb/s Ethernet and 20-peer CIFAR-10}
   \centering
-  \includegraphics[width=0.99\textwidth,height=0.54\textheight,keepaspectratio]{fig19-phase2-e2e-summary.pdf}
-  \vspace{3pt}
-  \footnotesize
+  \includegraphics[width=0.99\textwidth,height=0.53\textheight,keepaspectratio]{fig19-phase2-e2e-summary.pdf}
+  \vspace{2pt}
+  \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Traffic:} cuts 4-peer Ethernet traffic by \textbf{85.9--93.3\%} and 20-peer traffic by \textbf{86.1--91.0\%}.
-    \item \textbf{Round time:} \textbf{31.2--35.6\%} faster on 5/6 receiver-anchored runs (\textbf{2.34--2.50 s}, \textbf{83--89\%} GPU-bound); \textbf{47.3--53.1\%} faster sender-anchored; \textbf{-23.1\%} wall time on label flip.
-    \item \textbf{Accuracy:} matches FP32 (\textbf{91.98\%} clean; \textbf{90.47--90.84\%} under 30\% Byzantine peers across all 6 workloads, 0 crashes).
+    \item \textbf{Much less traffic.} Cuts 4-peer Ethernet traffic by \textbf{85.9--93.3\%} and 20-peer traffic by \textbf{86.1--91.0\%}.
+    \item \textbf{Faster rounds.} Cuts round time by \textbf{31.2--35.6\%} on five of six receiver-anchored runs (\textbf{2.34--2.50 s}, \textbf{83--89\%} GPU compute), \textbf{47.3--53.1\%} sender-anchored, and \textbf{23.1\%} wall time on label flipping.
+    \item \textbf{Same FP32 accuracy.} Reaches \textbf{91.98\%} clean and \textbf{90.47--90.84\%} under 30\% Byzantine peers across all six workloads with zero crashes.
   \end{itemize}
 \end{frame}
 
@@ -80,19 +80,19 @@
 
   \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{4-bit compression} gives the primary \textbf{85.9\%} traffic drop and cuts SHA-256 verification \textbf{$>10\times$}, making commit-reveal cheap.
-    \item \textbf{Screening + quarantine} halves model-poisoning acceptance (\textbf{46.2\% $\to$ 23.5\%}), blocks sketch forgery (\textbf{46.2\% $\to$ 0.0\%}, \textbf{12.5$\times$} fewer rejections), and makes attack rounds fastest (\textbf{2.34 s}).
+    \item \textbf{4-bit compression} supplies most of the traffic drop (\textbf{85.9\%}) and cuts SHA-256 verification over \textbf{$10\times$}, making commit-reveal cheap.
+    \item \textbf{Screening with quarantine} cuts model-poisoning acceptance in half (\textbf{46.2\% to 23.5\%}), blocks sketch forgery (\textbf{46.2\% to 0.0\%}, \textbf{12.5$\times$} fewer rejections), and makes attack rounds fastest (\textbf{2.34 s}).
   \end{itemize}
 \end{frame}
 
 \begin{frame}[t]{Compression baselines and known boundaries}
   \centering
-  \includegraphics[width=0.99\textwidth,height=0.52\textheight,keepaspectratio]{fig18-phase2-baselines-and-controls.pdf}
-  \vspace{4pt}
-  \footnotesize
+  \includegraphics[width=0.99\textwidth,height=0.51\textheight,keepaspectratio]{fig18-phase2-baselines-and-controls.pdf}
+  \vspace{3pt}
+  \scriptsize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{vs.\ INT8:} Per-layer 4-bit matches or beats INT8 accuracy at \textbf{1.83--1.88$\times$ less traffic}.
-    \item \textbf{vs.\ equal-budget Top-$k$ (7.03\%):} Per-layer 4-bit beats Top-$k$ by \textbf{0.66--0.79 pp} with zero false verification rejections.
-    \item \textbf{Honest limits:} Stealthy ALIE ($z=1.5$) passes cosine checks (\textbf{94.4\%}, bounded by $2r_i$ clipping to 90.8\%); fresh adaptive forgery against cryptographic nonces remains future work.
+    \item \textbf{Compared with INT8.} Per-layer 4-bit matches or beats INT8 accuracy while using \textbf{1.83--1.88$\times$ less traffic}.
+    \item \textbf{Compared with equal-budget Top-$k$ (7.03\%).} Per-layer 4-bit beats Top-$k$ by \textbf{0.66--0.79 pp} with zero false verification rejections.
+    \item \textbf{Known limits.} Stealthy ALIE stays inside the honest direction and passes \textbf{94.4\%} of checks, though norm clipping still holds accuracy at 90.8\%. Testing a fresh adaptive attacker against random nonces remains future work.
   \end{itemize}
 \end{frame}

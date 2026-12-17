@@ -70,9 +70,9 @@
   \vspace{2pt}
   \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Linear update sketch:} $S_t(\theta_j^{t+1/2}) - S_t(\theta_i^t) = S_t(\delta_{j\to i}^t)$ isolates the update; 5-row median + IQR gate ($\hat{c} > \tau - z\cdot\mathrm{IQR}$) filters before download.
-    \item \textbf{Verify and quarantine:} SHA-256 commit-reveal locks payloads before the hash seed; post-download verification and 10/20/40-round cooldown mute repeat attackers.
-    \item \textbf{Fast on GPU:} vectorized 32-bit avalanche hashing runs in \textbf{22--32 ms} on V100 (\textbf{2.9--4.1$\times$} faster than 64-bit modulo hashing).
+    \item \textbf{Score before download.} Subtracting the receiver's own base sketch isolates the neighbor's change, and the middle score across 5 rows cancels hash noise before any weights move.
+    \item \textbf{Stop fake sketches and repeat attackers.} Peers lock their model with a SHA-256 hash before learning the sketch seed, verify every download, and pause repeat offenders for 10, 20, or 40 rounds.
+    \item \textbf{Fast GPU hashing.} Our 32-bit GPU hash finishes in \textbf{22--32 ms} on a V100, which is \textbf{2.9--4.1$\times$} faster than 64-bit modulo hashing.
   \end{itemize}
 \end{frame}
 
@@ -82,8 +82,8 @@
   \vspace{2pt}
   \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Per-layer split:} 41 small BatchNorm/bias tensors stay exact FP32 (\textbf{+0.53\%} wire); 21 Conv/FC tensors pack into 64-weight 4-bit blocks (\textbf{6.32 MB}, \textbf{+0.35--0.91 pp} over flat 4-bit).
-    \item \textbf{Per-neighbor error feedback:} sender and receiver track the last reconstructed model so skipped or quarantined rounds stay bit-synchronized (\textbf{+1.2--1.7 pp} accuracy).
-    \item \textbf{Cheap integrity checks:} hashing 6.32 MB instead of 44.73 MB cuts CPU SHA-256 verification \textbf{$>10\times$} (\textbf{0.17--0.24 s $\to$ 0.01--0.02 s}).
+    \item \textbf{Protect small sensitive layers.} The 41 small BatchNorm and bias tensors stay exact FP32 (\textbf{+0.53\%} size), while 21 large layers pack into 4-bit blocks (\textbf{6.32 MB}, \textbf{+0.35--0.91 pp} over flat 4-bit).
+    \item \textbf{Carry rounding error forward.} Sender and receiver keep a matching copy of the last sent model, so skipped or paused rounds stay in sync (\textbf{+1.2--1.7 pp} accuracy).
+    \item \textbf{Cheaper integrity checks.} Hashing a 6.32 MB model instead of 44.73 MB makes CPU SHA-256 verification over \textbf{$10\times$ faster} (\textbf{0.17--0.24 s} down to \textbf{0.01--0.02 s}).
   \end{itemize}
 \end{frame}

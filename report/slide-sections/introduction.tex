@@ -5,9 +5,9 @@
     \begin{column}{0.38\textwidth}
       \footnotesize
       \begin{itemize}\setlength{\itemsep}{8pt}
-        \item \textbf{No central server:} peers train locally and exchange models directly over a peer graph.
-        \item \textbf{Byzantine peers:} malicious neighbors flip labels, scale/invert weights, or inject noise.
-        \item \textbf{Non-IID data:} honest updates naturally point in different directions, making filtering hard.
+        \item \textbf{No central server.} Peers train on their own data and share models directly with neighbors.
+        \item \textbf{Byzantine peers.} Malicious neighbors can flip labels, poison weights, or send random noise.
+        \item \textbf{Non-IID data.} Honest peers hold different data, so their updates naturally point in different directions.
       \end{itemize}
     \end{column}
     \begin{column}{0.60\textwidth}
@@ -15,7 +15,7 @@
       \includegraphics[width=\linewidth,height=0.68\textheight,keepaspectratio]{centralized_decentralized_FL_4.pdf}
     \end{column}
   \end{columns}
-  \takeaway{Goal: filter malicious neighbors without wasting limited network bandwidth.}
+  \takeaway{Goal: block harmful neighbors without wasting limited network bandwidth.}
 \end{frame}
 
 \begin{frame}[c]{TrustGraph-DFL: local trust, local aggregation}
@@ -48,42 +48,50 @@
   \end{beamercolorbox}
 \begin{frame}[t]{How TrustGraph-DFL protects peers}
   \centering
-  \includegraphics[width=0.95\textwidth,height=0.50\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
-  \vspace{-4pt}
+  \includegraphics[width=0.92\textwidth,height=0.45\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
+  \vspace{3pt}
 
-  \footnotesize
-  \[
-    s_{ij} = \cos\!\left(-\nabla F_i,\; \Delta_j\right),
-    \qquad
-    w_{ij} \propto \operatorname{ReLU}(s_{ij}),
-    \qquad
-    \theta_i^{t+1} = \alpha\,\theta_i^{t+1/2} + (1-\alpha)\sum_{j} \tilde{w}_{ij}\,\theta_j^{t+1/2}
-  \]
-  \vspace{-6pt}
-  \takeaway{Fully local defense: every peer scores neighbors against its own validation gradient, with no coordinator.}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.32\textwidth}
+      \scriptsize
+      \textbf{1. Train \& exchange}\\
+      Peers train on local data and send full FP32 weights to every neighbor.
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \scriptsize
+      \textbf{2. Score \& filter}\\
+      Each peer uses cosine similarity to check if a neighbor moves with its validation set, and ReLU drops any neighbor pointing the wrong way.
+    \end{column}
+    \begin{column}{0.32\textwidth}
+      \scriptsize
+      \textbf{3. Aggregate locally}\\
+      Trusted neighbors are weighted and blended with the peer's own model ($\alpha = 0.5$).
+    \end{column}
+  \end{columns}
+  \takeaway{No central server, but every neighbor's full 44.73 MB model crosses the wire before filtering.}
 \end{frame}
 
 \section{Motivation}
 
 \begin{frame}[t]{Baseline audit and non-IID false positives}
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.44\textwidth}
+    \begin{column}{0.45\textwidth}
       \scriptsize
       \textbf{What our CIFAR-10 audit exposed:}
-      \begin{itemize}\setlength{\itemsep}{4pt}
-        \item \textbf{Sign bug:} $+\nabla F_i$ points uphill; flipping to $-\nabla F_i$ restores positive alignment.
-        \item \textbf{Unbounded scale:} cosine ignores magnitude; clipping gradients ($10.0$) and updates ($2r_i$) stops all crashes.
-        \item \textbf{Adapted testbed:} 10k 2-conv CNN hits 54.8\% cons.; pretrained ResNet-18 (50k, 25 rounds) hits \textbf{91.95\% / 93.04\%}.
-        \item \textbf{FPR drift:} sender-anchored scoring drifts to \textbf{$\sim$40\% FPR}; receiver-anchored ($\theta_j^{t+1/2}-\theta_i^t$) + balanced validation cuts FPR to \textbf{7--9\%}.
+      \begin{itemize}\setlength{\itemsep}{2.5pt}
+        \item \textbf{Wrong gradient sign.} The paper uses the uphill gradient, so flipping to descent fixes honest alignment.
+        \item \textbf{Missing norm caps.} Cosine ignores update size, so clipping gradients and neighbor updates stops every crash.
+        \item \textbf{Adapted testbed.} The 10k CNN hit 54.8\% consensus, so we use pretrained ResNet-18 on 50k images (\textbf{91.95\% / 93.04\%}).
+        \item \textbf{High false positives.} Sender-anchored scoring rejects \textbf{$\sim$40\%} of honest peers. Comparing to the receiver's model on balanced validation drops FPR to \textbf{7--9\%}.
       \end{itemize}
     \end{column}
-    \begin{column}{0.54\textwidth}
+    \begin{column}{0.53\textwidth}
       \centering
       \vspace{4pt}
       \includegraphics[width=\linewidth,height=0.60\textheight,keepaspectratio]{fig4-fpr-rxdelta-50k.pdf}
     \end{column}
   \end{columns}
-  \takeaway{Receiver-anchored scoring halves baseline traffic (44.73 MB/edge) and brings FPR into the 3--9\% target.}
+  \takeaway{Receiver-anchored scoring cuts baseline traffic in half (44.73 MB) and keeps false positives in the 3--9\% target.}
 \end{frame}
 
 \begin{frame}[t]{Two real bottlenecks on 1 Gb/s Ethernet}
@@ -101,12 +109,12 @@
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psred}{\textbf{1. Wasted downloads:}} peers discard \textbf{34--52\%} of FP32 traffic (\textbf{17--32\%} of round time) after download.
+      \textcolor{psred}{\textbf{1. Wasted downloads.}} Peers throw away \textbf{34--52\%} of received FP32 models after download, wasting \textbf{17--32\%} of every round.
     \end{column}
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psred}{\textbf{2. Heavy accepted models:}} useful 44.73 MB FP32 models still take \textbf{0.95--2.06 s/round}, so screening alone is not enough.
+      \textcolor{psred}{\textbf{2. Large accepted models.}} Even useful 44.73 MB FP32 models take \textbf{0.95--2.06 s} per round, so screening alone cannot make training fast.
     \end{column}
   \end{columns}
-  \takeaway{Real 1 Gb/s Ethernet needs both early rejection before transfer and compression of accepted models.}
+  \takeaway{Fast training over 1 Gb/s Ethernet needs both early filtering before download and compression for accepted models.}
 \end{frame}
