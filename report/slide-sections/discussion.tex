@@ -1,13 +1,14 @@
-\section{Discussion}
+\section{Conclusion}
 
-\begin{frame}[c]{Takeaways}
-  \large
-  \begin{itemize}\setlength{\itemsep}{10pt}
-    \item \textbf{Find the waste:} TrustGraph filters only after full updates have crossed the network.
-    \item \textbf{Reduce it:} sketch screening and quarantine avoid rejected downloads; 4-bit error-feedback compression shrinks accepted messages.
-    \item \textbf{Keep the caveat:} ALIE often passes, the 10k CNN target remains unreproduced, and adaptive security with current nonces is not yet measured.
-  \end{itemize}
-  \vfill
-  \centering
-  \textbf{PeerSieve makes decentralized learning more bandwidth-efficient, not Byzantine-proof.}
+\begin{frame}[t]{Takeaways}
+  \footnotesize
+  \begin{enumerate}\setlength{\itemsep}{10pt}
+    \item \textbf{Why TrustGraph-DFL falls short on real networks:}
+      Post-transfer FP32 filtering discards \textbf{34--52\%} of four-peer traffic, while accepted 44.73 MB models keep 1 Gb/s Ethernet transfers taking up to \textbf{60.3\%} of round time.
+    \item \textbf{How PeerSieve fixes both bottlenecks:}
+      \textbf{Pre-transfer CountSketch screening} rejects bad neighbors on 0.33 MB sketches and mutes repeat attackers, while \textbf{per-layer 4-bit quantization} shrinks accepted models to 6.32 MB with error feedback.
+    \item \textbf{What we achieved:}
+      \textbf{85.9--93.3\%} less Ethernet traffic, \textbf{31.2--53.1\%} faster rounds (\textbf{83--89\%} GPU-bound), FP32-level 20-peer accuracy (\textbf{91.98\%} clean, \textbf{90.47--90.84\%} under 30\% Byzantine peers), and nearly half the traffic of INT8.
+  \end{enumerate}
+  \takeaway{Screen before downloading and compress what passes: both are needed to make DFL GPU-bound over 1 Gb/s Ethernet.}
 \end{frame}

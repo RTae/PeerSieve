@@ -1,7 +1,7 @@
 % !Mode:: "TeX:UTF-8"
 % !TEX program  = pdflatex
 
-\documentclass[aspectratio=169]{beamer}
+\documentclass[aspectratio=169,xcolor=table]{beamer}
 
 % Use thubeamer theme (English mode)
 \usetheme[en]{thubeamer}
@@ -28,19 +28,30 @@
 
 \usetikzlibrary{decorations.pathreplacing}
 \definecolor{thupurple}{RGB}{129,48,140}
+\definecolor{psblue}{HTML}{0F4D92}
+\definecolor{psred}{HTML}{B64342}
+\definecolor{pssoft}{HTML}{EDF4FC}
+\definecolor{pswarn}{HTML}{FDF2F2}
+
+\newcommand{\takeaway}[1]{%
+  \vfill
+  \begin{center}
+    \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\footnotesize\textcolor{psblue}{\textbf{#1}}}}
+  \end{center}
+}
 
 % Presentation details
-\title[PeerSieve]{\textbf{PeerSieve: Efficient and Robust Decentralized Learning}}
+\title[PeerSieve: Efficient and Robust Decentralized Learning]{\textbf{PeerSieve: Efficient and Robust Decentralized Learning}}
 \DeclareRobustCommand{\zhname}{\begin{CJK*}{UTF8}{gbsn}潘奕轩\end{CJK*}}
 \author[Natthanan Bhukan, Germain Dal]{Natthanan Bhukan (2025280434) \and Germain Dal (2025280175)}
-\subtitle{Screening and compression for Byzantine-resilient DFL}
-\institute[Tsinghua University]{Tsinghua University}
+\subtitle{Pre-Transfer CountSketch Screening and Per-Layer 4-Bit Quantization for TrustGraph-DFL}
+\institute[Tsinghua University]{Reliability System Project}
 \date{\small \vskip -20pt 17 December 2026}
 
 \hypersetup{
   pdftitle={PeerSieve: Efficient and Robust Decentralized Learning},
   pdfauthor={Natthanan Bhukan and Germain Dal},
-  pdfsubject={Reliable Systems Project Report}
+  pdfsubject={Reliable Systems Project Presentation}
 }
 
 \begin{document}
@@ -53,6 +64,7 @@
 
 %% ============================================================
 %% Sections (edit each file separately in slide-sections/)
+%% Narrative: TrustGraph-DFL -> Shortfalls -> PeerSieve -> Results
 %% ============================================================
 
 \input{slide-sections/introduction}
@@ -67,7 +79,7 @@
 \begin{frame}
   \begin{center}
     {\Huge\bfseries Thank you}
-    \vspace{1cm}
+    \vspace{0.9cm}
 
     {\Large Questions \& Discussion}
   \end{center}

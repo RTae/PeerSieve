@@ -1,22 +1,21 @@
-\section{Introduction}
+section{TrustGraph-DFL}
 
-\begin{frame}[c]{Context: Why decentralized learning needs protection}
+\begin{frame}[t]{Decentralized FL and the Byzantine threat}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.38\textwidth}
       \footnotesize
-      \begin{itemize}\setlength{\itemsep}{7pt}
-        \item \textbf{DFL:} peers train locally and exchange model updates directly.
-        \item No central server, but each peer must decide which neighbors to trust.
-        \item \textbf{Byzantine peers} can poison updates or send arbitrary noise.
+      \begin{itemize}\setlength{\itemsep}{8pt}
+        \item \textbf{No central server:} peers train locally and exchange models directly over a peer graph.
+        \item \textbf{Byzantine peers:} malicious neighbors flip labels, scale/invert weights, or inject noise.
+        \item \textbf{Non-IID data:} honest updates naturally point in different directions, making filtering hard.
       \end{itemize}
-      \vspace{5pt}
-      \textbf{Challenge:} reject harmful updates without wasting bandwidth or useful learning.
     \end{column}
     \begin{column}{0.60\textwidth}
       \centering
-      \includegraphics[width=\linewidth,height=0.70\textheight,keepaspectratio]{centralized_decentralized_FL_4.pdf}
+      \includegraphics[width=\linewidth,height=0.68\textheight,keepaspectratio]{centralized_decentralized_FL_4.pdf}
     \end{column}
   \end{columns}
+  \takeaway{Goal: filter malicious neighbors without wasting limited network bandwidth.}
 \end{frame}
 
 \begin{frame}[c]{TrustGraph-DFL: local trust, local aggregation}
@@ -47,4 +46,67 @@
   \begin{beamercolorbox}[wd=0.94\textwidth,sep=6pt,center,rounded=true]{contribution body}
     \scriptsize For the main high-accuracy experiments, we use a pretrained ResNet-18 on all 50k images because the paper's CNN details are underspecified.
   \end{beamercolorbox}
+\begin{frame}[t]{How TrustGraph-DFL protects peers}
+  \centering
+  \includegraphics[width=0.95\textwidth,height=0.50\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
+  \vspace{-4pt}
+
+  \footnotesize
+  \[
+    s_{ij} = \cos\!\left(-\nabla F_i,\; \Delta_j\right),
+    \qquad
+    w_{ij} \propto \operatorname{ReLU}(s_{ij}),
+    \qquad
+    \theta_i^{t+1} = \alpha\,\theta_i^{t+1/2} + (1-\alpha)\sum_{j} \tilde{w}_{ij}\,\theta_j^{t+1/2}
+  \]
+  \vspace{-6pt}
+  \takeaway{Fully local defense: every peer scores neighbors against its own validation gradient, with no coordinator.}
+\end{frame}
+
+\section{Shortfalls}
+
+\begin{frame}[t]{Shortfall 1: Baseline audit and non-IID false positives}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.44\textwidth}
+      \scriptsize
+      \textbf{What our CIFAR-10 audit exposed:}
+      \begin{itemize}\setlength{\itemsep}{4pt}
+        \item \textbf{Sign bug:} $+\nabla F_i$ points uphill; flipping to $-\nabla F_i$ restores positive alignment.
+        \item \textbf{Unbounded scale:} cosine ignores magnitude; clipping gradients ($10.0$) and updates ($2r_i$) stops all crashes.
+        \item \textbf{Adapted testbed:} 10k 2-conv CNN hits 54.8\% cons.; pretrained ResNet-18 (50k, 25 rounds) hits \textbf{91.95\% / 93.04\%}.
+        \item \textbf{FPR drift:} sender-anchored scoring drifts to \textbf{$\sim$40\% FPR}; receiver-anchored ($\theta_j^{t+1/2}-\theta_i^t$) + balanced validation cuts FPR to \textbf{7--9\%}.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.54\textwidth}
+      \centering
+      \vspace{4pt}
+      \includegraphics[width=\linewidth,height=0.60\textheight,keepaspectratio]{fig4-fpr-rxdelta-50k.pdf}
+    \end{column}
+  \end{columns}
+  \takeaway{Receiver-anchored scoring halves baseline traffic (44.73 MB/edge) and brings FPR into the 3--9\% target.}
+\end{frame}
+
+\begin{frame}[t]{Shortfall 2: Two real bottlenecks on 1 Gb/s Ethernet}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.49\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=0.51\textheight,keepaspectratio]{fig5-v100-bandwidth-waste.pdf}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=0.51\textheight,keepaspectratio]{fig6-v100-distributed-ethernet.pdf}
+    \end{column}
+  \end{columns}
+  \vspace{4pt}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.49\textwidth}
+      \footnotesize
+      \textcolor{psred}{\textbf{1. Wasted downloads:}} peers discard \textbf{34--52\%} of FP32 traffic (\textbf{17--32\%} of round time) after download.
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \footnotesize
+      \textcolor{psred}{\textbf{2. Heavy accepted models:}} useful 44.73 MB FP32 models still take \textbf{0.95--2.06 s/round}, so screening alone is not enough.
+    \end{column}
+  \end{columns}
+  \takeaway{Real 1 Gb/s Ethernet needs both early rejection before transfer and compression of accepted models.}
 \end{frame}

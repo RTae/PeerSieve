@@ -1,4 +1,4 @@
-\section{Experiments}
+\section{Results}
 
 \begin{frame}[c]{Ablation: residual error feedback matters}
   \small
@@ -36,13 +36,63 @@
     ALIE & 90.82 & 92.05 & 8.23 & 94.89 & 86.09 \\
     \bottomrule
   \end{tabular}
+\begin{frame}[t]{End-to-end results: 1 Gb/s Ethernet and 20-peer CIFAR-10}
+  \centering
+  \includegraphics[width=0.99\textwidth,height=0.54\textheight,keepaspectratio]{fig19-phase2-e2e-summary.pdf}
   \vspace{3pt}
-
-  \scriptsize Three-seed means; accuracy/FPR/acceptance in \%, traffic saved vs. unscreened FP32.
-  \vspace{8pt}
-
+  \footnotesize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item Full PeerSieve keeps benign accuracy near the FP32 baseline while saving 86--90\% of traffic.
-    \item Similar-to-benign attacks remain hard: ALIE is accepted 94.89\% of the time.
+    \item \textbf{Traffic:} cuts 4-peer Ethernet traffic by \textbf{85.9--93.3\%} and 20-peer traffic by \textbf{86.1--91.0\%}.
+    \item \textbf{Round time:} \textbf{31.2--35.6\%} faster on 5/6 receiver-anchored runs (\textbf{2.34--2.50 s}, \textbf{83--89\%} GPU-bound); \textbf{47.3--53.1\%} faster sender-anchored; \textbf{-23.1\%} wall time on label flip.
+    \item \textbf{Accuracy:} matches FP32 (\textbf{91.98\%} clean; \textbf{90.47--90.84\%} under 30\% Byzantine peers across all 6 workloads, 0 crashes).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[t]{Component ablation: why both parts are needed}
+  \centering
+  \scriptsize
+  \renewcommand{\arraystretch}{0.94}
+  \setlength{\tabcolsep}{4.0pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}llrrrrrr@{}}
+    \toprule
+    Attack & Configuration & Peer (\%) & Cons. (\%) & Byz. (\%) & MB/r & Saved (\%) & V100 Rnd / Wall (s) \\
+    \midrule
+    No attack & FP32 baseline & 91.95 & 93.04 & 0.00 & 289.2 & 0.0 & 3.68 / 154.0 \\
+    No attack & Screening only (FP32) & 91.97 & 93.03 & 0.00 & 273.4 & 5.4 & 3.98 / 125.9 \\
+    No attack & 4-bit only & 91.95 & 92.96 & 0.00 & 40.9 & 85.9 & 2.40 / 84.4 \\
+    \rowcolor{pssoft}
+    \textbf{No attack} & \textbf{Full PeerSieve} & \textbf{91.98} & \textbf{93.01} & \textbf{0.00} & \textbf{40.2} & \textbf{86.1} & \textbf{2.50 / 86.7} \\
+    \midrule
+    Model poison & FP32 baseline & 90.37 & 91.75 & 46.11 & 274.8 & 0.0 & 3.63 / 114.0 \\
+    Model poison & Screening only (FP32) & 90.86 & 92.20 & 24.50 & 186.8 & 31.9 & 3.90 / 116.2 \\
+    Model poison & 4-bit only & 90.44 & 91.78 & 46.15 & 38.8 & 85.9 & 2.37 / 82.4 \\
+    \rowcolor{pssoft}
+    \textbf{Model poison} & \textbf{Full PeerSieve} & \textbf{90.84} & \textbf{92.26} & \textbf{23.46} & \textbf{27.8} & \textbf{89.9} & \textbf{2.34 / 81.7} \\
+    \midrule
+    Sketch forgery & FP32 baseline & 90.37 & 91.75 & 46.11 & 274.8 & 0.0 & 3.64 / 113.7 \\
+    Sketch forgery & 4-bit only & 90.44 & 91.78 & 46.15 & 38.8 & 85.9 & 2.37 / 82.8 \\
+    \rowcolor{pssoft}
+    \textbf{Sketch forgery} & \textbf{Full PeerSieve} & \textbf{90.64} & \textbf{92.50} & \textbf{0.00} & \textbf{24.7} & \textbf{91.0} & \textbf{2.34 / 82.4} \\
+    \bottomrule
+  \end{tabular}}
+  \vspace{4pt}
+
+  \scriptsize
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item \textbf{4-bit compression} gives the primary \textbf{85.9\%} traffic drop and cuts SHA-256 verification \textbf{$>10\times$}, making commit-reveal cheap.
+    \item \textbf{Screening + quarantine} halves model-poisoning acceptance (\textbf{46.2\% $\to$ 23.5\%}), blocks sketch forgery (\textbf{46.2\% $\to$ 0.0\%}, \textbf{12.5$\times$} fewer rejections), and makes attack rounds fastest (\textbf{2.34 s}).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[t]{Compression baselines and known boundaries}
+  \centering
+  \includegraphics[width=0.99\textwidth,height=0.52\textheight,keepaspectratio]{fig18-phase2-baselines-and-controls.pdf}
+  \vspace{4pt}
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{4pt}
+    \item \textbf{vs.\ INT8:} Per-layer 4-bit matches or beats INT8 accuracy at \textbf{1.83--1.88$\times$ less traffic}.
+    \item \textbf{vs.\ equal-budget Top-$k$ (7.03\%):} Per-layer 4-bit beats Top-$k$ by \textbf{0.66--0.79 pp} with zero false verification rejections.
+    \item \textbf{Honest limits:} Stealthy ALIE ($z=1.5$) passes cosine checks (\textbf{94.4\%}, bounded by $2r_i$ clipping to 90.8\%); fresh adaptive forgery against cryptographic nonces remains future work.
   \end{itemize}
 \end{frame}

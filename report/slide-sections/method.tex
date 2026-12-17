@@ -1,4 +1,4 @@
-\section{Method}
+\section{PeerSieve}
 
 \begin{frame}[c]{Motivation: score-after-download wastes the network}
   \small
@@ -25,9 +25,6 @@
       \end{itemize}
     \end{column}
   \end{columns}
-  \vfill
-  \centering
-  \textbf{Goal: decide what to fetch before moving the full model.}
 \end{frame}
 
 \begin{frame}[c]{PeerSieve: screen first, then compress}
@@ -69,5 +66,24 @@
   \end{columns}
   \vfill
   \centering
-  \textbf{Reject before download; make useful updates smaller.}
+  \includegraphics[width=0.96\textwidth,height=0.49\textheight,keepaspectratio]{fig-design-c1-sketch-gen-frame.png}
+  \vspace{2pt}
+  \scriptsize
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item \textbf{Linear update sketch:} $S_t(\theta_j^{t+1/2}) - S_t(\theta_i^t) = S_t(\delta_{j\to i}^t)$ isolates the update; 5-row median + IQR gate ($\hat{c} > \tau - z\cdot\mathrm{IQR}$) filters before download.
+    \item \textbf{Verify and quarantine:} SHA-256 commit-reveal locks payloads before the hash seed; post-download verification and 10/20/40-round cooldown mute repeat attackers.
+    \item \textbf{Fast on GPU:} vectorized 32-bit avalanche hashing runs in \textbf{22--32 ms} on V100 (\textbf{2.9--4.1$\times$} faster than 64-bit modulo hashing).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[t]{Part 2: Per-layer 4-bit block quantization}
+  \centering
+  \includegraphics[width=0.96\textwidth,height=0.49\textheight,keepaspectratio]{fig-design-c2-quant-steps-frame.png}
+  \vspace{2pt}
+  \scriptsize
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item \textbf{Per-layer split:} 41 small BatchNorm/bias tensors stay exact FP32 (\textbf{+0.53\%} wire); 21 Conv/FC tensors pack into 64-weight 4-bit blocks (\textbf{6.32 MB}, \textbf{+0.35--0.91 pp} over flat 4-bit).
+    \item \textbf{Per-neighbor error feedback:} sender and receiver track the last reconstructed model so skipped or quarantined rounds stay bit-synchronized (\textbf{+1.2--1.7 pp} accuracy).
+    \item \textbf{Cheap integrity checks:} hashing 6.32 MB instead of 44.73 MB cuts CPU SHA-256 verification \textbf{$>10\times$} (\textbf{0.17--0.24 s $\to$ 0.01--0.02 s}).
+  \end{itemize}
 \end{frame}
