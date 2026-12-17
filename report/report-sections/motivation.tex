@@ -12,7 +12,7 @@ Reproducing the paper's 2-convolution CNN on 10,000 CIFAR-10 images across 20 pe
 
 \begin{inlinefigure}
   \includegraphics[width=0.95\linewidth]{fig1-attacks-50k.pdf}
-  \captionof{figure}{Stabilized TrustGraph-DFL attack resilience on 50k CIFAR-10 ResNet-18 across 20 peers, Random ER $p=0.3$, 30\% Byzantine peers, and 3 seeds.}
+  \captionof{figure}{Stabilized TrustGraph-DFL attack resilience on 50k CIFAR-10 ResNet-18 across 20 peers, random Erd\H{o}s--R\'enyi graphs ($p=0.3$), 30\% Byzantine peers, and 3 seeds.}
   \label{fig:repro-attacks}
 \end{inlinefigure}
 
@@ -32,7 +32,7 @@ Figure~\ref{fig:repro-topo} checks sensitivity to graph topology and higher atta
   \label{fig:repro-ablation}
 \end{inlinefigure}
 
-Figure~\ref{fig:repro-ablation}a confirms that both ReLU zeroing and cosine scoring are required under 30\% model poisoning. Removing ReLU or switching to Euclidean distance lets 100\% of poisoned updates pass and drops consensus accuracy by 35.9 and 9.0 percentage points. However, Figure~\ref{fig:repro-ablation}b exposes a fourth baseline issue under default sender-anchored scoring, where peers evaluate each neighbor's own update $\theta_j^{t+1/2} - \theta_j^t$. Benign FPR begins at 0\% in round~1 when all peers share one starting checkpoint, then climbs to 38.8\%--43.9\% as non-IID local models drift apart.
+Figure~\ref{fig:repro-ablation}a confirms that both ReLU zeroing and cosine scoring are required under 30\% model poisoning. Removing ReLU or switching to Euclidean distance lets 100\% of poisoned updates pass and drops consensus accuracy by 35.9 and 9.0 percentage points. However, Figure~\ref{fig:repro-ablation}b exposes a fourth baseline issue under default sender-anchored scoring, where peers evaluate each neighbor's own update $\theta_j^{t+1/2} - \theta_j^t$. Per-round benign FPR begins at 0\% in round~1 when all peers share one starting checkpoint and climbs near 50\% by round~25 as non-IID local models drift apart. Across all 25 rounds, cumulative benign FPR reaches 38.8\%--43.9\%.
 
 \begin{inlinefigure}
   \includegraphics[width=0.95\linewidth]{fig4-fpr-rxdelta-50k.pdf}
@@ -40,7 +40,7 @@ Figure~\ref{fig:repro-ablation}a confirms that both ReLU zeroing and cosine scor
   \label{fig:repro-rxdelta}
 \end{inlinefigure}
 
-Figure~\ref{fig:repro-rxdelta} shows that receiver-anchored scoring fixes this drift. Instead of scoring a neighbor's local update, each receiver evaluates the neighbor's new weights relative to its own checkpoint $\theta_j^{t+1/2} - \theta_i^t$ on a balanced validation split of 250 stratified images per peer. At $\tau = 0.003$, benign FPR falls from roughly 40\% to 7.4\%--9.5\%, and drops to 6.47\%--6.82\% under 50\% Byzantine peers. Both figures lie inside the paper's 3\%--9\% target range. By contrast, keeping an unbalanced 10\% local validation split leaves benign FPR high at 36.9\%--39.2\%. Table~\ref{tab:repro-summary} summarizes all reproduction measurements alongside the targets reported in TrustGraph-DFL~\cite{trustgraph2026}.
+Figure~\ref{fig:repro-rxdelta} shows that receiver-anchored scoring fixes this drift. Instead of scoring a neighbor's local update, each receiver evaluates the neighbor's new weights relative to its own checkpoint $\theta_j^{t+1/2} - \theta_i^t$ on a balanced validation split of 250 stratified images per peer. At $\tau = 0.003$, cumulative benign FPR falls from roughly 40\% to 7.4\%--9.5\%, and drops to 6.47\%--6.82\% under 50\% Byzantine peers. Those rates align closely with the paper's 3\%--9\% target range. By contrast, keeping an unbalanced 10\% local validation split leaves benign FPR high at 36.9\%--39.2\%. Table~\ref{tab:repro-summary} summarizes all reproduction measurements alongside the targets reported in TrustGraph-DFL~\cite{trustgraph2026}.
 
 \begin{table}[htbp]
   \caption{TrustGraph-DFL reproduction summary on 50k ResNet-18 (3 seeds for sender-anchored, seed 42 for receiver-anchored) against reported paper targets~\cite{trustgraph2026}.}
@@ -83,7 +83,7 @@ Figure~\ref{fig:motiv-waste} shows that post-transfer filtering wastes a large s
   \label{fig:motiv-eth}
 \end{inlinefigure}
 
-Figure~\ref{fig:motiv-eth} and Table~\ref{tab:motiv-v100} show how those wasted transfers directly inflate round latency, and why uncompressed accepted transfers still saturate the link. Local GPU compute takes 2.06 to 2.10~s per round and PCIe copies stay under 1\% at 0.025 to 0.051~s, whereas 1~Gb/s Ethernet transfers take 3.13~s in sender-anchored mode and 1.57~s in receiver-anchored mode, or 60\% and 43.2\% of every round. Splitting transfer time into useful and discarded shares makes the latency cost clear. Wasted transfers alone burn 1.075 to 1.643~s per round in sender-anchored mode, or 20.6\% to 31.6\% of total round time, and still burn 0.620~s, or 17.1\% of every round, in receiver-anchored mode. Yet removing every rejected byte would not eliminate the network bottleneck. Useful FP32 transfers alone still take 0.947~s per round in receiver-anchored mode and 1.490 to 2.057~s in sender-anchored mode. That matters for system design because screening alone cannot make training GPU-bound. Making decentralized training compute-bound over 1~Gb/s links requires both stopping wasted transfers early and compressing the accepted models that remain.
+Figure~\ref{fig:motiv-eth} and Table~\ref{tab:motiv-v100} show how those wasted transfers directly inflate round latency, and why uncompressed accepted transfers still saturate the link. Local GPU compute takes 2.06 to 2.10~s per round and PCIe copies stay under 1\% at 0.025 to 0.051~s, whereas 1~Gb/s Ethernet TCP alone takes 3.08~s in sender-anchored mode and 1.54~s in receiver-anchored mode. Including PCIe copies, total transfer time reaches 3.13~s and 1.57~s, or 60\% and 43.2\% of every round. Splitting transfer time into useful and discarded shares makes the latency cost clear. Wasted transfers alone burn 1.075 to 1.643~s per round in sender-anchored mode, or 20.6\% to 31.6\% of total round time, and still burn 0.620~s, or 17.1\% of every round, in receiver-anchored mode. Yet removing every rejected byte would not eliminate the network bottleneck. Useful FP32 transfers alone still take 0.947~s per round in receiver-anchored mode and 1.490 to 2.057~s in sender-anchored mode. That matters for system design because screening alone cannot make training GPU-bound. Making decentralized training compute-bound over 1~Gb/s links requires both stopping wasted transfers early and compressing the accepted models that remain.
 
 \begin{table}[htbp]
   \caption{Unscreened four-peer FP32 TrustGraph-DFL network waste and 1~Gb/s Ethernet round-time breakdown on two V100 servers (25 rounds, seed 42, zero crashes). Transfer time includes TCP plus PCIe copies (0.025--0.051~s), and GPU plus Useful Tx plus Wasted Tx equals Round.}
