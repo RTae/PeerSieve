@@ -1,17 +1,17 @@
 \section{Evaluation}
 
-\begin{frame}[t]{End-to-end results: 1 Gb/s Ethernet and 20-peer CIFAR-10}
+\begin{frame}[t]{End-to-end results on 1 Gb/s Ethernet and 20-peer CIFAR-10}
   \centering
   \includegraphics[width=0.99\textwidth,height=0.56\textheight,keepaspectratio]{fig19-phase2-e2e-summary.pdf}
   \vspace{4pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Faster 1 Gb/s Ethernet rounds (left).} PeerSieve cuts round time by \textbf{31--36\%} on five of six workloads (\textbf{2.34--2.50 s}, \textbf{83--89\%} GPU compute) and trims label-flipping wall time by \textbf{23.1\%}.
-    \item \textbf{Much less traffic at FP32 accuracy (right).} Across 20 peers, PeerSieve cuts traffic by \textbf{86--91\%} while matching FP32 accuracy (\textbf{92.0\%} clean, \textbf{90.5--90.8\%} under attacks).
+    \item \textbf{Faster 1 Gb/s Ethernet rounds, left.} PeerSieve cuts round time by \textbf{31--36\%} to \textbf{2.34--2.50 s} on five of six workloads, where GPU compute takes \textbf{83--89\%}. Label-flipping wall time drops \textbf{23.1\%}.
+    \item \textbf{Lower traffic at FP32 accuracy, right.} Across 20 peers, PeerSieve cuts traffic by \textbf{86--91\%}. Accuracy stays at \textbf{92.0\%} clean and \textbf{90.5--90.8\%} under 30\% Byzantine attacks.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[t]{Component ablation: why both parts are needed}
+\begin{frame}[t]{Component ablation shows why both parts matter}
   \centering
   \scriptsize
   \renewcommand{\arraystretch}{0.94}
@@ -43,7 +43,7 @@
 
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{4-bit compression} drives most of the traffic cut (\textbf{85.9\%}) and drops clean round time from \textbf{3.68 s to 2.40 s} at FP32 accuracy.
-    \item \textbf{Screening with quarantine} halves poisoning acceptance (\textbf{46.1\% to 23.5\%}), blocks sketch forgery (\textbf{46.1\% to 0.0\%}), and pushes savings to \textbf{89.9--91.0\%} at \textbf{2.34 s} per round.
+    \item \textbf{4-bit compression} provides most of the \textbf{85.9\%} traffic cut and lowers clean round time from \textbf{3.68 s to 2.40 s} at FP32 accuracy.
+    \item \textbf{Screening with quarantine} cuts model-poisoning acceptance from \textbf{46.1\% to 23.5\%} and sketch forgery to \textbf{0.0\%}. Traffic savings reach \textbf{89.9--91.0\%} at \textbf{2.34 s} per round.
   \end{itemize}
 \end{frame}

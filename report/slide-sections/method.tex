@@ -1,17 +1,17 @@
 \section{Method}
 
-\begin{frame}[t]{PeerSieve: Screen early, then compress}
+\begin{frame}[t]{PeerSieve screens early, then compresses}
   \centering
   \includegraphics[width=0.97\textwidth,height=0.64\textheight,keepaspectratio]{fig-design-high-level-frame.png}
   \vspace{4pt}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psblue}{\textbf{1. Pre-transfer screening.}} Peers first exchange a tiny \textbf{0.33 MB} CountSketch ($136\times$ smaller) and skip neighbors that fail the check.
+      \textcolor{psblue}{\textbf{1. Pre-transfer screening.}} Peers exchange a \textbf{0.33 MB} CountSketch, $136\times$ smaller than FP32, and skip neighbors that fail the check.
     \end{column}
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psblue}{\textbf{2. Per-layer 4-bit compression.}} Accepted models shrink from \textbf{44.73 MB to 6.32 MB} ($7.1\times$ smaller) without hurting accuracy.
+      \textcolor{psblue}{\textbf{2. Per-layer 4-bit compression.}} PeerSieve compresses accepted models from \textbf{44.73 MB to 6.32 MB}, a $7.1\times$ cut at FP32 accuracy.
     \end{column}
   \end{columns}
 \end{frame}
@@ -22,8 +22,8 @@
   \vspace{4pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Filter before downloading.} TrustGraph-DFL pulls full \textbf{44.73 MB} models first. PeerSieve screens a \textbf{0.33 MB} sketch ($136\times$ smaller) before transfer, cutting roughly \textbf{99\%} of rejected traffic.
-    \item \textbf{Skip rejected weights and mute attackers.} Passing peers send models verified against their sketch, while rejected peers send \textbf{0 B} and repeat attackers pause for 10, 20, or 40 rounds.
+    \item \textbf{Filter before downloading.} TrustGraph-DFL downloads full \textbf{44.73 MB} models first. PeerSieve screens a \textbf{0.33 MB} sketch before transfer and cuts about \textbf{99\%} of rejected traffic.
+    \item \textbf{Skip rejected weights and mute attackers.} Passing peers send weights that receivers verify against the sketch. Rejected peers send \textbf{0 B}, and receivers mute repeat attackers for 10, 20, or 40 rounds.
   \end{itemize}
 \end{frame}
 
@@ -33,7 +33,7 @@
   \vspace{4pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Compress large layers, protect small ones.} Packing 21 Conv and linear layers into 4-bit blocks and keeping 41 BatchNorm and bias layers in FP32 cuts size from \textbf{44.73 MB to 6.32 MB} ($7.1\times$).
-    \item \textbf{Match FP32 without flat 4-bit loss.} Separate per-layer scales keep tiny BatchNorm updates from rounding to zero (\textbf{+0.35--0.91 pp} over flat 4-bit) while cutting accepted traffic by \textbf{85.9\%}.
+    \item \textbf{Compress large layers, protect small ones.} PeerSieve packs 21 Conv and linear layers into 4-bit blocks and keeps 41 BatchNorm and bias layers in FP32. Model size drops $7.1\times$ from \textbf{44.73 MB to 6.32 MB}.
+    \item \textbf{Match FP32 without flat 4-bit loss.} Separate per-layer scales stop BatchNorm updates from rounding to zero. That gains \textbf{0.35--0.91 pp} over flat 4-bit and cuts accepted traffic by \textbf{85.9\%}.
   \end{itemize}
 \end{frame}

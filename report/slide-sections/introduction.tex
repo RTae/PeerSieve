@@ -7,7 +7,7 @@
       \begin{itemize}\setlength{\itemsep}{8pt}
         \item \textbf{No central server.} Peers train on their own data and share models directly with neighbors.
         \item \textbf{Byzantine peers.} Malicious neighbors can flip labels, poison weights, or send random noise.
-        \item \textbf{Non-IID data.} Honest peers hold different data, so their updates naturally point in different directions.
+        \item \textbf{Non-IID data.} Honest peers hold different data, so their updates point in different directions.
       \end{itemize}
     \end{column}
     \begin{column}{0.60\textwidth}
@@ -29,18 +29,18 @@
       \textbf{1. Train \& exchange}\\
       Peers train locally and send full FP32 weights to every neighbor.
     \end{column}
-    \begin{column}{0.34\textwidth}
+    \begin{column}{0.35\textwidth}
       \footnotesize
       \textbf{2. Score \& filter}\\
-      Cosine similarity checks alignment with local validation, and ReLU drops wrong directions.
+      Each peer checks neighbors against local validation with cosine similarity, and ReLU drops wrong directions.
     \end{column}
     \begin{column}{0.31\textwidth}
       \footnotesize
       \textbf{3. Aggregate locally}\\
-      Trusted neighbors are weighted and blended with the peer's own model.
+      Each peer weights trusted neighbors and blends them with its own model.
     \end{column}
   \end{columns}
-  \takeaway{No central server, but every neighbor's full 44.73 MB model crosses the wire before filtering.}
+  \takeaway{TrustGraph-DFL needs no central server, but every neighbor sends a full 44.73 MB model before filtering.}
 \end{frame}
 
 \section{Motivation}
@@ -52,12 +52,12 @@
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
     \item \textbf{20-peer ResNet-18 baseline.} Across 50k CIFAR-10 images over 25 rounds and 3 seeds, our reproduction reaches \textbf{91.4\%} per-peer and \textbf{92.9\%} consensus accuracy.
-    \item \textbf{Strong attack resilience.} Under 30\% Byzantine peers, it completely blocks random noise and holds \textbf{91.5--92.4\%} consensus accuracy across all three attacks.
+    \item \textbf{Attack resilience.} Under 30\% Byzantine peers, TrustGraph-DFL blocks all random noise and holds \textbf{91.5--92.4\%} consensus accuracy across all three attacks.
   \end{itemize}
-  \takeaway{TrustGraph-DFL protects accuracy well, so we next measure its real cost on 1 Gb/s Ethernet.}
+  \takeaway{TrustGraph-DFL protects accuracy, so we next measure its network and round-time cost on 1 Gb/s Ethernet.}
 \end{frame}
 
-\begin{frame}[t]{Two real bottlenecks on 1 Gb/s Ethernet}
+\begin{frame}[t]{Two bottlenecks on 1 Gb/s Ethernet}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \centering
@@ -72,11 +72,11 @@
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psred}{\textbf{1. Wasted downloads.}} Peers throw away \textbf{34--52\%} of received FP32 models after download, wasting \textbf{17--32\%} of every round.
+      \textcolor{psred}{\textbf{1. Wasted downloads.}} Peers discard \textbf{34--52\%} of downloaded FP32 models, and those discarded transfers take \textbf{17--32\%} of every round.
     \end{column}
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psred}{\textbf{2. Large accepted models.}} Even useful 44.73 MB FP32 models take \textbf{0.95--2.06 s} per round, so screening alone cannot make training fast.
+      \textcolor{psred}{\textbf{2. Large accepted models.}} Accepted 44.73 MB FP32 models still take \textbf{0.95--2.06 s} per round, so screening alone leaves training network-bound.
     \end{column}
   \end{columns}
   \takeaway{Fast training over 1 Gb/s Ethernet needs both pre-transfer screening and compression for accepted models.}

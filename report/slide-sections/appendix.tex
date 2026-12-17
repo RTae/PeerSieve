@@ -6,9 +6,9 @@
   \vspace{3pt}
   \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Step 1: Hash weights into 5 compact rows.} Each peer hashes all 11.18M floats with random $+1$/$-1$ signs into 5 rows of 16,384 buckets (\textbf{0.33 MB}, $136\times$ smaller) using a shared round seed.
-    \item \textbf{Step 2: Subtract own base sketch.} Because CountSketch is linear, subtracting the receiver's starting-model sketch cancels shared weights and leaves only the neighbor's update.
-    \item \textbf{Step 3: Take the middle of 5 row scores.} Comparing each row against the receiver's validation sketch and taking the median cancels hash collisions so the receiver decides before any weights move.
+    \item \textbf{Step 1. Hash weights into 5 rows.} Each peer hashes all 11.18M floats with random $+1$/$-1$ signs and a shared round seed into 5 rows of 16,384 buckets. The sketch takes \textbf{0.33 MB}, $136\times$ less than FP32.
+    \item \textbf{Step 2. Subtract own base sketch.} CountSketch is linear, so subtracting the receiver's starting-model sketch cancels shared weights and leaves only the neighbor's update.
+    \item \textbf{Step 3. Take the median of 5 row scores.} Each row scores the update against the receiver's validation sketch, and the median cancels hash collisions before any weights transfer.
   \end{itemize}
 \end{frame}
 
@@ -18,9 +18,9 @@
   \vspace{3pt}
   \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Step 1: Split update by layer size.} The 21 large Conv and linear tensors (99.91\% of weights) go to 4-bit blocks, while 41 tiny BatchNorm and bias tensors (0.09\%) stay exact FP32 (\textbf{0.04 MB}).
-    \item \textbf{Step 2: Pack 64 weights per 4-bit block.} Each 64-weight slice maps to 16 levels packed 2 codes per byte with a 4-byte FP16 header, shrinking 256 B to 36 B (\textbf{6.32 MB} total, $7.1\times$ smaller).
-    \item \textbf{Step 3: Decode and carry error forward.} Both peers update a matching saved copy only on sent edges so skipped rounds stay bit-synced, carrying rounding error into the next round (\textbf{+1.2--1.7 pp}).
+    \item \textbf{Step 1. Split update by layer size.} PeerSieve sends 21 large Conv and linear tensors, 99.91\% of weights, to 4-bit blocks and keeps 41 BatchNorm and bias tensors in exact FP32 at \textbf{0.04 MB}.
+    \item \textbf{Step 2. Pack 64 weights per 4-bit block.} Each 64-weight slice maps to 16 levels packed 2 codes per byte with a 4-byte FP16 header. Blocks shrink from 256 B to 36 B for a \textbf{6.32 MB} total payload.
+    \item \textbf{Step 3. Decode and carry error forward.} Both peers update a matching saved copy only on sent edges so skipped rounds stay synced, and rounding error carries into the next round for \textbf{+1.2--1.7 pp}.
   \end{itemize}
 \end{frame}
 
@@ -31,18 +31,18 @@
   \setlength{\tabcolsep}{4pt}
   \begin{tabularx}{\textwidth}{@{}l l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
     \toprule
-    \textbf{Attack} & \textbf{Type} & \textbf{Attacker behavior} & \textbf{PeerSieve result (20-peer)} \\
+    \textbf{Attack} & \textbf{Type} & \textbf{Attacker behavior} & \textbf{PeerSieve result, 20-peer} \\
     \midrule
-    \textbf{Label flipping} & Data poisoning & Swaps classes 0 and 1 and trains locally for 2 epochs ($E_b = 2$). & Norm clipping holds \textbf{90.5\%} accuracy with \textbf{87.2\%} less traffic. \\
+    \textbf{Label flipping} & Data poisoning & Swaps classes 0 and 1, then trains locally for 2 epochs. & Norm clipping holds \textbf{90.5\%} accuracy with \textbf{87.2\%} less traffic. \\
     \rowcolor{pssoft!60}
-    \textbf{Model poisoning} & Update reversal & Reverses and scales mean honest update by $-10\times$ ($\lambda = 10$). & Halves acceptance (\textbf{46.1\% to 23.5\%}), \textbf{89.9\%} less traffic. \\
-    \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise ($\sigma = 0.5$). & Blocked before download (\textbf{0.0\%} accepted), \textbf{90.6\%} less traffic. \\
+    \textbf{Model poisoning} & Update reversal & Reverses and scales the mean honest update by $-10\times$. & Screening cuts acceptance from \textbf{46.1\% to 23.5\%} with \textbf{89.9\%} less traffic. \\
+    \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise at $\sigma = 0.5$. & Blocked before download at \textbf{0.0\%} accepted with \textbf{90.6\%} less traffic. \\
     \rowcolor{pssoft!60}
-    \textbf{Sketch forgery} & Protocol attack & Sends benign sketch with poisoned weights (naive or nullspace). & Commit-reveal catches \textbf{100\%} (\textbf{0.0\%} accepted) and mutes peer. \\
-    \textbf{ALIE ($z = 1.5$)} & Stealthy poisoning & Shifts honest mean by $-1.5\sigma$ per weight inside honest cone. & Passes cosine checks, but $2r_i$ clipping holds \textbf{90.8\%} accuracy. \\
+    \textbf{Sketch forgery} & Protocol attack & Sends a benign sketch with poisoned weights, naive or nullspace. & Commit-reveal catches \textbf{100\%} at \textbf{0.0\%} accepted and mutes the peer. \\
+    \textbf{ALIE, $z = 1.5$} & Stealthy poisoning & Shifts the honest mean by $-1.5\sigma$ per weight inside the honest cone. & Passes cosine checks, but $2r_i$ clipping holds \textbf{90.8\%} accuracy. \\
     \bottomrule
   \end{tabularx}
-  \takeaway{Evaluated with 30\% omniscient Byzantine peers in 20-peer CIFAR-10 and 25\% on the 4-peer V100 Ethernet cluster.}
+  \takeaway{We test 30\% omniscient Byzantine peers in 20-peer CIFAR-10 and 25\% on the 4-peer V100 Ethernet cluster.}
 \end{frame}
 
 \begin{frame}[t,noframenumbering]{Appendix: Baselines, hashing speed, and forgery defense}
@@ -51,8 +51,8 @@
   \vspace{4pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Compression baselines (a).} Per-layer 4-bit matches INT8 at \textbf{1.83--1.88$\times$ less traffic} and beats equal-budget Top-$k$ by \textbf{0.66--0.79 pp}.
-    \item \textbf{Speed and forgery defense (b, c).} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} (\textbf{22--32 ms} on V100), and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
+    \item \textbf{Compression baselines, panel a.} Per-layer 4-bit matches INT8 at \textbf{1.83--1.88$\times$ less traffic} and beats equal-budget Top-$k$ by \textbf{0.66--0.79 pp}.
+    \item \textbf{Speed and forgery defense, panels b and c.} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} at \textbf{22--32 ms} on V100, and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
   \end{itemize}
-  \takeaway{Stealthy ALIE can pass direction checks, yet norm clipping still holds accuracy at 90.8\%.}
+  \takeaway{Stealthy ALIE passes direction checks, but norm clipping still holds accuracy at 90.8\%.}
 \end{frame}
