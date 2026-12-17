@@ -262,95 +262,83 @@ Table~\ref{tab:c2-baselines} and our V100 ablation controls isolate each compres
   \end{tabular}
 \end{table}
 
-\subsection{Matched six-arm component ablation}
+\subsection{Matched component ablation}
 \label{sec:eval-ablation}
 
-Sections~\ref{sec:eval-c1} and~\ref{sec:eval-c2} evaluated screening and 4-bit compression across sequential development suites. To isolate every component effect under identical code, hyperparameters, and random seeds, we ran a matched six-arm ablation across both anchors and all six workloads (216 three-seed 20-peer A100 runs and 72 four-peer two-node V100 Ethernet runs, zero crashes and zero false verification rejections across all 288 runs): FP32 baseline, FP32 with CountSketch screening (no quarantine), FP32 with screening and quarantine, per-layer 4-bit compression alone, 4-bit with screening (no quarantine), and full PeerSieve. Table~\ref{tab:ablation-rx} reports all 36 receiver-anchored arms, and Table~\ref{tab:ablation-deltas} summarizes paired within-seed deltas across both anchors.
+Sections~\ref{sec:eval-c1} and~\ref{sec:eval-c2} evaluated pre-transfer screening and 4-bit compression across separate development suites. To isolate both contributions under identical code, hyperparameters, and random seeds, we ran a matched $2 \times 2$ ablation across both anchors and all six workloads (plus a no-quarantine control inside screening, totaling 216 three-seed 20-peer A100 runs and 72 four-peer two-node V100 Ethernet runs with zero crashes and zero false verification rejections): FP32 baseline, pre-transfer screening (CountSketch screening with commit-reveal and circuit-breaker quarantine), per-layer 4-bit compression, and full PeerSieve. Table~\ref{tab:ablation-rx} reports all 24 receiver-anchored $2 \times 2$ arms, and Table~\ref{tab:ablation-deltas} summarizes paired within-seed deltas across both anchors.
 
 \begin{table}[htbp]
-  \caption{Matched six-arm ablation under receiver-anchored scoring (20-peer three-seed A100 means and four-peer V100 1~Gb/s Ethernet median round time / 25-round wall time, zero crashes across all 108 A100 and 36 V100 receiver-anchored runs).}
+  \caption{Matched $2 \times 2$ component ablation under receiver-anchored scoring (20-peer three-seed A100 means and four-peer V100 1~Gb/s Ethernet median round time / 25-round wall time, zero crashes across all runs).}
   \label{tab:ablation-rx}
   \centering\scriptsize
   \setlength{\tabcolsep}{2.6pt}
   \begin{tabular}{@{}llrrrrrrr@{}}
     \toprule
-    Attack & Arm & Peer (\%) & Cons. (\%) & FPR (\%) & Byz. (\%) & Recv (MB/r) & Saved (\%) & V100 Rnd / Wall (s) \\
+    Attack & Configuration & Peer (\%) & Cons. (\%) & FPR (\%) & Byz. (\%) & Recv (MB/r) & Saved (\%) & V100 Rnd / Wall (s) \\
     \midrule
-    No attack & FP32 base & 91.95 & 93.04 & 7.60 & 0.00 & 289.2 & 0.0 & 3.677 / 154.0 \\
-    No attack & FP32 + sketch & 91.96 & 93.07 & 7.68 & 0.00 & 276.4 & 4.4 & 3.989 / 126.0 \\
-    No attack & FP32 + quar. & 91.97 & 93.03 & 7.79 & 0.00 & 273.4 & 5.4 & 3.984 / 125.9 \\
-    No attack & 4-bit only & 91.95 & 92.96 & 7.63 & 0.00 & 40.9 & 85.9 & 2.403 / 84.4 \\
-    No attack & 4-bit + sketch & 91.95 & 92.96 & 7.73 & 0.00 & 40.8 & 85.9 & 2.500 / 86.8 \\
+    No attack & FP32 baseline & 91.95 & 93.04 & 7.60 & 0.00 & 289.2 & 0.0 & 3.677 / 154.0 \\
+    No attack & Pre-transfer screening & 91.97 & 93.03 & 7.79 & 0.00 & 273.4 & 5.4 & 3.984 / 125.9 \\
+    No attack & 4-bit compression & 91.95 & 92.96 & 7.63 & 0.00 & 40.9 & 85.9 & 2.403 / 84.4 \\
     No attack & Full PeerSieve & 91.98 & 93.01 & 7.81 & 0.00 & 40.2 & 86.1 & 2.496 / 86.7 \\
     \midrule
-    Label flip & FP32 base & 90.50 & 92.51 & 7.36 & 69.71 & 274.8 & 0.0 & 3.668 / 133.5 \\
-    Label flip & FP32 + sketch & 90.49 & 92.52 & 7.45 & 69.49 & 241.6 & 12.0 & 4.637 / 140.3 \\
-    Label flip & FP32 + quar. & 89.69 & 92.56 & 7.93 & 68.31 & 235.8 & 14.2 & 4.651 / 140.0 \\
-    Label flip & 4-bit only & 90.49 & 92.62 & 7.13 & 70.61 & 38.8 & 85.9 & 2.400 / 101.3 \\
-    Label flip & 4-bit + sketch & 90.49 & 92.53 & 7.25 & 70.37 & 36.1 & 86.9 & 3.219 / 103.9 \\
+    Label flip & FP32 baseline & 90.50 & 92.51 & 7.36 & 69.71 & 274.8 & 0.0 & 3.668 / 133.5 \\
+    Label flip & Pre-transfer screening & 89.69 & 92.56 & 7.93 & 68.31 & 235.8 & 14.2 & 4.651 / 140.0 \\
+    Label flip & 4-bit compression & 90.49 & 92.62 & 7.13 & 70.61 & 38.8 & 85.9 & 2.400 / 101.3 \\
     Label flip & Full PeerSieve & 90.47 & 92.54 & 7.32 & 69.31 & 35.2 & 87.2 & 3.190 / 102.7 \\
     \midrule
-    Model poison & FP32 base & 90.37 & 91.75 & 9.06 & 46.11 & 274.8 & 0.0 & 3.632 / 114.0 \\
-    Model poison & FP32 + sketch & 90.31 & 91.70 & 8.86 & 45.16 & 213.1 & 22.3 & 3.849 / 120.6 \\
-    Model poison & FP32 + quar. & 90.86 & 92.20 & 9.06 & 24.50 & 186.8 & 31.9 & 3.902 / 116.2 \\
-    Model poison & 4-bit only & 90.44 & 91.78 & 8.41 & 46.15 & 38.8 & 85.9 & 2.368 / 82.4 \\
-    Model poison & 4-bit + sketch & 90.42 & 91.73 & 9.06 & 46.38 & 32.0 & 88.3 & 2.439 / 84.3 \\
+    Model poison & FP32 baseline & 90.37 & 91.75 & 9.06 & 46.11 & 274.8 & 0.0 & 3.632 / 114.0 \\
+    Model poison & Pre-transfer screening & 90.86 & 92.20 & 9.06 & 24.50 & 186.8 & 31.9 & 3.902 / 116.2 \\
+    Model poison & 4-bit compression & 90.44 & 91.78 & 8.41 & 46.15 & 38.8 & 85.9 & 2.368 / 82.4 \\
     Model poison & Full PeerSieve & 90.84 & 92.26 & 8.49 & 23.46 & 27.8 & 89.9 & 2.338 / 81.7 \\
     \midrule
-    Random noise & FP32 base & 90.72 & 92.52 & 9.22 & 0.00 & 274.8 & 0.0 & 3.640 / 114.1 \\
-    Random noise & FP32 + sketch & 90.72 & 92.54 & 9.17 & 0.00 & 242.5 & 11.7 & 3.952 / 124.5 \\
-    Random noise & FP32 + quar. & 90.68 & 92.53 & 9.11 & 0.00 & 175.8 & 35.9 & 3.139 / 106.9 \\
-    Random noise & 4-bit only & 90.69 & 92.46 & 8.62 & 0.00 & 38.8 & 85.9 & 2.366 / 82.6 \\
-    Random noise & 4-bit + sketch & 90.64 & 92.50 & 9.61 & 0.00 & 36.0 & 86.9 & 2.485 / 86.0 \\
+    Random noise & FP32 baseline & 90.72 & 92.52 & 9.22 & 0.00 & 274.8 & 0.0 & 3.640 / 114.1 \\
+    Random noise & Pre-transfer screening & 90.68 & 92.53 & 9.11 & 0.00 & 175.8 & 35.9 & 3.139 / 106.9 \\
+    Random noise & 4-bit compression & 90.69 & 92.46 & 8.62 & 0.00 & 38.8 & 85.9 & 2.366 / 82.6 \\
     Random noise & Full PeerSieve & 90.66 & 92.50 & 9.17 & 0.00 & 25.9 & 90.6 & 2.344 / 81.5 \\
     \midrule
-    Sketch forgery & FP32 base & 90.37 & 91.75 & 9.06 & 46.11 & 274.8 & 0.0 & 3.636 / 113.7 \\
-    Sketch forgery & FP32 + sketch & 90.72 & 92.51 & 9.55 & 0.00 & 265.5 & 3.4 & 3.990 / 125.3 \\
-    Sketch forgery & FP32 + quar. & 90.68 & 92.52 & 8.95 & 0.00 & 168.0 & 38.8 & 3.149 / 105.0 \\
-    Sketch forgery & 4-bit only & 90.44 & 91.78 & 8.41 & 46.15 & 38.8 & 85.9 & 2.366 / 82.8 \\
-    Sketch forgery & 4-bit + sketch & 90.71 & 92.51 & 9.46 & 0.00 & 39.2 & 85.7 & 2.500 / 85.2 \\
+    Sketch forgery & FP32 baseline & 90.37 & 91.75 & 9.06 & 46.11 & 274.8 & 0.0 & 3.636 / 113.7 \\
+    Sketch forgery & Pre-transfer screening & 90.68 & 92.52 & 8.95 & 0.00 & 168.0 & 38.8 & 3.149 / 105.0 \\
+    Sketch forgery & 4-bit compression & 90.44 & 91.78 & 8.41 & 46.15 & 38.8 & 85.9 & 2.366 / 82.8 \\
     Sketch forgery & Full PeerSieve & 90.64 & 92.50 & 9.35 & 0.00 & 24.7 & 91.0 & 2.340 / 82.4 \\
     \midrule
-    ALIE ($z=1.5$) & FP32 base & 90.75 & 91.92 & 8.96 & 95.54 & 274.8 & 0.0 & 3.639 / 114.4 \\
-    ALIE ($z=1.5$) & FP32 + sketch & 90.75 & 91.90 & 9.06 & 95.43 & 261.4 & 4.9 & 4.004 / 126.3 \\
-    ALIE ($z=1.5$) & FP32 + quar. & 90.77 & 91.92 & 8.97 & 95.54 & 258.7 & 5.8 & 4.008 / 125.7 \\
-    ALIE ($z=1.5$) & 4-bit only & 90.78 & 92.02 & 8.67 & 94.89 & 38.8 & 85.9 & 2.366 / 82.8 \\
-    ALIE ($z=1.5$) & 4-bit + sketch & 90.79 & 91.97 & 8.97 & 94.61 & 38.5 & 86.0 & 2.503 / 86.2 \\
+    ALIE ($z=1.5$) & FP32 baseline & 90.75 & 91.92 & 8.96 & 95.54 & 274.8 & 0.0 & 3.639 / 114.4 \\
+    ALIE ($z=1.5$) & Pre-transfer screening & 90.77 & 91.92 & 8.97 & 95.54 & 258.7 & 5.8 & 4.008 / 125.7 \\
+    ALIE ($z=1.5$) & 4-bit compression & 90.78 & 92.02 & 8.67 & 94.89 & 38.8 & 85.9 & 2.366 / 82.8 \\
     ALIE ($z=1.5$) & Full PeerSieve & 90.78 & 91.93 & 8.09 & 94.39 & 38.3 & 86.1 & 2.504 / 85.3 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 \begin{table}[htbp]
-  \caption{Paired within-seed component effects across both anchors (Rx: receiver-anchored; Snd: sender-anchored). Each cell lists 20-peer $\Delta$ peer accuracy (pp) / $\Delta$ receive traffic (MB/peer/round) / four-peer V100 $\Delta$ median round time (s).}
+  \caption{Paired within-seed effects of pre-transfer screening (Scr.) and 4-bit compression across both anchors (Rx: receiver-anchored; Snd: sender-anchored). Each cell lists 20-peer $\Delta$ peer accuracy (pp) / $\Delta$ receive traffic (MB/peer/round) / four-peer V100 $\Delta$ median round time (s).}
   \label{tab:ablation-deltas}
   \centering\scriptsize
-  \setlength{\tabcolsep}{2.8pt}
+  \setlength{\tabcolsep}{2.6pt}
   \begin{tabular}{@{}llrrrrr@{}}
     \toprule
-    Anc. & Attack & +Sketch (FP32) & +Quar.\ (FP32) & 4-bit alone & +Quar.\ (4-bit) & Full vs.\ FP32 \\
+    Anc. & Attack & +Scr.\ (FP32) & +4-bit (FP32) & +4-bit (on Scr.) & +Scr.\ (on 4-bit) & Full vs.\ FP32 \\
     \midrule
-    Rx & No attack & +0.01/-12.8/+0.31 & +0.02/-3.0/-0.00 & +0.01/-248.3/-1.27 & +0.04/-0.6/-0.00 & +0.04/-249.0/-1.18 \\
-    Rx & Label flip & -0.00/-33.1/+0.97 & -0.80/-5.8/+0.01 & -0.01/-235.9/-1.27 & -0.02/-0.8/-0.03 & -0.03/-239.5/-0.48 \\
-    Rx & Model poison & -0.06/-61.6/+0.22 & +0.55/-26.3/+0.05 & +0.07/-235.9/-1.26 & +0.42/-4.3/-0.10 & +0.48/-247.0/-1.29 \\
-    Rx & Random noise & -0.01/-32.3/+0.31 & -0.03/-66.7/-0.81 & -0.03/-235.9/-1.27 & +0.02/-10.1/-0.14 & -0.06/-248.8/-1.30 \\
-    Rx & Sketch forgery & +0.35/-9.2/+0.35 & -0.04/-97.5/-0.84 & +0.07/-235.9/-1.27 & -0.07/-14.5/-0.16 & +0.27/-250.0/-1.30 \\
-    Rx & ALIE ($z=1.5$) & -0.00/-13.4/+0.37 & +0.02/-2.7/+0.00 & +0.03/-235.9/-1.27 & -0.01/-0.2/+0.00 & +0.03/-236.5/-1.14 \\
+    Rx & No attack & +0.03/-15.8/+0.31 & +0.01/-248.3/-1.27 & +0.01/-233.2/-1.49 & +0.03/-0.7/+0.09 & +0.04/-249.0/-1.18 \\
+    Rx & Label flip & -0.81/-39.0/+0.98 & -0.01/-235.9/-1.27 & +0.78/-200.6/-1.46 & -0.02/-3.6/+0.79 & -0.03/-239.5/-0.48 \\
+    Rx & Model poison & +0.49/-88.0/+0.27 & +0.07/-235.9/-1.26 & -0.02/-159.0/-1.56 & +0.41/-11.1/-0.03 & +0.48/-247.0/-1.29 \\
+    Rx & Random noise & -0.04/-98.9/-0.50 & -0.03/-235.9/-1.27 & -0.02/-149.9/-0.80 & -0.03/-12.9/-0.02 & -0.06/-248.8/-1.30 \\
+    Rx & Sketch forgery & +0.31/-106.8/-0.49 & +0.07/-235.9/-1.27 & -0.04/-143.3/-0.81 & +0.20/-14.1/-0.03 & +0.27/-250.0/-1.30 \\
+    Rx & ALIE ($z=1.5$) & +0.02/-16.1/+0.37 & +0.03/-235.9/-1.27 & +0.01/-220.4/-1.50 & -0.01/-0.5/+0.14 & +0.03/-236.5/-1.13 \\
     \midrule
-    Snd & No attack & +0.02/-208.0/+0.17 & -0.30/-50.3/-0.74 & -0.07/-496.7/-2.56 & -0.36/-6.5/+0.02 & -0.36/-530.9/-2.60 \\
-    Snd & Label flip & -0.38/-224.4/+0.21 & -0.06/-37.2/+0.73 & +0.17/-471.8/-2.51 & -0.20/-6.1/+0.03 & -0.20/-508.1/-1.83 \\
-    Snd & Model poison & -0.04/-259.0/+0.17 & -0.97/-84.8/-1.53 & -0.17/-471.8/-2.55 & -0.71/-11.5/-0.24 & -1.11/-518.6/-2.76 \\
-    Snd & Random noise & -0.04/-165.6/-0.48 & -0.78/-157.4/-1.64 & -0.50/-471.8/-2.56 & -0.18/-23.1/-0.25 & -0.82/-516.5/-2.72 \\
-    Snd & Sketch forgery & -0.21/-175.2/+0.27 & -0.83/-166.7/-1.64 & -0.17/-471.8/-2.55 & -0.51/-23.6/-0.29 & -0.78/-518.6/-2.71 \\
-    Snd & ALIE ($z=1.5$) & -0.10/-193.6/+0.31 & -0.42/-28.0/-0.04 & -0.07/-471.8/-2.55 & -0.43/-4.2/-0.02 & -0.32/-502.2/-2.46 \\
+    Snd & No attack & -0.27/-258.4/-0.56 & -0.07/-496.7/-2.56 & -0.09/-272.6/-2.04 & -0.29/-34.2/-0.05 & -0.36/-530.9/-2.60 \\
+    Snd & Label flip & -0.44/-261.7/+0.94 & +0.17/-471.8/-2.51 & +0.25/-246.4/-2.77 & -0.37/-36.3/+0.68 & -0.20/-508.1/-1.83 \\
+    Snd & Model poison & -1.01/-343.8/-1.37 & -0.17/-471.8/-2.55 & -0.09/-174.7/-1.39 & -0.94/-46.8/-0.21 & -1.11/-518.6/-2.76 \\
+    Snd & Random noise & -0.82/-322.9/-2.11 & -0.50/-471.8/-2.56 & -0.00/-193.6/-0.61 & -0.32/-44.7/-0.16 & -0.82/-516.5/-2.72 \\
+    Snd & Sketch forgery & -1.03/-341.9/-1.37 & -0.17/-471.8/-2.55 & +0.26/-176.8/-1.34 & -0.61/-46.8/-0.16 & -0.78/-518.6/-2.71 \\
+    Snd & ALIE ($z=1.5$) & -0.52/-221.6/+0.27 & -0.07/-471.8/-2.55 & +0.20/-280.7/-2.73 & -0.25/-30.4/+0.09 & -0.32/-502.2/-2.46 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-Four concrete findings emerge from the matched component decomposition:
+Four concrete findings emerge from the matched ablation:
 \begin{enumerate}
-  \item \textbf{4-bit compression drives the primary bandwidth and latency gains and cuts commit-reveal verification cost.} Across every receiver-anchored workload, 4-bit compression alone cuts traffic by 85.9\% (-235.9 to -248.3~MB/r) and V100 Ethernet round time by 1.26 to 1.27~s (2.51 to 2.56~s under sender-anchored scoring) while staying within -0.03 to +0.07~pp of FP32 accuracy. Compressing tensors from 44.73~MB to 6.32~MB also shrinks CPU SHA-256 verification inside the aggregation stage from 0.216~s down to 0.021~s, removing the main overhead of FP32 commit-reveal.
-  \item \textbf{Screening without quarantine catches forgery but still pays full round-by-round verification and upload cost.} Under sketch forgery, screening alone eliminates Byzantine acceptance (0.00\%) but triggers 816.7 verification rejections per seed because forged payloads are re-downloaded every round (only 3.4\% FP32 traffic saved, and +0.22 to +0.37~s higher V100 FP32 round time). Adding bidirectional quarantine cuts verification rejections 12.5$\times$ (to 65.3 per seed), boosts FP32 savings from 3.4\% to 38.8\% (and 4-bit savings from 85.7\% to 91.0\%), and lowers FP32 V100 round time by 0.81 to 0.84~s on random noise and sketch forgery.
-  \item \textbf{Quarantine improves both security and Ethernet speed on poisoning and noise attacks.} On receiver-anchored model poisoning, adding quarantine halves Byzantine acceptance (from 45.2\%--46.4\% down to 23.5\%--24.5\%) and lifts per-peer accuracy by +0.55~pp on FP32 and +0.42~pp on 4-bit. Combined with 4-bit compression, full PeerSieve is the fastest arm on model poisoning (2.338~s, 81.7~s wall), random noise (2.344~s, 81.5~s wall), and sketch forgery (2.340~s, 82.4~s wall). On label flipping, the Byzantine peer runs a full local epoch alongside an honest peer on one V100, creating a straggler wait at the pre-transfer sketch barrier (raising median round time from 2.400 to 3.190~s), though 25-round wall time still falls by 23.1\% versus FP32 (133.5 down to 102.7~s).
-  \item \textbf{Quarantine requires receiver-anchored scoring to protect honest peers.} Under sender-anchored scoring, baseline non-IID benign FPR is already 38.0\%--42.8\%, so quarantine mutes 356 to 377 benign edges even with no attack and drops per-peer accuracy by 0.30 to 0.97~pp across workloads. Under receiver-anchored scoring, benign FPR stays between 7.3\% and 9.6\% across all 36 arms, benign quarantines stay low (17 to 34 edges), and full PeerSieve matches or exceeds FP32 accuracy on four of six workloads (+0.04 to +0.48~pp) and stays within 0.06~pp on the remaining two.
+  \item \textbf{4-bit compression drives the primary bandwidth and latency gains and cuts commit-reveal verification cost.} Across every receiver-anchored workload, 4-bit compression alone cuts traffic by 85.9\% (-235.9 to -248.3~MB/r) and V100 Ethernet round time by 1.26 to 1.27~s (2.51 to 2.56~s under sender-anchored scoring) while staying within -0.03 to +0.07~pp of FP32 accuracy. Adding 4-bit compression on top of pre-transfer screening also shrinks CPU SHA-256 verification inside the aggregation stage from 0.216~s down to 0.021~s, removing the main overhead of FP32 commit-reveal and cutting V100 round time by 0.80 to 1.56~s.
+  \item \textbf{Pre-transfer screening strengthens security and trims attack traffic and latency further on top of 4-bit compression.} Adding pre-transfer screening to 4-bit compression halves Byzantine acceptance on model poisoning (46.15\% down to 23.46\%) while lifting per-peer accuracy by +0.41~pp, eliminates sketch-forgery acceptance (46.15\% down to 0.00\%, +0.20~pp), and cuts receive traffic by another 11.1 to 14.1~MB/r (bringing total savings to 89.9\%--91.0\%). Full PeerSieve is the fastest configuration on model poisoning (2.338~s, 81.7~s wall), random noise (2.344~s, 81.5~s wall), and sketch forgery (2.340~s, 82.4~s wall). On label flipping, the Byzantine peer runs a full local epoch alongside an honest peer on one V100, creating a straggler wait at the pre-transfer sketch barrier (raising median round time from 2.400 to 3.190~s), though 25-round wall time still falls by 23.1\% versus FP32 (133.5 down to 102.7~s).
+  \item \textbf{Circuit-breaker quarantine is essential inside pre-transfer screening.} In a separate control disabling quarantine while keeping one-round CountSketch screening and commit-reveal, sketch forgery still triggers 816.7 verification rejections per seed (re-downloading forged payloads every round, saving only 3.4\% on FP32), whereas quarantine cuts verification rejections 12.5$\times$ (to 65.3 per seed), lifts FP32 savings to 38.8\% (4-bit savings to 91.0\%), lowers FP32 V100 round time by 0.81 to 0.84~s on random noise and sketch forgery, and delivers the +0.42 to +0.55~pp accuracy gain on model poisoning.
+  \item \textbf{Pre-transfer screening requires receiver-anchored scoring to protect honest peers.} Under sender-anchored scoring, baseline non-IID benign FPR is already 38.0\%--42.8\%, so screening and quarantine mute 356 to 377 benign edges even with no attack and drop per-peer accuracy by 0.27 to 1.03~pp across workloads. Under receiver-anchored scoring, benign FPR stays between 7.1\% and 9.4\% across all 24 arms, benign quarantines stay low (17 to 34 edges), and full PeerSieve matches or exceeds FP32 accuracy on four of six workloads (+0.03 to +0.48~pp) and stays within 0.06~pp on the remaining two.
 \end{enumerate}
