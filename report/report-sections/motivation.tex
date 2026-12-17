@@ -1,60 +1,49 @@
-\section{Motivation and baseline audit}
+\section{Motivation}
 \label{sec:motivation}
 
-Before building PeerSieve, we carried out the first two stages of our research plan: reproducing TrustGraph-DFL~\cite{trustgraph2026} on CIFAR-10 to establish a reliable defense baseline, and directly measuring its bandwidth waste and round-time breakdown on real 1~Gb/s Ethernet hardware.
+Before designing PeerSieve, we reproduced TrustGraph-DFL~\cite{trustgraph2026} on CIFAR-10 to establish a reliable defense baseline. We then measured its actual bandwidth waste and round latency on two GPU servers linked by 1~Gb/s Ethernet.
 
 \subsection{Reproducing and auditing TrustGraph-DFL}
 \label{sec:repro}
 
-In TrustGraph-DFL, each peer trains locally, computes a gradient on a local validation split, scores every neighbor's update by cosine similarity against that validation direction, zeroes non-positive scores via ReLU, and blends the normalized weighted neighbor average with its own model using self-weight $\alpha = 0.5$. Section~5.1 of the paper reports test accuracy and false positive rate (FPR), but does not specify how individual peer models are combined into one accuracy score and does not report attacker acceptance. To evaluate both learning quality and defense strength cleanly, we track four metrics together:
-\begin{itemize}
-  \item \textbf{Per-peer accuracy:} the mean test accuracy of individual benign peer models $\theta_i^t$, reflecting what each deployed peer achieves locally.
-  \item \textbf{Consensus accuracy:} the test accuracy of one offline model formed by averaging all benign weight vectors $\bar{\theta}^t$, separating shared learning quality from slow graph mixing.
-  \item \textbf{False positive rate (FPR):} the fraction of benign-to-benign neighbor updates assigned zero weight across all rounds.
-  \item \textbf{Byzantine acceptance:} the fraction of malicious-to-benign updates receiving positive weight, catching trivial filters that achieve low FPR merely by accepting all neighbors.
-\end{itemize}
+In each round of TrustGraph-DFL, a peer trains locally and computes a validation gradient on a local split. It scores every neighbor update by cosine similarity against that validation direction, zeroes non-positive scores through ReLU, and averages the remaining neighbor models with its own weights using self-weight $\alpha = 0.5$. Because the paper does not state how individual peer models are combined for test accuracy and omits attacker acceptance, we track four metrics together. Per-peer accuracy is the mean test accuracy across individual benign models $\theta_i^t$, and consensus accuracy is the test accuracy of one offline average $\bar{\theta}^t$ across all benign peers. False positive rate, or FPR, is the fraction of honest neighbor updates assigned zero weight, while Byzantine acceptance is the fraction of malicious updates that receive positive weight.
 
-\paragraph{Issues found in literal reproduction.}
-Implementing the paper's 2-convolution CNN on 10,000 CIFAR-10 images across 20 peers (200 rounds, 3 seeds) revealed four concrete problems:
-\begin{enumerate}
-  \item \textbf{Inverted validation gradient sign.} Algorithm~1 in the paper compares updates against $+\nabla F_i$, which points in the direction of higher loss. Flipping the reference to validation descent ($-\nabla F_i$) aligns honest updates positively and reduces label-flip Byzantine acceptance on the 10k CNN from 59.16\% to 43.45\%.
-  \item \textbf{Numerical blow-up without magnitude control.} Cosine similarity checks direction only, not scale. Without clipping, scaled model poisoning ($\lambda=10$) and random noise ($\sigma=0.5$) produce non-finite (\texttt{NaN}) weights in 3 of 3 seeds (10.00\% accuracy). Clipping local gradients at norm 10.0, capping each accepted neighbor's displacement at twice the receiver's own update norm ($2r_i$), and applying cosine cutoff $\tau = 0.003$ eliminate all \texttt{NaN} crashes.
-  \item \textbf{Unreproduced 10k CNN accuracy.} Our 2-convolution CNN instantiation reaches $46.46 \pm 0.85\%$ per-peer and $54.84 \pm 0.47\%$ consensus accuracy (50.54\% FPR), far below the paper's reported 93\%. Single-seed controls show the gap is not caused primarily by trust filtering: uniform averaging without filtering reaches 55.95\% consensus, persistent SGD momentum reaches 56.62\%, a wider GroupNorm CNN with augmentation reaches 61.36\%, training on all 50,000 images for 40 rounds reaches 65.87\%, and centralized training on the pooled 9,000 training images reaches 62.90\% test accuracy despite 100.00\% training accuracy. Because the paper omits filter widths, normalization, and augmentation details, we evaluate PeerSieve using a pretrained ResNet-18~\cite{He_2016} on all 50,000 CIFAR-10 images (25 rounds, crop and flip augmentation), which reaches $91.39 \pm 0.30\%$ per-peer and $92.87 \pm 0.22\%$ consensus accuracy with zero crashes.
-  \item \textbf{High benign FPR under sender-anchored scoring.} Under default sender-anchored scoring ($\theta_j^{t+1/2} - \theta_j^t$), benign FPR starts at 0\% in round~1 when peers share identical starting weights, then rises to 38.8\%--43.9\% as peers drift apart on non-IID shards (Figure~\ref{fig:repro-ablation}b). Scoring neighbor weights relative to the receiver's own checkpoint ($\theta_j^{t+1/2} - \theta_i^t$, receiver-anchored scoring) with a balanced local validation set (250 stratified images per peer) lowers benign FPR into the paper's 3\%--9\% target range (7.4\%--9.5\% at $\tau=0.003$, and 6.47\%--6.82\% at 50\% Byzantine peers; Figure~\ref{fig:repro-rxdelta}), whereas an unbalanced local validation split keeps FPR at 36.9\%--39.2\%.
-\end{enumerate}
+Reproducing the paper's 2-convolution CNN on 10,000 CIFAR-10 images across 20 peers over 200 rounds and 3 seeds exposed three baseline issues that we resolved before profiling the network. First, Algorithm~1 in the paper compares updates against $+\nabla F_i$, which points toward higher loss. Flipping the reference to validation descent $-\nabla F_i$ aligns honest updates positively and cuts label-flip Byzantine acceptance on the 10k CNN from 59.16\% to 43.45\%. Second, cosine similarity ignores update magnitude, so scaled model poisoning with $\lambda = 10$ and random noise with $\sigma = 0.5$ produce non-finite weights in all 3 seeds. Clipping local gradients at norm 10.0, capping each accepted neighbor update at twice the receiver's own update norm $2r_i$, and applying a cosine cutoff of $\tau = 0.003$ prevent every crash. Third, our 2-convolution CNN reaches only $46.46 \pm 0.85\%$ per-peer accuracy and $54.84 \pm 0.47\%$ consensus accuracy with 50.54\% FPR, far below the paper's 93\% target. Trust filtering does not cause this gap, because centralized training on the pooled 9,000 training images reaches 100.00\% training accuracy yet only 62.90\% test accuracy. Since the paper omits filter widths, normalization, and augmentation details, we build our evaluation baseline on pretrained ResNet-18~\cite{He_2016} over all 50,000 CIFAR-10 images for 25 rounds with crop and flip augmentation. This baseline reaches $91.39 \pm 0.30\%$ per-peer accuracy and $92.87 \pm 0.22\%$ consensus accuracy with zero crashes.
 
-Figures~\ref{fig:repro-attacks} through~\ref{fig:repro-rxdelta} and Table~\ref{tab:repro-summary} summarize the stabilized 50k ResNet-18 reproduction across attacks, graph topologies, Byzantine scaling up to 50\%, and defense ablations. All three attacks finish with zero \texttt{NaN} runs, and random noise is blocked completely (0.00\% Byzantine acceptance). Raising label-flipping attackers from 10\% to 50\% lowers consensus accuracy by only 0.60 percentage points (92.63\% to 92.03\%). Removing ReLU zeroing or replacing cosine similarity with Euclidean distance lets 100\% of poisoned updates pass and drops consensus accuracy by 35.9 and 9.0 percentage points, respectively.
-
-\begin{figure}[htbp]
-  \centering
+\begin{inlinefigure}
   \includegraphics[width=0.95\linewidth]{fig1-attacks-50k.pdf}
-  \caption{Stabilized TrustGraph-DFL attack resilience on 50k CIFAR-10 ResNet-18 (20 peers, Random ER $p=0.3$, 30\% Byzantine peers, 3 seeds, zero crashes).}
+  \captionof{figure}{Stabilized TrustGraph-DFL attack resilience on 50k CIFAR-10 ResNet-18 across 20 peers, Random ER $p=0.3$, 30\% Byzantine peers, and 3 seeds.}
   \label{fig:repro-attacks}
-\end{figure}
+\end{inlinefigure}
 
-\begin{figure}[htbp]
-  \centering
+Figure~\ref{fig:repro-attacks} shows how this stabilized ResNet-18 baseline holds up under 30\% Byzantine peers. Every attack completes with zero crashes. TrustGraph-DFL blocks random noise completely at 0.00\% Byzantine acceptance and maintains 88.98\% per-peer and 92.33\% consensus accuracy. Under label flipping and scaled model poisoning, 41.8\% and 33.1\% of malicious updates still pass the cosine check, yet consensus accuracy remains high at 92.38\% and 91.53\%.
+
+\begin{inlinefigure}
   \includegraphics[width=0.95\linewidth]{fig2-topologies-and-stress-50k.pdf}
-  \caption{TrustGraph-DFL across Ring, Random, and Small-World graphs (a) and Byzantine fraction stress scaling from 10\% to 50\% under label flipping (b).}
+  \captionof{figure}{TrustGraph-DFL across Ring, Random, and Small-World graphs (a) and Byzantine fraction stress scaling from 10\% to 50\% under label flipping (b).}
   \label{fig:repro-topo}
-\end{figure}
+\end{inlinefigure}
 
-\begin{figure}[htbp]
-  \centering
+Figure~\ref{fig:repro-topo} checks sensitivity to graph topology and higher attacker fractions under label flipping. Ring graphs mix slowly and drop per-peer accuracy to 84.70\%, compared with 89.48\% on Small-World graphs, while consensus accuracy stays close at 91.69\% versus 92.36\%. Raising Byzantine peers from 10\% to 50\% on Random graphs lowers consensus accuracy by only 0.60 percentage points, from 92.63\% to 92.03\%.
+
+\begin{inlinefigure}
   \includegraphics[width=0.95\linewidth]{fig3-ablations-and-fpr-dynamics-50k.pdf}
-  \caption{TrustGraph-DFL defense ablations under 30\% model poisoning (a) and round-by-round benign FPR drift under sender-anchored scoring (b).}
+  \captionof{figure}{TrustGraph-DFL defense ablations under 30\% model poisoning (a) and round-by-round benign FPR drift under sender-anchored scoring (b).}
   \label{fig:repro-ablation}
-\end{figure}
+\end{inlinefigure}
 
-\begin{figure}[htbp]
-  \centering
+Figure~\ref{fig:repro-ablation}a confirms that both ReLU zeroing and cosine scoring are required under 30\% model poisoning. Removing ReLU or switching to Euclidean distance lets 100\% of poisoned updates pass and drops consensus accuracy by 35.9 and 9.0 percentage points. However, Figure~\ref{fig:repro-ablation}b exposes a fourth baseline issue under default sender-anchored scoring, where peers evaluate each neighbor's own update $\theta_j^{t+1/2} - \theta_j^t$. Benign FPR begins at 0\% in round~1 when all peers share one starting checkpoint, then climbs to 38.8\%--43.9\% as non-IID local models drift apart.
+
+\begin{inlinefigure}
   \includegraphics[width=0.95\linewidth]{fig4-fpr-rxdelta-50k.pdf}
-  \caption{Receiver-anchored scoring with balanced validation reduces benign FPR from roughly 40\% to 7.4\%--9.5\% at $\tau=0.003$ and trades FPR against attacker acceptance as $\tau$ increases.}
+  \captionof{figure}{Receiver-anchored scoring with balanced validation reduces benign FPR from roughly 40\% to 7.4\%--9.5\% at $\tau=0.003$ and trades FPR against attacker acceptance as $\tau$ increases.}
   \label{fig:repro-rxdelta}
-\end{figure}
+\end{inlinefigure}
+
+Figure~\ref{fig:repro-rxdelta} shows that receiver-anchored scoring fixes this drift. Instead of scoring a neighbor's local update, each receiver evaluates the neighbor's new weights relative to its own checkpoint $\theta_j^{t+1/2} - \theta_i^t$ on a balanced validation split of 250 stratified images per peer. At $\tau = 0.003$, benign FPR falls from roughly 40\% to 7.4\%--9.5\%, and drops to 6.47\%--6.82\% under 50\% Byzantine peers. Both figures lie inside the paper's 3\%--9\% target range. By contrast, keeping an unbalanced 10\% local validation split leaves benign FPR high at 36.9\%--39.2\%. Table~\ref{tab:repro-summary} summarizes all reproduction measurements alongside the targets reported in TrustGraph-DFL~\cite{trustgraph2026}.
 
 \begin{table}[htbp]
-  \caption{TrustGraph-DFL reproduction summary on 50k ResNet-18 (3 seeds for sender-anchored; seed 42 for receiver-anchored) against reported paper targets~\cite{trustgraph2026}.}
+  \caption{TrustGraph-DFL reproduction summary on 50k ResNet-18 (3 seeds for sender-anchored, seed 42 for receiver-anchored) against reported paper targets~\cite{trustgraph2026}.}
   \label{tab:repro-summary}
   \centering\scriptsize
   \setlength{\tabcolsep}{3pt}
@@ -66,7 +55,7 @@ Figures~\ref{fig:repro-attacks} through~\ref{fig:repro-rxdelta} and Table~\ref{t
     30\% label flip (Random) & 91.2\% & 42.1\% / 52.8\% cons. & 89.28\% / 92.38\% cons. (41.8\% Byz. acc.) \\
     30\% model poison ($\lambda=10$) & 89.5\% & 3/3 crashes & 88.88\% / 91.53\% cons. (33.1\% Byz. acc.) \\
     30\% random noise ($\sigma=0.5$) & 89\%--93\% & 3/3 crashes & 88.98\% / 92.33\% cons. (0.00\% Byz. acc.) \\
-    Ring / Small-World (30\% LF) & 89.1\% / 90.4\% & 50.6\% / 52.7\% cons. & 84.70\% / 89.48\% peer; 91.69\% / 92.36\% cons. \\
+    Ring / Small-World (30\% LF) & 89.1\% / 90.4\% & 50.6\% / 52.7\% cons. & 84.70\% / 89.48\% peer, 91.69\% / 92.36\% cons. \\
     50\% Byzantine (Random) & High acc. & 52.1\% cons. & 89.53\% / 92.03\% cons. (-0.60~pp vs.\ 10\%) \\
     FPR at 50\% (sender-anchored) & $\approx 9.0\%$ & 51.23\% & 36.17\% (+27.2~pp above target) \\
     FPR at 50\% (receiver-anchored) & $\approx 9.0\%$ & Not tested & 6.47\%--6.82\% (within 3\%--9\% target) \\
@@ -75,47 +64,41 @@ Figures~\ref{fig:repro-attacks} through~\ref{fig:repro-rxdelta} and Table~\ref{t
   \end{tabularx}
 \end{table}
 
-\subsection{Measuring the two Ethernet bottlenecks on V100 hardware}
+\subsection{Measuring the two Ethernet bottlenecks}
 \label{sec:bottlenecks}
 
-With a stable defense baseline established, we measured the real network and wall-clock costs of TrustGraph-DFL across two GPU servers, each equipped with one NVIDIA Tesla V100-PCIE-16GB GPU and connected over 1~Gb/s Ethernet (MTU 1500, 930--935~Mb/s usable full-duplex goodput). Each ResNet-18 FP32 checkpoint contains 11,181,642 parameters (44.73~MB). Under receiver-anchored scoring, each sender transmits one tensor (44.73~MB per neighbor); under sender-anchored scoring, each sender transmits both its post-training weights and its local update vector (89.45~MB per neighbor). We ran 8 multi-process distributed experiments (3 two-peer runs with 1 dedicated GPU per peer, and 5 four-peer complete-graph runs with 2 peers per server, 25 rounds, seed 42). Figures~\ref{fig:motiv-waste} and~\ref{fig:motiv-eth} and Table~\ref{tab:motiv-v100} reveal two coupled network bottlenecks.
+With a stable defense baseline in place, we measured how much bandwidth and wall-clock time TrustGraph-DFL spends on real hardware. We ran five four-peer complete-graph workloads for 25 rounds at seed 42 across two servers, each with one Tesla V100-PCIE-16GB GPU linked over 1~Gb/s Ethernet at 930 to 935~Mb/s of usable goodput. Each FP32 ResNet-18 checkpoint is 44.73~MB, so every neighbor exchange moves 44.73~MB in receiver-anchored mode and 89.45~MB in sender-anchored mode when both weights and local updates are sent.
 
 \begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig5-v100-bandwidth-waste.pdf}
-  \captionof{figure}{Post-transfer bandwidth waste on two V100 servers: per-peer FP32 bytes received per round split into useful updates, false-positive waste, and blocked-attacker waste.}
+  \includegraphics[width=0.80\linewidth]{fig5-v100-bandwidth-waste.pdf}
+  \captionof{figure}{Post-transfer FP32 bandwidth waste in four-peer runs on two V100 servers, separating sender-anchored baselines from the receiver-anchored model-poisoning reference.}
   \label{fig:motiv-waste}
 \end{inlinefigure}
 
+Figure~\ref{fig:motiv-waste} shows that post-transfer filtering wastes a large share of network traffic. In sender-anchored mode, benign peers download and discard 34.3\% to 52.4\% of received bytes, or 8.05 to 10.56~GB over 25 rounds. Even after receiver-anchored scoring halves total volume and removes most false positives on model poisoning, peers still discard 39.6\% of received traffic, or 3.98~GB, mostly from blocked attackers. This waste matters because post-transfer defense lets Byzantine peers drain link capacity every round even when their updates receive zero weight. On a shared link, rejected models directly delay the useful neighbor transfers that honest peers need to converge, so updates should be screened before full weights cross the wire.
+
 \begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig6-v100-distributed-ethernet.pdf}
-  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet for dedicated two-peer (a) and four-peer complete-graph (b) unscreened FP32 runs.}
+  \includegraphics[width=0.80\linewidth]{fig6-v100-distributed-ethernet.pdf}
+  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet for unscreened four-peer FP32 runs across sender-anchored and receiver-anchored scoring.}
   \label{fig:motiv-eth}
 \end{inlinefigure}
 
+Figure~\ref{fig:motiv-eth} and Table~\ref{tab:motiv-v100} show how those wasted transfers directly inflate round latency, and why uncompressed accepted transfers still saturate the link. Local GPU compute takes 2.06 to 2.10~s per round and PCIe copies stay under 1\% at 0.025 to 0.051~s, whereas 1~Gb/s Ethernet transfers take 3.13~s in sender-anchored mode and 1.57~s in receiver-anchored mode, or 60\% and 43.2\% of every round. Splitting transfer time into useful and discarded shares makes the latency cost clear. Wasted transfers alone burn 1.075 to 1.643~s per round in sender-anchored mode, or 20.6\% to 31.6\% of total round time, and still burn 0.620~s, or 17.1\% of every round, in receiver-anchored mode. Yet removing every rejected byte would not eliminate the network bottleneck. Useful FP32 transfers alone still take 0.947~s per round in receiver-anchored mode and 1.490 to 2.057~s in sender-anchored mode. That matters for system design because screening alone cannot make training GPU-bound. Making decentralized training compute-bound over 1~Gb/s links requires both stopping wasted transfers early and compressing the accepted models that remain.
+
 \begin{table}[htbp]
-  \caption{Unscreened FP32 TrustGraph-DFL network waste and 1~Gb/s Ethernet round time on two V100 servers (25 rounds, seed 42, zero crashes).}
+  \caption{Unscreened four-peer FP32 TrustGraph-DFL network waste and 1~Gb/s Ethernet round-time breakdown on two V100 servers (25 rounds, seed 42, zero crashes). Transfer time includes TCP plus PCIe copies (0.025--0.051~s), and GPU plus Useful Tx plus Wasted Tx equals Round.}
   \label{tab:motiv-v100}
   \centering\scriptsize
-  \setlength{\tabcolsep}{3pt}
-  \begin{tabular}{@{}llrrrrrrrr@{}}
+  \setlength{\tabcolsep}{2.6pt}
+  \begin{tabular}{@{}llrrrrrrr@{}}
     \toprule
-    Workload & Anchor & Recv (MB/r) & Waste (\%) & Waste (GB) & GPU (s) & PCIe (s) & TCP (s) & Round (s) & Comm (\%) \\
+    Workload & Anchor & Recv (MB/r) & Waste (\%) & GPU (s) & Useful Tx (s) & Wasted Tx (s) & Round (s) & Wasted Rnd (\%) \\
     \midrule
-    4p No attack & Sender & 268.4 & 34.33 & 9.21 & 2.099 & 0.050 & 3.082 & 5.231 & 59.9 \\
-    4p Label flip & Sender & 268.4 & 40.00 & 8.05 & 2.087 & 0.050 & 3.083 & 5.220 & 60.0 \\
-    4p Model poison & Sender & 268.4 & 49.33 & 9.93 & 2.058 & 0.048 & 3.082 & 5.188 & 60.3 \\
-    4p Random noise & Sender & 268.4 & 52.44 & 10.56 & 2.063 & 0.051 & 3.082 & 5.196 & 60.3 \\
-    4p Model poison & Receiver & 134.2 & 39.56 & 3.98 & 2.062 & 0.025 & 1.541 & 3.628 & 43.2 \\
-    2p No attack & Sender & 89.5 & 26.00 & 1.16 & 0.941 & 0.015 & 0.766 & 1.722 & 45.4 \\
-    2p Model poison & Sender & 89.5 & 100.00 & 2.24 & 0.935 & 0.014 & 0.766 & 1.715 & 45.5 \\
-    2p Model poison & Receiver & 44.7 & 100.00 & 1.12 & 0.940 & 0.008 & 0.385 & 1.333 & 29.4 \\
+    No attack & Sender & 268.4 & 34.33 & 2.099 & 2.057 & 1.075 & 5.231 & 20.6 \\
+    Label flip & Sender & 268.4 & 40.00 & 2.087 & 1.880 & 1.253 & 5.220 & 24.0 \\
+    Model poison & Sender & 268.4 & 49.33 & 2.058 & 1.586 & 1.544 & 5.188 & 29.8 \\
+    Random noise & Sender & 268.4 & 52.44 & 2.063 & 1.490 & 1.643 & 5.196 & 31.6 \\
+    Model poison & Receiver & 134.2 & 39.56 & 2.062 & 0.947 & 0.620 & 3.628 & 17.1 \\
     \bottomrule
   \end{tabular}
 \end{table}
-
-\begin{enumerate}
-  \item \textbf{Bandwidth wasted on rejected updates.} Because TrustGraph-DFL scores neighbors only after full transfers complete, four-peer runs discard 34.33\% to 52.44\% of downloaded bytes (8.05 to 10.56~GB over 25 rounds in sender-anchored mode, and 3.98~GB in receiver-anchored mode). In two-peer poisoning, benign peers download and discard 100\% of Byzantine traffic.
-  \item \textbf{Uncompressed accepted updates still saturate Ethernet.} Even with two peers sharing each V100 (raising compute from 0.94~s to 2.06--2.10~s), 1~Gb/s TCP takes 3.082~s per round in sender-anchored mode (60\% of round time) and 1.541~s in receiver-anchored mode (43.2\%), while PCIe host copies stay below 1\% (0.008--0.051~s). Switching model poisoning from sender-anchored to receiver-anchored halves TCP time and drops 25-round wall time from 147.8~s to 108.8~s. Yet even if every rejected byte were eliminated, accepted FP32 traffic alone would still consume 0.93~s in receiver-anchored mode and 1.56--2.02~s in sender-anchored mode, matching or exceeding a dedicated V100's 0.94~s compute time.
-\end{enumerate}
-
-These two findings show that removing rejected updates and compressing accepted updates are both necessary to make decentralized robust training compute-bound over 1~Gb/s links.
