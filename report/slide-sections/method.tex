@@ -1,70 +1,22 @@
 \section{Method}
 
-\begin{frame}[c]{Motivation: score-after-download wastes the network}
-  \small
+\begin{frame}[t]{PeerSieve: Screen early, then compress}
+  \centering
+  \includegraphics[width=0.97\textwidth,height=0.64\textheight,keepaspectratio]{fig-design-high-level-frame.png}
+  \vspace{4pt}
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.48\textwidth}
-      \centering
-      \begin{beamercolorbox}[wd=0.94\linewidth,sep=8pt,center]{motivation metric}
-        {\Large\bfseries 34--52\%}\\[-2pt]
-        \footnotesize \textbf{downloaded bytes discarded} in 4-peer tests
-      \end{beamercolorbox}
-      \vspace{8pt}
-      \begin{beamercolorbox}[wd=0.94\linewidth,sep=8pt,center]{motivation metric}
-        {\Large\bfseries 3.08 s / round}\\[-2pt]
-        \footnotesize \textbf{TCP transfer time} on 1 Gb/s Ethernet\\
-        (about 60\% of a 5.19 s round)
-      \end{beamercolorbox}
-    \end{column}
-    \begin{column}{0.48\textwidth}
+    \begin{column}{0.49\textwidth}
       \footnotesize
-      \begin{itemize}\setlength{\itemsep}{6pt}
-        \item A ResNet-18 FP32 model is \textbf{44.73 MB}.
-        \item \textbf{Download first, score afterward:} unhelpful and malicious updates have already crossed the network.
-        \item \textbf{Even receiver-anchored updates} still move one full model per neighbor.
-      \end{itemize}
+      \textcolor{psblue}{\textbf{1. Pre-transfer screening.}} Peers first exchange a tiny \textbf{0.33 MB} CountSketch ($136\times$ smaller) and skip neighbors that fail the check.
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \footnotesize
+      \textcolor{psblue}{\textbf{2. Per-layer 4-bit compression.}} Accepted models shrink from \textbf{44.73 MB to 6.32 MB} ($7.1\times$ smaller) without hurting accuracy.
     \end{column}
   \end{columns}
 \end{frame}
 
-\begin{frame}[c]{PeerSieve: screen first, then compress}
-  \footnotesize
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.32\textwidth}
-      \begin{beamercolorbox}[wd=\linewidth,sep=6pt]{contribution title}
-        \textbf{CountSketch screening}
-      \end{beamercolorbox}
-      \begin{beamercolorbox}[wd=\linewidth,sep=6pt]{contribution body}
-        \begin{itemize}\setlength{\itemsep}{4pt}
-          \item Send a compact sketch first.
-          \item Request the full update only if it passes.
-        \end{itemize}
-      \end{beamercolorbox}
-    \end{column}
-    \begin{column}{0.32\textwidth}
-      \begin{beamercolorbox}[wd=\linewidth,sep=6pt]{contribution title}
-        \textbf{Quarantine}
-      \end{beamercolorbox}
-      \begin{beamercolorbox}[wd=\linewidth,sep=6pt]{contribution body}
-        \begin{itemize}\setlength{\itemsep}{4pt}
-          \item Repeated failures trigger a cooldown.
-          \item Skip muted links; verify accepted payloads exactly.
-        \end{itemize}
-      \end{beamercolorbox}
-    \end{column}
-    \begin{column}{0.32\textwidth}
-      \begin{beamercolorbox}[wd=\linewidth,sep=6pt]{contribution title}
-        \textbf{4-bit compression}
-      \end{beamercolorbox}
-      \begin{beamercolorbox}[wd=\linewidth,sep=6pt]{contribution body}
-        \begin{itemize}\setlength{\itemsep}{4pt}
-          \item Per-layer blocks: 44.73 MB $\rightarrow$ 6.32 MB.
-          \item Error feedback recovers quantization error.
-        \end{itemize}
-      \end{beamercolorbox}
-    \end{column}
-  \end{columns}
-  \vfill
+\begin{frame}[t]{Part 1: Pre-transfer CountSketch screening}
   \centering
   \includegraphics[width=0.96\textwidth,height=0.49\textheight,keepaspectratio]{fig-design-c1-sketch-gen-frame.png}
   \vspace{2pt}

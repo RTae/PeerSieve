@@ -18,34 +18,6 @@
   \takeaway{Goal: block harmful neighbors without wasting limited network bandwidth.}
 \end{frame}
 
-\begin{frame}[c]{TrustGraph-DFL: local trust, local aggregation}
-  \centering
-  \includegraphics[width=0.96\textwidth,height=0.76\textheight,keepaspectratio]{trustgraph-dfl.png}
-\end{frame}
-
-\begin{frame}[c]{Reproduction: the literal setup and adapted benchmark}
-  \small
-  \begin{itemize}\setlength{\itemsep}{5pt}
-    \item Paper target: about \textbf{93\%} accuracy; 20 peers, 10k CIFAR-10 images, 2-convolution CNN, 200 rounds.
-    \item Our literal 10k CNN instantiation (3 seeds): \textbf{46.46\% per-peer} and \textbf{54.84\% consensus}.
-  \end{itemize}
-  \vspace{2pt}
-  \centering
-  \footnotesize
-  \begin{tabular}[t]{lccc}
-    \toprule
-    Setup & Data / rounds & Final Acc & Cons Acc \\
-    \midrule
-    Literal CNN & 10k / 200 & $46.46\pm0.85$ & $54.84\pm0.47$ \\
-    Pretrained ResNet-18 & 50k / 25 & $91.39\pm0.30$ & $92.87\pm0.22$ \\
-    \bottomrule
-  \end{tabular}
-  \vspace{6pt}
-
-  \vspace{4pt}
-  \begin{beamercolorbox}[wd=0.94\textwidth,sep=6pt,center,rounded=true]{contribution body}
-    \scriptsize For the main high-accuracy experiments, we use a pretrained ResNet-18 on all 50k images because the paper's CNN details are underspecified.
-  \end{beamercolorbox}
 \begin{frame}[t]{How TrustGraph-DFL protects peers}
   \centering
   \includegraphics[width=0.92\textwidth,height=0.45\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
