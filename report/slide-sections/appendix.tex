@@ -35,10 +35,10 @@
     \midrule
     \textbf{Label flipping} & Data poisoning & Swaps classes 0 and 1, then trains locally for 2 epochs. & Norm clipping holds \textbf{90.5\%} accuracy with \textbf{87.2\%} less traffic. \\
     \rowcolor{pssoft!60}
-    \textbf{Model poisoning} & Update reversal & Reverses and scales the mean honest update by $-10\times$. & Screening cuts acceptance from \textbf{46.1\% to 23.5\%} with \textbf{89.9\%} less traffic. \\
-    \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise at $\sigma = 0.5$. & Blocked before download at \textbf{0.0\%} accepted with \textbf{90.6\%} less traffic. \\
+    \textbf{Model poisoning} & Update reversal & Reverses and scales the mean honest update by $-10\times$. & Cuts acceptance from \textbf{46.1\% to 23.5\%}, \textbf{89.9\%} less traffic. \\
+    \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise at $\sigma = 0.5$. & Blocked before download at \textbf{0.0\%} accepted, \textbf{90.6\%} less traffic. \\
     \rowcolor{pssoft!60}
-    \textbf{Sketch forgery} & Protocol attack & Sends a benign sketch with poisoned weights, naive or nullspace. & Commit-reveal catches \textbf{100\%} at \textbf{0.0\%} accepted and mutes the peer. \\
+    \textbf{Sketch forgery} & Protocol attack & Sends a benign sketch with naive or nullspace poison. & Commit-reveal catches \textbf{100\%}, \textbf{0.0\%} accepted, and mutes peer. \\
     \textbf{ALIE, $z = 1.5$} & Stealthy poisoning & Shifts the honest mean by $-1.5\sigma$ per weight inside the honest cone. & Passes cosine checks, but $2r_i$ clipping holds \textbf{90.8\%} accuracy. \\
     \bottomrule
   \end{tabularx}
@@ -52,7 +52,7 @@
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
     \item \textbf{Compression baselines, panel a.} Per-layer 4-bit matches INT8 at \textbf{1.83--1.88$\times$ less traffic} and beats equal-budget Top-$k$ by \textbf{0.66--0.79 pp}.
-    \item \textbf{Speed and forgery defense, panels b and c.} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} at \textbf{22--32 ms} on V100, and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
+    \item \textbf{Speed and forgery defense, panels b and c.} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} at \textbf{22--32~ms} on V100, and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
   \end{itemize}
   \takeaway{Stealthy ALIE passes direction checks, but norm clipping still holds accuracy at 90.8\%.}
 \end{frame}
