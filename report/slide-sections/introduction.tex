@@ -15,27 +15,27 @@
       \includegraphics[width=\linewidth,height=0.68\textheight,keepaspectratio]{centralized_decentralized_FL_4.pdf}
     \end{column}
   \end{columns}
-  \takeaway{Goal: block harmful neighbors without wasting limited network bandwidth.}
+  \takeaway{Our goal is to block harmful neighbors without wasting limited network bandwidth.}
 \end{frame}
 
 \begin{frame}[t]{How TrustGraph-DFL protects peers}
   \centering
-  \includegraphics[width=0.92\textwidth,height=0.45\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
-  \vspace{3pt}
+  \includegraphics[width=0.95\textwidth,height=0.47\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
+  \vspace{4pt}
 
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.32\textwidth}
-      \scriptsize
+    \begin{column}{0.31\textwidth}
+      \footnotesize
       \textbf{1. Train \& exchange}\\
-      Peers train on local data and send full FP32 weights to every neighbor.
+      Peers train locally and send full FP32 weights to every neighbor.
     \end{column}
-    \begin{column}{0.32\textwidth}
-      \scriptsize
+    \begin{column}{0.34\textwidth}
+      \footnotesize
       \textbf{2. Score \& filter}\\
-      Each peer uses cosine similarity to check if a neighbor moves with its validation set, and ReLU drops any neighbor pointing the wrong way.
+      Cosine similarity checks alignment with local validation, and ReLU drops wrong directions.
     \end{column}
-    \begin{column}{0.32\textwidth}
-      \scriptsize
+    \begin{column}{0.31\textwidth}
+      \footnotesize
       \textbf{3. Aggregate locally}\\
       Trusted neighbors are weighted and blended with the peer's own model.
     \end{column}
@@ -47,12 +47,12 @@
 
 \begin{frame}[t]{Reproducing TrustGraph-DFL on CIFAR-10 ResNet-18}
   \centering
-  \includegraphics[width=0.95\textwidth,height=0.47\textheight,keepaspectratio]{fig1-attacks-50k.pdf}
+  \includegraphics[width=0.95\textwidth,height=0.48\textheight,keepaspectratio]{fig1-attacks-50k.pdf}
   \vspace{2pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{20-peer ResNet-18 baseline.} Across 50k CIFAR-10 images (25 rounds, 3 seeds), our reproduction reaches \textbf{91.4\%} per-peer and \textbf{92.9\%} consensus accuracy with zero crashes.
-    \item \textbf{Strong attack resilience.} Under 30\% Byzantine peers, it blocks random noise completely (\textbf{0.00\%} acceptance) and holds \textbf{91.5--92.4\%} consensus accuracy across all attacks.
+    \item \textbf{20-peer ResNet-18 baseline.} Across 50k CIFAR-10 images over 25 rounds and 3 seeds, our reproduction reaches \textbf{91.4\%} per-peer and \textbf{92.9\%} consensus accuracy.
+    \item \textbf{Strong attack resilience.} Under 30\% Byzantine peers, it completely blocks random noise and holds \textbf{91.5--92.4\%} consensus accuracy across all three attacks.
   \end{itemize}
   \takeaway{TrustGraph-DFL protects accuracy well, so we next measure its real cost on 1 Gb/s Ethernet.}
 \end{frame}
@@ -61,14 +61,14 @@
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \centering
-      \includegraphics[width=\linewidth,height=0.51\textheight,keepaspectratio]{fig5-v100-bandwidth-waste.pdf}
+      \includegraphics[width=\linewidth,height=0.48\textheight,keepaspectratio]{fig5-v100-bandwidth-waste.pdf}
     \end{column}
     \begin{column}{0.49\textwidth}
       \centering
-      \includegraphics[width=\linewidth,height=0.51\textheight,keepaspectratio]{fig6-v100-distributed-ethernet.pdf}
+      \includegraphics[width=\linewidth,height=0.48\textheight,keepaspectratio]{fig6-v100-distributed-ethernet.pdf}
     \end{column}
   \end{columns}
-  \vspace{4pt}
+  \vspace{7pt}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \footnotesize
@@ -79,5 +79,5 @@
       \textcolor{psred}{\textbf{2. Large accepted models.}} Even useful 44.73 MB FP32 models take \textbf{0.95--2.06 s} per round, so screening alone cannot make training fast.
     \end{column}
   \end{columns}
-  \takeaway{Fast training over 1 Gb/s Ethernet needs both early filtering before download and compression for accepted models.}
+  \takeaway{Fast training over 1 Gb/s Ethernet needs both pre-transfer screening and compression for accepted models.}
 \end{frame}

@@ -2,13 +2,12 @@
 
 \begin{frame}[t]{End-to-end results: 1 Gb/s Ethernet and 20-peer CIFAR-10}
   \centering
-  \includegraphics[width=0.99\textwidth,height=0.53\textheight,keepaspectratio]{fig19-phase2-e2e-summary.pdf}
-  \vspace{2pt}
-  \scriptsize
-  \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Much less traffic.} Cuts 4-peer Ethernet traffic by \textbf{85.9--93.3\%} and 20-peer traffic by \textbf{86.1--91.0\%}.
-    \item \textbf{Faster rounds.} Cuts round time by \textbf{31.2--35.6\%} on five of six receiver-anchored runs (\textbf{2.34--2.50 s}, \textbf{83--89\%} GPU compute), \textbf{47.3--53.1\%} sender-anchored, and \textbf{23.1\%} wall time on label flipping.
-    \item \textbf{Same FP32 accuracy.} Reaches \textbf{91.98\%} clean and \textbf{90.47--90.84\%} under 30\% Byzantine peers across all six workloads with zero crashes.
+  \includegraphics[width=0.99\textwidth,height=0.56\textheight,keepaspectratio]{fig19-phase2-e2e-summary.pdf}
+  \vspace{4pt}
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{4pt}
+    \item \textbf{Faster 1 Gb/s Ethernet rounds (left).} PeerSieve cuts round time by \textbf{31--36\%} on five of six workloads (\textbf{2.34--2.50 s}, \textbf{83--89\%} GPU compute) and trims label-flipping wall time by \textbf{23.1\%}.
+    \item \textbf{Much less traffic at FP32 accuracy (right).} Across 20 peers, PeerSieve cuts traffic by \textbf{86--91\%} while matching FP32 accuracy (\textbf{92.0\%} clean, \textbf{90.5--90.8\%} under attacks).
   \end{itemize}
 \end{frame}
 
@@ -40,23 +39,23 @@
     \textbf{Sketch forgery} & \textbf{Full PeerSieve} & \textbf{90.64} & \textbf{92.50} & \textbf{0.00} & \textbf{24.7} & \textbf{91.0} & \textbf{2.34 / 82.4} \\
     \bottomrule
   \end{tabular}}
-  \vspace{4pt}
+  \vspace{5pt}
 
-  \scriptsize
-  \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{4-bit compression} supplies most of the traffic drop (\textbf{85.9\%}) and cuts SHA-256 verification over \textbf{$10\times$}, making commit-reveal cheap.
-    \item \textbf{Screening with quarantine} cuts model-poisoning acceptance in half (\textbf{46.2\% to 23.5\%}), blocks sketch forgery (\textbf{46.2\% to 0.0\%}, \textbf{12.5$\times$} fewer rejections), and makes attack rounds fastest (\textbf{2.34 s}).
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{4pt}
+    \item \textbf{4-bit compression} drives most of the traffic cut (\textbf{85.9\%}) and drops clean round time from \textbf{3.68 s to 2.40 s} at FP32 accuracy.
+    \item \textbf{Screening with quarantine} halves poisoning acceptance (\textbf{46.1\% to 23.5\%}), blocks sketch forgery (\textbf{46.1\% to 0.0\%}), and pushes savings to \textbf{89.9--91.0\%} at \textbf{2.34 s} per round.
   \end{itemize}
 \end{frame}
 
-\begin{frame}[t]{Compression baselines and known boundaries}
+\begin{frame}[t]{Compression baselines, hashing speed, and forgery defense}
   \centering
   \includegraphics[width=0.99\textwidth,height=0.51\textheight,keepaspectratio]{fig18-phase2-baselines-and-controls.pdf}
-  \vspace{3pt}
-  \scriptsize
+  \vspace{4pt}
+  \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Compared with INT8.} Per-layer 4-bit matches or beats INT8 accuracy while using \textbf{1.83--1.88$\times$ less traffic}.
-    \item \textbf{Compared with equal-budget Top-$k$ (7.03\%).} Per-layer 4-bit beats Top-$k$ by \textbf{0.66--0.79 pp} with zero false verification rejections.
-    \item \textbf{Known limits.} Stealthy ALIE stays inside the honest direction and passes \textbf{94.4\%} of checks, though norm clipping still holds accuracy at 90.8\%. Testing a fresh adaptive attacker against random nonces remains future work.
+    \item \textbf{Compression baselines (a).} Per-layer 4-bit matches INT8 at \textbf{1.83--1.88$\times$ less traffic} and beats equal-budget Top-$k$ by \textbf{0.66--0.79 pp}.
+    \item \textbf{Speed and forgery defense (b, c).} 32-bit GPU hashing runs \textbf{2.9--4.1$\times$ faster} (\textbf{22--32 ms} on V100), and commit-reveal drops forgery acceptance from \textbf{27.5\% to 0.0\%}.
   \end{itemize}
+  \takeaway{Stealthy ALIE can pass direction checks, yet norm clipping still holds accuracy at 90.8\%.}
 \end{frame}
