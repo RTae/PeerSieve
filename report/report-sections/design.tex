@@ -80,7 +80,7 @@ Figure~\ref{fig:design-c2} compares uncompressed FP32 transfer and naive flat 4-
 
 \begin{inlinefigure}
   \includegraphics[width=\linewidth]{fig-design-c2-quant-steps-frame.png}
-  \captionof{figure}{How PeerSieve quantizes and reconstructs an accepted update in three steps: splitting tensors by size (Step~1), packing 64-weight Conv/FC blocks into 4-bit codes (Step~2), and dequantizing while carrying rounding error into the next round (Step~3).}
+  \captionof{figure}{How PeerSieve quantizes and reconstructs an accepted update in three steps: splitting tensors by size (Step~1), packing 64-weight convolution and linear blocks into 4-bit codes (Step~2), and dequantizing while carrying rounding error into the next round (Step~3).}
   \label{fig:design-c2-steps}
 \end{inlinefigure}
 

@@ -18,7 +18,7 @@
   \vspace{3pt}
   \scriptsize
   \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Step 1: Split update by layer size.} The 21 large Conv and FC tensors (99.91\% of weights) go to 4-bit blocks, while 41 tiny BatchNorm and bias tensors (0.09\%) stay exact FP32 (\textbf{0.04 MB}).
+    \item \textbf{Step 1: Split update by layer size.} The 21 large Conv and linear tensors (99.91\% of weights) go to 4-bit blocks, while 41 tiny BatchNorm and bias tensors (0.09\%) stay exact FP32 (\textbf{0.04 MB}).
     \item \textbf{Step 2: Pack 64 weights per 4-bit block.} Each 64-weight slice maps to 16 levels packed 2 codes per byte with a 4-byte FP16 header, shrinking 256 B to 36 B (\textbf{6.32 MB} total, $7.1\times$ smaller).
     \item \textbf{Step 3: Decode and carry error forward.} Both peers update a matching saved copy only on sent edges so skipped rounds stay bit-synced, carrying rounding error into the next round (\textbf{+1.2--1.7 pp}).
   \end{itemize}
