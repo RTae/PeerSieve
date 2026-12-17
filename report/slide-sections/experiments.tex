@@ -14,36 +14,57 @@
 \begin{frame}[t]{Component ablation shows why both parts matter}
   \centering
   \scriptsize
-  \renewcommand{\arraystretch}{0.94}
-  \setlength{\tabcolsep}{4.0pt}
+  \renewcommand{\arraystretch}{0.83}
+  \setlength{\aboverulesep}{0.15ex}
+  \setlength{\belowrulesep}{0.15ex}
+  \setlength{\tabcolsep}{10.5pt}
   \resizebox{\textwidth}{!}{%
-  \begin{tabular}{@{}llrrrrrr@{}}
+  \begin{tabular}{@{}llrrrrrrr@{}}
     \toprule
-    Attack & Configuration & Peer (\%) & Cons. (\%) & Byz. (\%) & MB/r & Saved (\%) & V100 Rnd / Wall (s) \\
+    Attack & Configuration & Peer (\%) & Cons. (\%) & FPR (\%) & Byz. (\%) & Recv (MB/r) & Saved (\%) & V100 Rnd / Wall (s) \\
     \midrule
-    No attack & FP32 baseline & 91.95 & 93.04 & 0.00 & 289.2 & 0.0 & 3.68 / 154.0 \\
-    No attack & Screening only (FP32) & 91.97 & 93.03 & 0.00 & 273.4 & 5.4 & 3.98 / 125.9 \\
-    No attack & 4-bit only & 91.95 & 92.96 & 0.00 & 40.9 & 85.9 & 2.40 / 84.4 \\
+    No attack & FP32 baseline & 91.95 & 93.04 & 7.60 & 0.00 & 289.2 & 0.0 & 3.677 / 154.0 \\
+    No attack & Pre-transfer screening & 91.97 & 93.03 & 7.79 & 0.00 & 273.4 & 5.4 & 3.984 / 125.9 \\
+    No attack & 4-bit compression & 91.95 & 92.96 & 7.63 & 0.00 & 40.9 & 85.9 & 2.403 / 84.4 \\
     \rowcolor{pssoft}
-    \textbf{No attack} & \textbf{Full PeerSieve} & \textbf{91.98} & \textbf{93.01} & \textbf{0.00} & \textbf{40.2} & \textbf{86.1} & \textbf{2.50 / 86.7} \\
+    \textbf{No attack} & \textbf{Full PeerSieve} & \textbf{91.98} & \textbf{93.01} & \textbf{7.81} & \textbf{0.00} & \textbf{40.2} & \textbf{86.1} & \textbf{2.496 / 86.7} \\
     \midrule
-    Model poison & FP32 baseline & 90.37 & 91.75 & 46.11 & 274.8 & 0.0 & 3.63 / 114.0 \\
-    Model poison & Screening only (FP32) & 90.86 & 92.20 & 24.50 & 186.8 & 31.9 & 3.90 / 116.2 \\
-    Model poison & 4-bit only & 90.44 & 91.78 & 46.15 & 38.8 & 85.9 & 2.37 / 82.4 \\
+    Label flip & FP32 baseline & 90.50 & 92.51 & 7.36 & 69.71 & 274.8 & 0.0 & 3.668 / 133.5 \\
+    Label flip & Pre-transfer screening & 89.69 & 92.56 & 7.93 & 68.31 & 235.8 & 14.2 & 4.651 / 140.0 \\
+    Label flip & 4-bit compression & 90.49 & 92.62 & 7.13 & 70.61 & 38.8 & 85.9 & 2.400 / 101.3 \\
     \rowcolor{pssoft}
-    \textbf{Model poison} & \textbf{Full PeerSieve} & \textbf{90.84} & \textbf{92.26} & \textbf{23.46} & \textbf{27.8} & \textbf{89.9} & \textbf{2.34 / 81.7} \\
+    \textbf{Label flip} & \textbf{Full PeerSieve} & \textbf{90.47} & \textbf{92.54} & \textbf{7.32} & \textbf{69.31} & \textbf{35.2} & \textbf{87.2} & \textbf{3.190 / 102.7} \\
     \midrule
-    Sketch forgery & FP32 baseline & 90.37 & 91.75 & 46.11 & 274.8 & 0.0 & 3.64 / 113.7 \\
-    Sketch forgery & 4-bit only & 90.44 & 91.78 & 46.15 & 38.8 & 85.9 & 2.37 / 82.8 \\
+    Model poison & FP32 baseline & 90.37 & 91.75 & 9.06 & 46.11 & 274.8 & 0.0 & 3.632 / 114.0 \\
+    Model poison & Pre-transfer screening & 90.86 & 92.20 & 9.06 & 24.50 & 186.8 & 31.9 & 3.902 / 116.2 \\
+    Model poison & 4-bit compression & 90.44 & 91.78 & 8.41 & 46.15 & 38.8 & 85.9 & 2.368 / 82.4 \\
     \rowcolor{pssoft}
-    \textbf{Sketch forgery} & \textbf{Full PeerSieve} & \textbf{90.64} & \textbf{92.50} & \textbf{0.00} & \textbf{24.7} & \textbf{91.0} & \textbf{2.34 / 82.4} \\
+    \textbf{Model poison} & \textbf{Full PeerSieve} & \textbf{90.84} & \textbf{92.26} & \textbf{8.49} & \textbf{23.46} & \textbf{27.8} & \textbf{89.9} & \textbf{2.338 / 81.7} \\
+    \midrule
+    Random noise & FP32 baseline & 90.72 & 92.52 & 9.22 & 0.00 & 274.8 & 0.0 & 3.640 / 114.1 \\
+    Random noise & Pre-transfer screening & 90.68 & 92.53 & 9.11 & 0.00 & 175.8 & 35.9 & 3.139 / 106.9 \\
+    Random noise & 4-bit compression & 90.69 & 92.46 & 8.62 & 0.00 & 38.8 & 85.9 & 2.366 / 82.6 \\
+    \rowcolor{pssoft}
+    \textbf{Random noise} & \textbf{Full PeerSieve} & \textbf{90.66} & \textbf{92.50} & \textbf{9.17} & \textbf{0.00} & \textbf{25.9} & \textbf{90.6} & \textbf{2.344 / 81.5} \\
+    \midrule
+    Sketch forgery & FP32 baseline & 90.37 & 91.75 & 9.06 & 46.11 & 274.8 & 0.0 & 3.636 / 113.7 \\
+    Sketch forgery & Pre-transfer screening & 90.68 & 92.52 & 8.95 & 0.00 & 168.0 & 38.8 & 3.149 / 105.0 \\
+    Sketch forgery & 4-bit compression & 90.44 & 91.78 & 8.41 & 46.15 & 38.8 & 85.9 & 2.366 / 82.8 \\
+    \rowcolor{pssoft}
+    \textbf{Sketch forgery} & \textbf{Full PeerSieve} & \textbf{90.64} & \textbf{92.50} & \textbf{9.35} & \textbf{0.00} & \textbf{24.7} & \textbf{91.0} & \textbf{2.340 / 82.4} \\
+    \midrule
+    ALIE ($z=1.5$) & FP32 baseline & 90.75 & 91.92 & 8.96 & 95.54 & 274.8 & 0.0 & 3.639 / 114.4 \\
+    ALIE ($z=1.5$) & Pre-transfer screening & 90.77 & 91.92 & 8.97 & 95.54 & 258.7 & 5.8 & 4.008 / 125.7 \\
+    ALIE ($z=1.5$) & 4-bit compression & 90.78 & 92.02 & 8.67 & 94.89 & 38.8 & 85.9 & 2.366 / 82.8 \\
+    \rowcolor{pssoft}
+    \textbf{ALIE ($z=1.5$)} & \textbf{Full PeerSieve} & \textbf{90.78} & \textbf{91.93} & \textbf{8.09} & \textbf{94.39} & \textbf{38.3} & \textbf{86.1} & \textbf{2.504 / 85.3} \\
     \bottomrule
   \end{tabular}}
-  \vspace{5pt}
+  \vspace{1pt}
 
-  \footnotesize
-  \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{4-bit compression} provides most of the \textbf{85.9\%} traffic cut and lowers clean round time from \textbf{3.68~s to 2.40~s} at FP32 accuracy.
-    \item \textbf{Screening with quarantine} cuts model-poisoning acceptance from \textbf{46.1\% to 23.5\%} and sketch forgery to \textbf{0.0\%}. Traffic savings reach \textbf{89.9--91.0\%} at \textbf{2.34~s} per round.
+  \scriptsize
+  \begin{itemize}\setlength{\itemsep}{1.5pt}
+    \item \textbf{4-bit compression} provides the \textbf{85.9\%} traffic cut and lowers clean round time from \textbf{3.68~s to 2.40~s}.
+    \item \textbf{Screening with quarantine} cuts model-poisoning acceptance from \textbf{46.1\% to 23.5\%}, blocks sketch forgery at \textbf{0.0\%}, and reaches \textbf{89.9--91.0\%} savings at \textbf{2.34~s}.
   \end{itemize}
 \end{frame}
