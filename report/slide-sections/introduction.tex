@@ -37,7 +37,7 @@
     \begin{column}{0.32\textwidth}
       \scriptsize
       \textbf{3. Aggregate locally}\\
-      Trusted neighbors are weighted and blended with the peer's own model ($\alpha = 0.5$).
+      Trusted neighbors are weighted and blended with the peer's own model.
     \end{column}
   \end{columns}
   \takeaway{No central server, but every neighbor's full 44.73 MB model crosses the wire before filtering.}
@@ -45,25 +45,16 @@
 
 \section{Motivation}
 
-\begin{frame}[t]{Baseline audit and non-IID false positives}
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.45\textwidth}
-      \scriptsize
-      \textbf{What our CIFAR-10 audit exposed:}
-      \begin{itemize}\setlength{\itemsep}{2.5pt}
-        \item \textbf{Wrong gradient sign.} The paper uses the uphill gradient, so flipping to descent fixes honest alignment.
-        \item \textbf{Missing norm caps.} Cosine ignores update size, so clipping gradients and neighbor updates stops every crash.
-        \item \textbf{Adapted testbed.} The 10k CNN hit 54.8\% consensus, so we use pretrained ResNet-18 on 50k images (\textbf{91.95\% / 93.04\%}).
-        \item \textbf{High false positives.} Sender-anchored scoring rejects \textbf{$\sim$40\%} of honest peers. Comparing to the receiver's model on balanced validation drops FPR to \textbf{7--9\%}.
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.53\textwidth}
-      \centering
-      \vspace{4pt}
-      \includegraphics[width=\linewidth,height=0.60\textheight,keepaspectratio]{fig4-fpr-rxdelta-50k.pdf}
-    \end{column}
-  \end{columns}
-  \takeaway{Receiver-anchored scoring cuts baseline traffic in half (44.73 MB) and keeps false positives in the 3--9\% target.}
+\begin{frame}[t]{Reproducing TrustGraph-DFL on CIFAR-10 ResNet-18}
+  \centering
+  \includegraphics[width=0.95\textwidth,height=0.47\textheight,keepaspectratio]{fig1-attacks-50k.pdf}
+  \vspace{2pt}
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{4pt}
+    \item \textbf{20-peer ResNet-18 baseline.} Across 50k CIFAR-10 images (25 rounds, 3 seeds), our reproduction reaches \textbf{91.4\%} per-peer and \textbf{92.9\%} consensus accuracy with zero crashes.
+    \item \textbf{Strong attack resilience.} Under 30\% Byzantine peers, it blocks random noise completely (\textbf{0.00\%} acceptance) and holds \textbf{91.5--92.4\%} consensus accuracy across all attacks.
+  \end{itemize}
+  \takeaway{TrustGraph-DFL protects accuracy well, so we next measure its real cost on 1 Gb/s Ethernet.}
 \end{frame}
 
 \begin{frame}[t]{Two real bottlenecks on 1 Gb/s Ethernet}

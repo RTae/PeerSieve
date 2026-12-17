@@ -1,6 +1,13 @@
-\section{Appendix}
+\section*{Appendix}
 
-\begin{frame}[t]{Backup slide}
-  \small
-  % TODO: Add backup figures or tables.
+\begin{frame}[t,noframenumbering]{Appendix: How CountSketch builds and scores updates}
+  \centering
+  \includegraphics[width=0.98\textwidth,height=0.54\textheight,keepaspectratio]{fig-design-c1-sketch-gen-frame.png}
+  \vspace{3pt}
+  \scriptsize
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item \textbf{Step 1: Hash weights into 5 compact rows.} Each peer hashes all 11.18M floats with random $+1$/$-1$ signs into 5 rows of 16,384 buckets (\textbf{0.33 MB}, $136\times$ smaller) using a shared round seed.
+    \item \textbf{Step 2: Subtract own base sketch.} Because CountSketch is linear, subtracting the receiver's starting-model sketch cancels shared weights and leaves only the neighbor's update.
+    \item \textbf{Step 3: Take the middle of 5 row scores.} Comparing each row against the receiver's validation sketch and taking the median cancels hash collisions so the receiver decides before any weights move.
+  \end{itemize}
 \end{frame}
