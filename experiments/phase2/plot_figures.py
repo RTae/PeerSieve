@@ -1998,6 +1998,414 @@ def plot_phase2_v2_octave_50k(
     fs.save(fig, out_dir, "fig15-phase2-v2-octave-50k")
 
 
+def plot_phase2_ablation_v100_ethernet(
+    ablation_v100_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot matched 4-peer 1 Gb/s Ethernet round time across all four 2x2 ablation arms (Fig. 16).
+
+    Args:
+        ablation_v100_data: Parsed report/data/phase2_ablation_v100_2node.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    runs = ablation_v100_data["runs"]
+    rx_map = {
+        (str(r["attack"]), str(r["arm"])): r["metrics"]
+        for r in runs
+        if str(r["anchor"]) == "receiver"
+    }
+
+    atk_specs = [
+        ("none", "No Attack"),
+        ("label_flip_all", "Label Flip"),
+        ("model_poison", "Model Poison"),
+        ("random_noise", "Random Noise"),
+        ("sketch_spoof", "Sketch Forgery"),
+        ("alie", "ALIE"),
+    ]
+    arm_specs = [
+        ("basic", "Transfer: FP32 Baseline", fs.PALETTE["red_2"]),
+        ("sketch_quarantine", "Transfer: Screening (FP32)", fs.PALETTE["teal"]),
+        ("q4", "Transfer: 4-Bit Only", fs.PALETTE["blue_secondary"]),
+        ("full", "Transfer: Full PeerSieve", fs.PALETTE["blue_main"]),
+    ]
+
+    fig, ax = plt.subplots(1, 1, figsize=(12.6, 5.9))
+    fs.light_grid(ax, "y")
+
+    x = np.arange(len(atk_specs), dtype=float) * 1.15
+    bw = 0.21
+    offs = [-0.345, -0.115, +0.115, +0.345]
+
+    totals_by_arm: dict[str, list[float]] = {arm: [] for arm, _, _ in arm_specs}
+    logger.info("Fig. 16 Matched 4-Peer V100 Receiver-Anchored Ablation Round Time (seconds)")
+    for arm_idx, (arm, tx_label, tx_col) in enumerate(arm_specs):
+        comps, ovhs, txs = [], [], []
+        for atk, _ in atk_specs:
+            m = rx_map[(atk, arm)]
+            rc = m["round_components_sec"]
+            c = float(rc["train"]) + float(rc["val"]) + float(rc["agg"])
+            o = float(rc["quant"]) + float(rc["screen"])
+            t = float(rc["d2h"]) + float(rc["tcp"]) + float(rc["h2d"])
+            comps.append(c)
+            ovhs.append(o)
+            txs.append(t)
+            totals_by_arm[arm].append(float(m["round_latency_sec"]))
+        c_arr = np.array(comps)
+        o_arr = np.array(ovhs)
+        t_arr = np.array(txs)
+        pos = x + offs[arm_idx]
+        ax.bar(
+            pos,
+            c_arr,
+            width=bw,
+            color=fs.PALETTE["gray"],
+            edgecolor="black",
+            linewidth=1.4,
+            label=("GPU Compute (+ Verify)" if arm_idx == 0 else None),
+            zorder=3,
+        )
+        if arm != "basic":
+            ax.bar(
+                pos,
+                o_arr,
+                bottom=c_arr,
+                width=bw,
+                color=fs.PALETTE["green_3"],
+                edgecolor="black",
+                linewidth=1.4,
+                label=("Screen + Quant Overhead" if arm_idx == 1 else None),
+                zorder=3,
+            )
+        ax.bar(
+            pos,
+            t_arr,
+            bottom=c_arr + o_arr,
+            width=bw,
+            color=tx_col,
+            edgecolor="black",
+            linewidth=1.4,
+            label=tx_label,
+            zorder=3,
+        )
+
+    for idx, (atk, _) in enumerate(atk_specs):
+        t_base = totals_by_arm["basic"][idx]
+        t_scr = totals_by_arm["sketch_quarantine"][idx]
+        t_q4 = totals_by_arm["q4"][idx]
+        t_full = totals_by_arm["full"][idx]
+        diff_pct = 100.0 * (t_full - t_base) / max(t_base, 1e-9)
+        ax.text(x[idx] + offs[0], t_base + 0.08, f"{t_base:.2f}s", ha="center", va="bottom", fontsize=8.4, color=fs.INK)
+        if atk == "label_flip_all":
+            ax.text(x[idx] + offs[1], t_scr + 0.08, f"{t_scr:.2f}s", ha="center", va="bottom", fontsize=8.1, color=fs.PALETTE["teal"], fontweight="bold")
+        ax.text(
+            x[idx] + offs[3] + 0.04,
+            t_full + 0.08,
+            f"{t_full:.2f}s\n({diff_pct:+.0f}%)",
+            ha="center",
+            va="bottom",
+            fontsize=8.2,
+            fontweight="bold",
+            color=fs.PALETTE["blue_main"],
+        )
+        logger.info(
+            "  {:15s}: basic={:.3f}s | scr={:.3f}s | q4={:.3f}s | full={:.3f}s ({:+.1f}%)",
+            atk,
+            t_base,
+            t_scr,
+            t_q4,
+            t_full,
+            diff_pct,
+        )
+
+    ymax = max(max(v) for v in totals_by_arm.values()) * 1.38
+    ax.set_xticks(x)
+    ax.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.8)
+    ax.set_ylabel("Median Per-Peer Round Time (seconds)")
+    ax.set_title("Matched 4-Peer 1 Gb/s Ethernet Round Time (Receiver-Anchored, 6 Attacks)", pad=10, fontweight="bold")
+    ax.set_xlim(x[0] - 0.62, x[-1] + 0.68)
+    ax.set_ylim(0, ymax)
+    ax.legend(loc="upper center", ncol=3, fontsize=9.2, columnspacing=1.1, handletextpad=0.5)
+
+    top = fs.header(
+        fig,
+        "Matched 1 Gb/s Ethernet Round Time Across All Four Ablation Arms",
+        "2x Tesla V100-PCIE-16GB (4 peers, degree 3, 1 Gb/s Ethernet MTU 1500, ResNet-18, 25 rounds, seed 42, receiver-anchored)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Four bars per workload: FP32 Baseline, Pre-Transfer Screening, 4-Bit Compression, and Full PeerSieve (matched commit 456a1ff).",
+        "Full PeerSieve cuts round time by 31-36% on five workloads (2.34-2.50 s, 83-89% GPU compute) and cuts 25-round wall time by 23.1% on label flipping.",
+    )
+    fig.subplots_adjust(left=0.068, right=0.985, top=top - 0.09, bottom=bot + 0.85 / 5.9)
+    fs.save(fig, out_dir, "fig16-phase2-ablation-v100-ethernet")
+
+
+def plot_phase2_ablation_20peer_50k(
+    ablation_octave_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot matched 20-peer 3-seed accuracy and receive traffic across all four 2x2 ablation arms (Fig. 17).
+
+    Args:
+        ablation_octave_data: Parsed report/data/phase2_ablation_octave_50k_3seed.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    runs = ablation_octave_data["runs"]
+    atk_specs = [
+        ("none", "None"),
+        ("label_flip_all", "Label\nFlip"),
+        ("model_poison", "Model\nPoison"),
+        ("random_noise", "Random\nNoise"),
+        ("sketch_spoof", "Sketch\nForgery"),
+        ("alie", "ALIE"),
+    ]
+    arm_specs = [
+        ("basic", "FP32 Baseline", fs.PALETTE["red_2"]),
+        ("sketch_quarantine", "Pre-Transfer Screening", fs.PALETTE["teal"]),
+        ("q4", "4-Bit Compression", fs.PALETTE["blue_secondary"]),
+        ("full", "Full PeerSieve", fs.PALETTE["blue_main"]),
+    ]
+
+    grouped: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for r in runs:
+        if str(r["anchor"]) != "receiver":
+            continue
+        grouped.setdefault((str(r["attack"]), str(r["arm"])), []).append(r["metrics"])
+
+    fig, (ax_acc, ax_wire) = plt.subplots(1, 2, figsize=(15.4, 5.8), gridspec_kw={"width_ratios": [1.0, 1.0]})
+    fs.light_grid(ax_acc, "y")
+    fs.light_grid(ax_wire, "y")
+
+    x = np.arange(len(atk_specs), dtype=float)
+    bw = 0.19
+    offs = [-0.30, -0.10, +0.10, +0.30]
+    y_bot = 85.0
+
+    logger.info("Fig. 17 Matched 20-Peer 3-Seed Receiver-Anchored Ablation Accuracy & Traffic")
+    for arm_idx, (arm, lbl, col) in enumerate(arm_specs):
+        acc_m, acc_s, wire_m = [], [], []
+        for atk, _ in atk_specs:
+            ms = grouped[(atk, arm)]
+            accs = np.array([float(m["final_acc_pct"]) for m in ms], dtype=float)
+            wires = np.array([float(m["wire_mb_per_peer_round"]) for m in ms], dtype=float)
+            acc_m.append(float(np.mean(accs)))
+            acc_s.append(float(np.std(accs)))
+            wire_m.append(float(np.mean(wires)))
+        pos = x + offs[arm_idx]
+        ax_acc.bar(
+            pos,
+            np.array(acc_m) - y_bot,
+            bottom=y_bot,
+            yerr=acc_s,
+            width=bw,
+            color=col,
+            edgecolor="black",
+            linewidth=1.3,
+            error_kw={"ecolor": "black", "elinewidth": 1.0, "capsize": 2.0},
+            label=lbl,
+            zorder=3,
+        )
+        ax_wire.bar(
+            pos,
+            wire_m,
+            width=bw,
+            color=col,
+            edgecolor="black",
+            linewidth=1.3,
+            label=lbl,
+            zorder=3,
+        )
+        if arm == "full":
+            for idx, (atk, _) in enumerate(atk_specs):
+                base_w = float(np.mean([float(m["wire_mb_per_peer_round"]) for m in grouped[(atk, "basic")]]))
+                sav = 100.0 * (1.0 - wire_m[idx] / max(base_w, 1e-9))
+                ax_wire.text(
+                    pos[idx] + 0.04,
+                    wire_m[idx] + 7.0,
+                    f"-{sav:.0f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=8.3,
+                    fontweight="bold",
+                    color=fs.PALETTE["blue_main"],
+                )
+                logger.info(
+                    "  {:15s}: full acc={:.2f}+/-{:.2f}% | wire={:.2f} MB/r (-{:.1f}%)",
+                    atk,
+                    acc_m[idx],
+                    acc_s[idx],
+                    wire_m[idx],
+                    sav,
+                )
+
+    ax_acc.set_xticks(x)
+    ax_acc.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.2)
+    ax_acc.set_ylabel("Final Benign Peer Accuracy (%)")
+    ax_acc.set_title("(a) 20-Peer 3-Seed Accuracy (6 Attacks)", pad=10, fontweight="bold")
+    ax_acc.set_xlim(-0.55, len(atk_specs) - 0.45)
+    ax_acc.set_ylim(y_bot, 94.8)
+    ax_acc.legend(loc="upper right", ncol=2, fontsize=8.4, columnspacing=0.9, handletextpad=0.4)
+
+    ax_wire.set_xticks(x)
+    ax_wire.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.2)
+    ax_wire.set_ylabel("Received Traffic / Peer / Round (MB)")
+    ax_wire.set_title("(b) 20-Peer Receive Traffic & Savings", pad=10, fontweight="bold")
+    ax_wire.set_xlim(-0.55, len(atk_specs) - 0.45)
+    ax_wire.set_ylim(0, 385.0)
+    ax_wire.legend(loc="upper right", ncol=2, fontsize=8.4, columnspacing=0.9, handletextpad=0.4)
+
+    top = fs.header(
+        fig,
+        "Matched 20-Peer 50k CIFAR-10 Accuracy and Receive Traffic Across Ablation Arms",
+        "8x NVIDIA A100-PCIE-40GB (20 peers, Erdos-Renyi p=0.3, 30% Byzantine on attacks, 25 rounds, 3 seeds, receiver-anchored)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Panel (a): Full PeerSieve matches or exceeds FP32 accuracy on four of six attacks and stays within 0.06 pp on the other two.",
+        "Panel (b): 4-bit compression supplies the main 85.9% reduction, and pre-transfer screening pushes poisoning/noise/forgery savings to 89.9-91.0%.",
+    )
+    fig.subplots_adjust(left=0.055, right=0.988, top=top - 0.09, bottom=bot + 0.90 / 5.8, wspace=0.18)
+    fs.save(fig, out_dir, "fig17-phase2-ablation-20peer-50k")
+
+
+def plot_phase2_baselines_and_controls(
+    q_data: dict[str, object],
+    v2_data: dict[str, object],
+    octave_v2_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot compression baselines, GPU hashing speedup, and historical adaptive forgery (Fig. 18).
+
+    Args:
+        q_data: Parsed report/data/phase2_v100_quant_2node.json dictionary (for 64-bit Carter-Wegman timing).
+        v2_data: Parsed report/data/phase2_v2_v100_2node.json dictionary (for 32-bit avalanche timing).
+        octave_v2_data: Parsed report/data/phase2_v2_octave_50k_3seed.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    suites = octave_v2_data["suites"]
+    v2_50k_map = {str(r["run_name"]): r for r in suites["v2_50k"]["aggregated"]}
+    base_map = {str(r["run_name"]): r for r in suites["v2_baselines_50k"]["aggregated"]}
+    adapt_map = {str(r["run_name"]): r for r in suites["v2_adaptive_50k"]["aggregated"]}
+    v1_map = {str(r["label"]): r for r in q_data["runs"]}
+    v2_map = {str(r["label"]): r for r in v2_data["runs"]}
+
+    fig, (ax_b, ax_sc, ax_c) = plt.subplots(1, 3, figsize=(19.0, 6.0), gridspec_kw={"width_ratios": [1.02, 1.32, 0.96]})
+    for ax in (ax_b, ax_sc, ax_c):
+        fs.light_grid(ax, "y")
+
+    # Panel (a): Compression baselines (INT8 vs Top-k vs PeerSieve 4-bit)
+    base_atks = [("none", "None"), ("model_poison", "Model\nPoison"), ("alie", "ALIE")]
+    xb = np.arange(len(base_atks), dtype=float)
+    bwb = 0.24
+    for idx, (atk, _) in enumerate(base_atks):
+        rq8 = base_map[f"v2_baselines_50k/{atk}__v2_sketch_q8_ef"]
+        rtk = base_map[f"v2_baselines_50k/{atk}__v2_sketch_topk_ef"]
+        rq4 = v2_50k_map[f"v2_50k/{atk}__v2_full"]
+        bars = [
+            (-0.27, float(rq8["wire_actual_mb"]), float(rq8["acc_mean"]), fs.PALETTE["gray"], "Screen + INT8"),
+            (0.0, float(rtk["wire_actual_mb"]), float(rtk["acc_mean"]), fs.PALETTE["red_2"], "Screen + Top-k (7.03%)"),
+            (+0.27, float(rq4["wire_actual_mb"]), float(rq4["acc_mean"]), fs.PALETTE["blue_main"], "PeerSieve (4-bit)"),
+        ]
+        for off, wv, av, col, lbl in bars:
+            ax_b.bar(idx + off, wv, width=bwb, color=col, edgecolor="black", linewidth=1.4, label=(lbl if idx == 0 else None), zorder=3)
+            ax_b.text(idx + off, wv + 1.5, f"{av:.1f}%", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=fs.INK)
+    ax_b.set_xticks(xb)
+    ax_b.set_xticklabels([lbl for _, lbl in base_atks], fontsize=10.2)
+    ax_b.set_ylabel("Received Traffic / Round (MB)")
+    ax_b.set_title("(a) Compression Baselines (20 Peers)", pad=10, fontweight="bold")
+    ax_b.set_xlim(-0.55, len(base_atks) - 0.45)
+    ax_b.set_ylim(0, 102.0)
+    ax_b.legend(loc="upper right", ncol=1, fontsize=8.4)
+
+    # Panel (b): GPU CountSketch hashing speedup (64-bit Carter-Wegman vs Vectorized int32 Avalanche)
+    scr_specs = [
+        ("4p_none_rxdelta_sketch_q4_ef", "4p_none_rxdelta_v2_full", "No Atk\n(rx)"),
+        ("4p_model_poison_rxdelta_sketch_q4_ef", "4p_model_poison_rxdelta_v2_full", "Poison\n(rx)"),
+        ("4p_sketch_spoof_rxdelta_sketch_q4_ef", "4p_sketch_spoof_rxdelta_v2_full", "Forgery\n(rx)"),
+        ("4p_none_sender_sketch_q4_ef", "4p_none_sender_v2_full", "No Atk\n(snd)"),
+        ("4p_model_poison_sender_sketch_q4_ef", "4p_model_poison_sender_v2_full", "Poison\n(snd)"),
+        ("4p_random_noise_sender_sketch_q4_ef", "4p_random_noise_sender_v2_full", "Noise\n(snd)"),
+    ]
+    s_v1_ms, s_v2_ms, speedups = [], [], []
+    for kv1, kv2, _ in scr_specs:
+        t1 = _median_val(v1_map[kv1]["system_metrics"]["screening_metrics"], "sketch_sec_per_peer") * 1000.0
+        t2 = _median_val(v2_map[kv2]["system_metrics"]["screening_metrics"], "sketch_sec_per_peer") * 1000.0
+        s_v1_ms.append(t1)
+        s_v2_ms.append(t2)
+        speedups.append(t1 / max(t2, 1e-6))
+    xs = np.arange(len(scr_specs), dtype=float)
+    bws = 0.34
+    ax_sc.bar(xs - 0.19, s_v1_ms, width=bws, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.4, label="64-bit Carter-Wegman", zorder=3)
+    ax_sc.bar(xs + 0.19, s_v2_ms, width=bws, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.4, label="Vectorized int32 Avalanche", zorder=3)
+    for xi, t2, sp in zip(xs, s_v2_ms, speedups):
+        ax_sc.text(xi + 0.19, t2 + 2.2, f"{sp:.1f}x", ha="center", va="bottom", fontsize=8.6, fontweight="bold", color=fs.PALETTE["blue_main"])
+    ax_sc.set_xticks(xs)
+    ax_sc.set_xticklabels([lbl for _, _, lbl in scr_specs], fontsize=9.6)
+    ax_sc.set_ylabel("GPU Screening Time (ms / round)")
+    ax_sc.set_title("(b) CountSketch GPU Hashing (4-Peer V100)", pad=10, fontweight="bold")
+    ax_sc.set_xlim(-0.55, len(scr_specs) - 0.45)
+    ax_sc.set_ylim(0, max(s_v1_ms) * 1.32)
+    ax_sc.legend(loc="upper right", ncol=1, fontsize=8.4)
+
+    # Panel (c): Historical adaptive sketch forgery (20 peers, 3 seeds)
+    ad_specs = [
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_fp32", "Det.\nFP32", fs.PALETTE["red_strong"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_cr_fp32", "Commit\nFP32", fs.PALETTE["blue_secondary"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v1_det_q4", "Det.\n4-bit", fs.PALETTE["green_3"]),
+        ("v2_adaptive_50k/adaptive_sketch_spoof__v2_full_q4", "Full\n4-bit", fs.PALETTE["blue_main"]),
+    ]
+    xc = np.arange(len(ad_specs), dtype=float)
+    byz_vals = [float(adapt_map[k]["byz_accept_mean"]) for k, _, _ in ad_specs]
+    byz_stds = [float(adapt_map[k]["byz_accept_std"]) for k, _, _ in ad_specs]
+    sav_vals = [float(adapt_map[k]["total_bandwidth_saved_pct_mean"]) for k, _, _ in ad_specs]
+    cols_c = [col for _, _, col in ad_specs]
+    ax_c.bar(
+        xc,
+        byz_vals,
+        yerr=byz_stds,
+        width=0.52,
+        color=cols_c,
+        edgecolor="black",
+        linewidth=1.4,
+        error_kw={"ecolor": "black", "elinewidth": 1.1, "capsize": 2.4},
+        zorder=3,
+    )
+    max_top_c = max(bv + bs for bv, bs in zip(byz_vals, byz_stds))
+    for xi, bv, bs, sv, (key, _, _) in zip(xc, byz_vals, byz_stds, sav_vals, ad_specs):
+        vrej = float(adapt_map[key]["verify_rejected_edges_mean"])
+        col_txt = fs.PALETTE["red_strong"] if bv > 0.05 else fs.PALETTE["blue_main"]
+        ax_c.text(
+            xi,
+            bv + bs + 1.4,
+            f"{bv:.1f}%\n{vrej:.0f} caught\n-{sv:.0f}% BW",
+            ha="center",
+            va="bottom",
+            fontsize=8.2,
+            fontweight="bold",
+            color=col_txt,
+        )
+    ax_c.set_xticks(xc)
+    ax_c.set_xticklabels([lbl for _, lbl, _ in ad_specs], fontsize=9.6)
+    ax_c.set_ylabel("Byzantine Acceptance (%)")
+    ax_c.set_title("(c) Historical Adaptive Forgery (20 Peers)", pad=10, fontweight="bold")
+    ax_c.set_xlim(-0.55, len(ad_specs) - 0.45)
+    ax_c.set_ylim(0, max(max_top_c * 1.38, 44.0))
+
+    top = fs.header(
+        fig,
+        "Compression Baselines, GPU Hashing Speedup, and Adaptive Forgery Control",
+        "20-peer 3-seed A100 baselines and adaptive forgery (panels a, c); 4-peer V100 GPU screening time (panel b)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Panel (a): Per-layer 4-bit matches INT8 at 1.83x-1.88x lower traffic and beats equal-budget 7.03% Top-k by 0.66-0.79 pp.",
+        f"Panel (b): Vectorized int32 hashing speeds up V100 screening by {min(speedups):.1f}x-{max(speedups):.1f}x. Panel (c): Historical commit-reveal prototype (see text).",
+    )
+    fig.subplots_adjust(left=0.048, right=0.988, top=top - 0.09, bottom=bot + 0.92 / 6.0, wspace=0.22)
+    fs.save(fig, out_dir, "fig18-phase2-baselines-and-controls")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
@@ -2007,10 +2415,12 @@ def plot_cli(
     data_octave_quant: Annotated[Path, typer.Option(help="Committed Phase 2 20-peer 50k 3-seed octave 4-bit quantization JSON dataset.")] = Path("report/data/phase2_octave_quant_50k_3seed.json"),
     data_v2_v100: Annotated[Path, typer.Option(help="Committed PeerSieve v2 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase2_v2_v100_2node.json"),
     data_octave_v2: Annotated[Path, typer.Option(help="Optional PeerSieve v2 20-peer 50k 3-seed octave JSON dataset (plotted when present).")] = Path("report/data/phase2_v2_octave_50k_3seed.json"),
+    data_ablation_v100: Annotated[Path, typer.Option(help="Committed matched 2x2 V100 Ethernet ablation JSON dataset.")] = Path("report/data/phase2_ablation_v100_2node.json"),
+    data_ablation_octave: Annotated[Path, typer.Option(help="Committed matched 2x2 20-peer 50k 3-seed ablation JSON dataset.")] = Path("report/data/phase2_ablation_octave_50k_3seed.json"),
     out_dir: Annotated[Path, typer.Option(help="Output directory for PNG and header-free PDF figures.")] = Path("report/figures"),
     log_level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], typer.Option(help="Minimum loguru log level.")] = "INFO",
 ) -> None:
-    """Load committed V100 and octave datasets and generate Phase 2 screening, quantization, and v2 figures."""
+    """Load committed V100 and octave datasets and generate Phase 2 screening, quantization, v2, and ablation figures."""
     configure_logging(level=log_level)
     p1_data = json.loads(data_phase1.read_text(encoding="utf-8"))
     p2_data = json.loads(data_phase2.read_text(encoding="utf-8"))
@@ -2027,6 +2437,7 @@ def plot_cli(
     plot_phase2_octave_quant_50k(octave_data, octave_quant_data, out_dir)
     plot_phase2_v2_protocol_diagram(out_dir)
 
+    v2_data: dict[str, object] | None = None
     if data_v2_v100.exists():
         v2_data = json.loads(data_v2_v100.read_text(encoding="utf-8"))
         plot_phase2_v2_v100_accuracy_wire(p2_data, q_data, v2_data, out_dir)
@@ -2034,11 +2445,29 @@ def plot_cli(
     else:
         logger.info("Skipping fig13-fig14: {} not found.", data_v2_v100)
 
+    octave_v2_data: dict[str, object] | None = None
     if data_octave_v2.exists():
         octave_v2_data = json.loads(data_octave_v2.read_text(encoding="utf-8"))
         plot_phase2_v2_octave_50k(octave_data, octave_quant_data, octave_v2_data, out_dir)
     else:
         logger.info("Skipping fig15: {} not found.", data_octave_v2)
+
+    if data_ablation_v100.exists():
+        ablation_v100_data = json.loads(data_ablation_v100.read_text(encoding="utf-8"))
+        plot_phase2_ablation_v100_ethernet(ablation_v100_data, out_dir)
+    else:
+        logger.info("Skipping fig16: {} not found.", data_ablation_v100)
+
+    if data_ablation_octave.exists():
+        ablation_octave_data = json.loads(data_ablation_octave.read_text(encoding="utf-8"))
+        plot_phase2_ablation_20peer_50k(ablation_octave_data, out_dir)
+    else:
+        logger.info("Skipping fig17: {} not found.", data_ablation_octave)
+
+    if v2_data is not None and octave_v2_data is not None:
+        plot_phase2_baselines_and_controls(q_data, v2_data, octave_v2_data, out_dir)
+    else:
+        logger.info("Skipping fig18: v2 datasets not both present.")
 
 
 def main() -> None:
