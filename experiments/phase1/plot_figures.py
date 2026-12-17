@@ -573,55 +573,37 @@ def plot_v100_bandwidth_waste(data: dict[str, object], out_dir: Path) -> None:
             )
         return np.array(use_l), np.array(fp_l), np.array(byz_l), wp_l
 
-    fig, (ax_4p, ax_2p) = plt.subplots(1, 2, figsize=(16.4, 6.6), gridspec_kw={"width_ratios": [1.45, 1.0]})
+    fig, ax_4p = plt.subplots(1, 1, figsize=(10.2, 6.2))
     fs.light_grid(ax_4p, "y")
-    fs.light_grid(ax_2p, "y")
 
     specs_4p = [
-        ("4p_none_sender", "No Attack\n(sender)"),
-        ("4p_label_flip_sender", "Label Flip\n(sender)"),
-        ("4p_model_poison_sender", "Model Poison\n(sender)"),
-        ("4p_random_noise_sender", "Random Noise\n(sender)"),
-        ("4p_model_poison_rxdelta", "Model Poison\n(rxdelta)"),
+        ("4p_none_sender", "No Attack"),
+        ("4p_label_flip_sender", "Label Flip"),
+        ("4p_model_poison_sender", "Model Poison"),
+        ("4p_random_noise_sender", "Random Noise"),
+        ("4p_model_poison_rxdelta", "Model Poison"),
     ]
-    logger.info("Fig. 5(a) Real 4-Peer V100 Wire Receive Traffic per Peer / Round (MB)")
+    logger.info("Fig. 5 Real 4-Peer V100 Wire Receive Traffic per Peer / Round (MB)")
     u4, f4, b4, w4 = _extract_wire_mb(specs_4p)
-    x4 = np.arange(len(specs_4p), dtype=float)
-    bw4 = 0.54
+    x4 = np.array([0.0, 1.0, 2.0, 3.0, 4.35], dtype=float)
+    bw4 = 0.56
     ax_4p.bar(x4, u4, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Accepted (Useful)", zorder=3)
     ax_4p.bar(x4, f4, bottom=u4, width=bw4, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.6, label="Wasted (False Positive)", zorder=3)
     ax_4p.bar(x4, b4, bottom=u4 + f4, width=bw4, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted (Blocked Attacker)", zorder=3)
     tot4 = u4 + f4 + b4
     for xi, tot, wp in zip(x4, tot4, w4):
-        ax_4p.text(xi, tot + 7.0, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.PALETTE["red_strong"])
+        ax_4p.text(xi, tot + 7.0, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.5, fontweight="bold", color=fs.PALETTE["red_strong"])
+    ax_4p.axvline(3.675, ymin=0.0, ymax=0.86, color=fs.PALETTE["gray"], linestyle="--", linewidth=1.6, alpha=0.85, zorder=2)
+    y_max = max(tot4) * 1.50
+    ax_4p.text(1.5, max(tot4) * 1.24, "Sender-anchored (268.4 MB/r)", ha="center", va="center", fontsize=11.5, fontweight="bold", color=fs.INK)
+    ax_4p.text(4.35, max(tot4) * 1.24, "Receiver-anchored\n(134.2 MB/r)", ha="center", va="center", fontsize=11.5, fontweight="bold", color=fs.PALETTE["blue_main"])
     ax_4p.set_xticks(x4)
     ax_4p.set_xticklabels([lbl for _, lbl in specs_4p], fontsize=12.0)
+    ax_4p.set_xlim(-0.55, 4.95)
     ax_4p.set_ylabel("Received Traffic / Round (MB)")
-    ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
-    ax_4p.set_ylim(0, max(tot4) * 1.44)
-    ax_4p.legend(loc="upper center", ncol=3, fontsize=10.5, columnspacing=1.0, handletextpad=0.5)
-
-    specs_2p = [
-        ("2p_none_sender", "No Attack\n(sender)"),
-        ("2p_model_poison_sender", "Model Poison\n(sender)"),
-        ("2p_model_poison_rxdelta", "Model Poison\n(rxdelta)"),
-    ]
-    logger.info("Fig. 5(b) Real 2-Peer V100 Wire Receive Traffic per Peer / Round (MB)")
-    u2, f2, b2, w2 = _extract_wire_mb(specs_2p)
-    x2 = np.arange(len(specs_2p), dtype=float)
-    bw2 = 0.50
-    ax_2p.bar(x2, u2, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Accepted (Useful)", zorder=3)
-    ax_2p.bar(x2, f2, bottom=u2, width=bw2, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.6, label="Wasted (False Positive)", zorder=3)
-    ax_2p.bar(x2, b2, bottom=u2 + f2, width=bw2, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted (Blocked Attacker)", zorder=3)
-    tot2 = u2 + f2 + b2
-    for xi, tot, wp in zip(x2, tot2, w2):
-        ax_2p.text(xi, tot + 2.5, f"{wp:.1f}%\nwasted", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.PALETTE["red_strong"])
-    ax_2p.set_xticks(x2)
-    ax_2p.set_xticklabels([lbl for _, lbl in specs_2p], fontsize=12.0)
-    ax_2p.set_ylabel("Received Traffic / Round (MB)")
-    ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
-    ax_2p.set_ylim(0, max(tot2) * 1.48)
-    ax_2p.legend(loc="upper right", ncol=1, fontsize=10.5)
+    ax_4p.set_title("4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
+    ax_4p.set_ylim(0, y_max)
+    ax_4p.legend(loc="upper center", ncol=3, fontsize=11.0, columnspacing=1.2, handletextpad=0.5)
 
     top = fs.header(
         fig,
@@ -630,9 +612,10 @@ def plot_v100_bandwidth_waste(data: dict[str, object], out_dir: Path) -> None:
     )
     bot = fs.footnote(
         fig,
-        "Left: 4 peers discard 34.3-52.4% of received TCP payload bytes (268.4 MB/round in sender, 134.2 MB in rxdelta). Right: 2 peers discard 26% (no attack) to 100% (model poison).",
+        "4 peers discard 34.3-52.4% of FP32 TCP bytes in sender-anchored mode (268.4 MB/r)",
+        "and 39.6% in receiver-anchored mode (134.2 MB/r).",
     )
-    fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.6, wspace=0.20)
+    fig.subplots_adjust(left=0.105, right=0.975, top=top - 0.08, bottom=bot + 0.85 / 6.2)
     fs.save(fig, out_dir, "fig5-v100-bandwidth-waste")
 
 
@@ -702,55 +685,37 @@ def plot_v100_distributed_ethernet(data: dict[str, object], out_dir: Path) -> No
             )
         return np.array(comps), np.array(tx_use), np.array(tx_was), shares, wastes
 
-    fig, (ax_2p, ax_4p) = plt.subplots(1, 2, figsize=(16.4, 6.6), gridspec_kw={"width_ratios": [1.0, 1.45]})
-    fs.light_grid(ax_2p, "y")
+    fig, ax_4p = plt.subplots(1, 1, figsize=(10.2, 6.2))
     fs.light_grid(ax_4p, "y")
 
-    specs_2p = [
-        ("2p_none_sender", "No Attack\n(sender, 89.5 MB)"),
-        ("2p_model_poison_sender", "Model Poison\n(sender, 89.5 MB)"),
-        ("2p_model_poison_rxdelta", "Model Poison\n(rxdelta, 44.7 MB)"),
-    ]
-    logger.info("Fig. 6(a) Real 2-Peer V100 Distributed Training (1 Dedicated V100 + NIC / Peer)")
-    c2, u2, w2, sh2, _ = _extract_bars(specs_2p)
-    x2 = np.arange(len(specs_2p), dtype=float)
-    bw2 = 0.50
-    ax_2p.bar(x2, c2, width=bw2, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="GPU Compute", zorder=3)
-    ax_2p.bar(x2, u2, bottom=c2, width=bw2, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Useful 1 Gb/s Transfer", zorder=3)
-    ax_2p.bar(x2, w2, bottom=c2 + u2, width=bw2, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted 1 Gb/s Transfer", zorder=3)
-    t2 = c2 + u2 + w2
-    for xi, tot, sh in zip(x2, t2, sh2):
-        ax_2p.text(xi, tot + 0.05, f"{tot:.2f}s\n({sh:.1f}% comm)", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.INK)
-    ax_2p.set_xticks(x2)
-    ax_2p.set_xticklabels([lbl for _, lbl in specs_2p], fontsize=12.0)
-    ax_2p.set_ylabel("Measured Per-Peer Round Time (seconds)")
-    ax_2p.set_title("(a) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
-    ax_2p.set_ylim(0, max(t2) * 1.46)
-    ax_2p.legend(loc="upper right", ncol=1, fontsize=10.5)
-
     specs_4p = [
-        ("4p_none_sender", "No Attack\n(sender)"),
-        ("4p_label_flip_sender", "Label Flip\n(sender)"),
-        ("4p_model_poison_sender", "Model Poison\n(sender)"),
-        ("4p_random_noise_sender", "Random Noise\n(sender)"),
-        ("4p_model_poison_rxdelta", "Model Poison\n(rxdelta)"),
+        ("4p_none_sender", "No Attack"),
+        ("4p_label_flip_sender", "Label Flip"),
+        ("4p_model_poison_sender", "Model Poison"),
+        ("4p_random_noise_sender", "Random Noise"),
+        ("4p_model_poison_rxdelta", "Model Poison"),
     ]
-    logger.info("Fig. 6(b) Real 4-Peer V100 Distributed Training (2 Peers / V100, Degree 3)")
+    logger.info("Fig. 6 Real 4-Peer V100 Distributed Training (2 Peers / V100, Degree 3)")
     c4, u4, w4, sh4, _ = _extract_bars(specs_4p)
-    x4 = np.arange(len(specs_4p), dtype=float)
-    bw4 = 0.54
+    x4 = np.array([0.0, 1.0, 2.0, 3.0, 4.35], dtype=float)
+    bw4 = 0.56
     ax_4p.bar(x4, c4, width=bw4, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.6, label="GPU Compute", zorder=3)
     ax_4p.bar(x4, u4, bottom=c4, width=bw4, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.6, label="Useful 1 Gb/s Transfer", zorder=3)
     ax_4p.bar(x4, w4, bottom=c4 + u4, width=bw4, color=fs.PALETTE["red_strong"], edgecolor="black", linewidth=1.6, label="Wasted 1 Gb/s Transfer", zorder=3)
     t4 = c4 + u4 + w4
     for xi, tot, sh in zip(x4, t4, sh4):
-        ax_4p.text(xi, tot + 0.14, f"{tot:.2f}s\n({sh:.1f}% comm)", ha="center", va="bottom", fontsize=10.5, fontweight="bold", color=fs.INK)
+        ax_4p.text(xi, tot + 0.14, f"{tot:.2f}s\n({sh:.1f}% comm)", ha="center", va="bottom", fontsize=11.0, fontweight="bold", color=fs.INK)
+    ax_4p.axvline(3.675, ymin=0.0, ymax=0.86, color=fs.PALETTE["gray"], linestyle="--", linewidth=1.6, alpha=0.85, zorder=2)
+    y_max = max(t4) * 1.50
+    ax_4p.text(1.5, max(t4) * 1.24, "Sender-anchored (89.5 MB/nbr)", ha="center", va="center", fontsize=11.5, fontweight="bold", color=fs.INK)
+    ax_4p.text(4.35, max(t4) * 1.24, "Receiver-anchored\n(44.7 MB/nbr)", ha="center", va="center", fontsize=11.5, fontweight="bold", color=fs.PALETTE["blue_main"])
     ax_4p.set_xticks(x4)
     ax_4p.set_xticklabels([lbl for _, lbl in specs_4p], fontsize=12.0)
+    ax_4p.set_xlim(-0.55, 4.95)
     ax_4p.set_ylabel("Measured Per-Peer Round Time (seconds)")
-    ax_4p.set_title("(b) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
-    ax_4p.set_ylim(0, max(t4) * 1.44)
-    ax_4p.legend(loc="upper center", ncol=3, fontsize=10.5, columnspacing=1.2, handletextpad=0.5)
+    ax_4p.set_title("4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
+    ax_4p.set_ylim(0, y_max)
+    ax_4p.legend(loc="upper center", ncol=3, fontsize=11.0, columnspacing=1.2, handletextpad=0.5)
 
     top = fs.header(
         fig,
@@ -759,9 +724,10 @@ def plot_v100_distributed_ethernet(data: dict[str, object], out_dir: Path) -> No
     )
     bot = fs.footnote(
         fig,
-        "Left: 1 dedicated V100 and NIC per peer (degree 1) spends 29-46% of each round on Ethernet. Right: 4 peers (degree 3) spend 60% in sender (3.13 s) and 43% in rxdelta (1.57 s).",
+        "4 peers (degree 3) spend 60% of round time on Ethernet in sender-anchored mode (3.13 s)",
+        "and 43.2% in receiver-anchored mode (1.57 s).",
     )
-    fig.subplots_adjust(left=0.065, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.6, wspace=0.20)
+    fig.subplots_adjust(left=0.105, right=0.975, top=top - 0.08, bottom=bot + 0.85 / 6.2)
     fs.save(fig, out_dir, "fig6-v100-distributed-ethernet")
 
 
