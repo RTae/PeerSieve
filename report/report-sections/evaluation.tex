@@ -1,12 +1,12 @@
 \section{Evaluation}
 \label{sec:evaluation}
 
-We evaluate PeerSieve on two hardware testbeds: a two-node V100 Ethernet cluster measuring real TCP round latency and wire traffic, and an 8-GPU A100 server running 20-peer, three-seed CIFAR-10 ResNet-18 training in multi-GPU simulation. Every experiment completed with zero non-finite (\texttt{NaN}) weights.
+We evaluate PeerSieve on two testbeds. A two-node V100 Ethernet cluster measures physical TCP round latency and wire traffic over 1~Gb/s links, while an 8-GPU A100 server runs 20-peer, three-seed CIFAR-10 ResNet-18 training in multi-GPU simulation. Every run finished with zero non-finite weights.
 
 \subsection{Experimental setup and metrics}
 \label{sec:eval-setup}
 
-Table~\ref{tab:testbeds} summarizes the hardware, software, and protocol settings across both testbeds. Every run keeps the five methodological controls from Section~\ref{sec:repro}: validation descent ($-\nabla F_i$), local gradient clipping (norm 10.0) with receiver-norm model clipping ($2r_i$), a balanced local validation split (250 stratified images per peer), explicit separation of sender-anchored and receiver-anchored scoring, and joint reporting of per-peer accuracy, consensus accuracy, cumulative benign FPR, and cumulative Byzantine acceptance.
+Table~\ref{tab:testbeds} lists the hardware, software, and protocol settings across both testbeds. Every run keeps the five methodological controls from Section~\ref{sec:repro}. Peers score updates against validation descent $-\nabla F_i$, clip local gradients at norm 10.0, and cap accepted neighbor updates at twice their own update norm $2r_i$. Each peer validates on a balanced split of 250 stratified images, and we separate sender-anchored from receiver-anchored scoring. We report per-peer accuracy, consensus accuracy, cumulative benign FPR, and cumulative Byzantine acceptance together.
 
 \begin{table}[htbp]
   \caption{Hardware, software, and workload configuration across both evaluation testbeds.}
@@ -26,147 +26,33 @@ Table~\ref{tab:testbeds} summarizes the hardware, software, and protocol setting
   \end{tabularx}
 \end{table}
 
-We synchronize CUDA streams around every GPU stage and report 25-round medians for all timings. Bandwidth savings and per-peer round time are computed as
+We synchronize CUDA streams around every GPU stage and report 25-round medians for all timings. Bandwidth savings and per-peer round time follow
 \begin{align}
   \text{BW saved (\%)} &= 100 \times \left(1 - \frac{\text{Sketch/control bytes} + \text{Payload bytes}}{\text{Unscreened FP32 bytes}}\right), \label{eq:bw-saved} \\
   t_{\mathrm{round}} &= \underbrace{t_{\mathrm{train}} + t_{\mathrm{val}} + t_{\mathrm{agg}}}_{\text{GPU compute + verify}} + \underbrace{t_{\mathrm{quant}} + t_{\mathrm{screen}}}_{\text{Quant + sketch}} \nonumber \\
   &\quad + \underbrace{t_{\mathrm{D2H}} + t_{\mathrm{H2D}}}_{\text{PCIe copies}} + \underbrace{t_{\mathrm{TCP,sketch}} + t_{\mathrm{TCP,payload}}}_{\text{1 Gb/s Ethernet}}. \label{eq:round-time}
 \end{align}
 
-\subsection{Pre-transfer CountSketch screening in FP32}
-\label{sec:eval-c1}
-
-We first isolate pre-transfer CountSketch screening and per-edge quarantine with uncompressed FP32 model transfers to measure how much traffic and latency screening saves on its own.
-
-\paragraph{Wire savings and round-time speedup over 1~Gb/s Ethernet.}
-Figures~\ref{fig:c1-wire} and~\ref{fig:c1-speedup} and Table~\ref{tab:c1-v100} compare FP32 screening (64-bit Carter--Wegman hashing, static margin $m=0$) against the unscreened baselines from Table~\ref{tab:motiv-v100} on two V100 servers. Under poisoning and sketch-forgery attacks, pre-transfer screening and quarantine cut benign receive traffic by 30.38\% to 52.08\% on four-peer runs (20.13~GB down to 10.09--11.61~GB in sender-anchored mode, and 10.06~GB down to 6.42--7.01~GB in receiver-anchored mode) and by 91.27\% to 99.63\% on two-peer runs. Mutual gating halves median TCP time on quarantined four-peer attacks (3.082~s to 1.551~s on sender-anchored model poisoning and random noise; 1.541~s to 0.784~s on receiver-anchored sketch forgery), reducing median round time by 17.8\% to 27.8\% (1.22 to 1.38 times as fast) on four-peer attacks and by 27.4\% to 43.9\% (1.38 to 1.78 times as fast) on two-peer attacks. Subtracting the cached round-start sketch catches non-adaptive sketch forgery on round~0 and on probation (6 verification rejections in four-peer runs, 2 in two-peer runs), cutting Byzantine acceptance from 5.33\% to 0.00\%. Peak allocated GPU memory stays between 1.79 and 2.04~GiB.
-
-\begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig7-phase2-v100-wire-savings.pdf}
-  \captionof{figure}{Bandwidth savings of FP32 pre-transfer CountSketch screening on the two-node V100 Ethernet testbed (plots label receiver-anchored and sender-anchored modes as \texttt{rxdelta} and \texttt{sender}).}
-  \label{fig:c1-wire}
-\end{inlinefigure}
-
-\begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig8-phase2-v100-ethernet-speedup.pdf}
-  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet comparing unscreened FP32 against FP32 pre-transfer screening (labeled C1 in the legend).}
-  \label{fig:c1-speedup}
-\end{inlinefigure}
-
-\begin{table}[htbp]
-  \caption{Isolated FP32 pre-transfer screening on the two-node V100 Ethernet testbed (25 rounds, seed 42, zero crashes). Round-time changes compare against matching unscreened runs in Table~\ref{tab:motiv-v100}, where unscreened four-peer TCP medians are 3.082~s (sender-anchored) and 1.541~s (receiver-anchored). The rightmost column lists quarantined neighbor edges and post-download verification rejections.}
-  \label{tab:c1-v100}
-  \centering\scriptsize
-  \setlength{\tabcolsep}{2.3pt}
-  \begin{tabular}{@{}llrrrrrrr@{}}
-    \toprule
-    Workload & Anchor & Recv (MB/r) & Saved (\%) & TCP (s) & Round (s) & Peer / Cons. (\%) & FPR / Byz. (\%) & Quar. / Rej. \\
-    \midrule
-    4p No attack & Sender & 176.31 & 34.30 & 2.283 & 4.529 (-13.4\%) & 91.03 / 91.78 & 35.47 / 0.00 & 6 / 0 \\
-    4p Label flip & Sender & 154.84 & 42.30 & 2.326 & 4.557 (-12.7\%) & 90.74 / 91.40 & 34.00 / 30.67 & 22 / 0 \\
-    4p Model poison & Sender & 134.57 & 49.86 & 1.551 & 3.748 (-27.8\%) & 89.26 / 91.19 & 25.33 / 0.00 & 60 / 0 \\
-    4p Random noise & Sender & 152.46 & 43.19 & 1.551 & 3.759 (-27.7\%) & 90.40 / 91.07 & 20.00 / 0.00 & 60 / 0 \\
-    4p Sketch forgery & Sender & 128.60 & 52.08 & 1.552 & 3.745 & 90.37 / 91.25 & 29.58 / 0.00 & 84 / 6 \\
-    4p No attack & Receiver & 128.90 & 3.93 & 1.553 & 3.812 & 91.68 / 92.07 & 5.33 / 0.00 & 0 / 0 \\
-    4p Model poison & Receiver & 93.42 & 30.38 & 1.472 & 3.677 (+1.3\%) & 90.73 / 90.98 & 9.33 / 21.33 & 40 / 0 \\
-    4p Sketch forgery & Receiver & 85.67 & 36.16 & 0.784 & 2.981 (-17.8\%) & 90.89 / 91.21 & 9.33 / 0.00 & 69 / 6 \\
-    \midrule
-    2p No attack & Sender & 62.94 & 29.63 & 0.769 & 1.751 (+1.7\%) & 89.24 / 90.66 & 34.00 / 0.00 & 0 / 0 \\
-    2p Model poison & Sender & 0.33 & 99.63 & 0.005 & 0.962 (-43.9\%) & 81.70 / 81.70 & 0.00 / 0.00 & 20 / 0 \\
-    2p Model poison & Receiver & 0.33 & 99.27 & 0.005 & 0.967 (-27.4\%) & 82.09 / 82.09 & 0.00 / 0.00 & 20 / 0 \\
-    2p Sketch forgery & Receiver & 3.91 & 91.27 & 0.005 & 0.969 & 82.20 / 82.20 & 0.00 / 0.00 & 23 / 2 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\paragraph{20-peer screening accuracy, anchor comparison, and margin sensitivity.}
-Figure~\ref{fig:c1-octave} and Table~\ref{tab:c1-octave} report 60 three-seed runs on $8\times$ A100 GPUs comparing receiver-anchored and sender-anchored FP32 screening. Receiver-anchored screening preserves clean accuracy (91.93\% versus 91.95\%), raises model-poisoning accuracy from 90.37\% to 90.87\% while cutting Byzantine acceptance from 46.11\% to 20.49\%, eliminates sketch-forgery acceptance (46.11\% to 0.00\%, catching 65.3 forgeries per seed), and reduces attack traffic by 20.22\% to 42.58\%. Sender-anchored screening rejects 46.40\% to 55.76\% of honest updates (721.3 benign quarantines without attacks versus 33.3 under receiver-anchored scoring), pulling per-peer accuracy 1.40 to 4.51 percentage points below receiver-anchored screening at equal or higher absolute traffic.
-
-Sweeping the static screening margin $m \in \{0.000, 0.005, 0.010, 0.020\}$ across 24 three-seed receiver-anchored runs (Figure~\ref{fig:c1-octave}b) shows that widening $m$ to 0.020 brings benign FPR back down from 10.50\% to 7.98\% without attacks (unscreened 7.60\%) and from 12.93\% to 9.28\% under model poisoning (unscreened 9.06\%), trading 7.12 percentage points of model-poisoning traffic savings (36.98\% down to 29.86\%). PeerSieve's per-row IQR adaptive margin ($z=1.0$) matches this low benign FPR (7.80\% without attacks, 9.63\% under model poisoning) automatically without hand-tuning $m$.
-
-\begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig9-phase2-octave-50k-screening.pdf}
-  \captionof{figure}{20-peer, three-seed 50k CIFAR-10 FP32 screening comparing receiver-anchored and sender-anchored traffic (a) and static margin sensitivity under model poisoning (b).}
-  \label{fig:c1-octave}
-\end{inlinefigure}
-
-\begin{table}[htbp]
-  \caption{20-peer, three-seed 50k FP32 screening (unscreened / screened three-seed means, zero crashes across 60 runs).}
-  \label{tab:c1-octave}
-  \centering\scriptsize
-  \setlength{\tabcolsep}{2.4pt}
-  \begin{tabular}{@{}llrrrrrr@{}}
-    \toprule
-    Attack & Anchor & Peer Acc (\%) & Cons. Acc (\%) & FPR (\%) & Byz. acc. (\%) & Recv (MB/r) & Saved (\%) \\
-    \midrule
-    No attack & Receiver & 91.95 / 91.93 & 93.04 / 92.99 & 7.60 / 10.50 & 0.00 / 0.00 & 289.2 / 263.7 & 8.79 $\pm$ 1.87 \\
-    Label flip & Receiver & 90.50 / 90.49 & 92.51 / 92.50 & 7.36 / 10.38 & 69.71 / 60.83 & 274.8 / 219.0 & 20.22 $\pm$ 5.27 \\
-    Model poison & Receiver & 90.37 / 90.87 & 91.75 / 92.29 & 9.06 / 12.93 & 46.11 / 20.49 & 274.8 / 172.7 & 36.98 $\pm$ 6.02 \\
-    Random noise & Receiver & 90.72 / 90.58 & 92.52 / 92.44 & 9.22 / 12.29 & 0.00 / 0.00 & 274.8 / 157.6 & 42.58 $\pm$ 5.81 \\
-    Sketch forgery & Receiver & 90.37 / 90.58 & 91.75 / 92.44 & 9.06 / 12.29 & 46.11 / 0.00 & 274.8 / 161.5 & 41.17 $\pm$ 5.36 \\
-    \midrule
-    No attack & Sender & 91.38 / 90.53 & 92.91 / 92.74 & 42.00 / 53.73 & 0.00 / 0.00 & 578.5 / 276.4 & 51.91 $\pm$ 4.01 \\
-    Label flip & Sender & 89.21 / 88.55 & 92.45 / 92.39 & 37.98 / 48.22 & 40.74 / 29.42 & 549.5 / 248.1 & 54.60 $\pm$ 6.61 \\
-    Model poison & Sender & 89.36 / 86.36 & 91.67 / 91.63 & 42.82 / 56.68 & 31.43 / 5.89 & 549.5 / 170.3 & 68.82 $\pm$ 5.06 \\
-    Random noise & Sender & 89.01 / 87.30 & 92.32 / 92.09 & 40.65 / 53.34 & 0.00 / 0.00 & 549.5 / 176.5 & 67.79 $\pm$ 5.09 \\
-    Sketch forgery & Sender & 89.36 / 87.30 & 91.67 / 92.09 & 42.82 / 53.34 & 31.43 / 0.00 & 549.5 / 183.1 & 66.58 $\pm$ 4.83 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\paragraph{Fast 32-bit hashing, sketch skip, and historical adaptive forgery runs.}
-Figure~\ref{fig:c1-adaptive} summarizes the screening compute speedup and historical adaptive nullspace forgery results. Replacing 64-bit Carter--Wegman hashing with vectorized 32-bit avalanche hashing lowers V100 GPU screening time from 74.5--99.3~ms down to 21.5--31.5~ms (2.86 to 4.10 times as fast across all matched four-peer workloads, and 0.0~ms once muted on two-peer model poisoning). Skipping sketches on quarantined edges cuts pre-transfer sketch volume by 22.2\% to 30.6\% on four-peer attacks (0.983 down to 0.682--0.765~MB/r) and by 80.0\% on two-peer model poisoning (0.328 down to 0.066~MB/r).
-
-In the historical FP32 adaptive nullspace forgery runs (Table~\ref{tab:c1-adaptive}), deterministic public hashing lets 25.33\% of forged updates pass on V100 and $27.03 \pm 7.26\%$ at 20 peers (zero verification rejections), while the commit-reveal prototype catches all 6 collisions on V100 and 65.3 per seed on A100 with 0.00\% observed acceptance and V100 round time reduced from 3.667~s to 3.130~s. \textbf{Security qualification.} Those historical runs derived nonces deterministically from the public experiment seed while the tested attacker targeted the old base hash rather than the predictable derived hash. The current implementation draws nonces from a cryptographic random source, and re-running adaptive forgery under cryptographic nonces remains future work.
-
-\begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig14-phase2-v2-v100-adaptive-speedup.pdf}
-  \captionof{figure}{Historical V100 adaptive sketch-forgery round times (a) and GPU screening speedup from vectorized 32-bit avalanche hashing plus quarantine sketch skip (b).}
-  \label{fig:c1-adaptive}
-\end{inlinefigure}
-
-\begin{table}[htbp]
-  \caption{Historical FP32 adaptive nullspace forgery comparison under receiver-anchored scoring. Historical commit-reveal runs used seed-derived nonces against an attacker targeting the base hash (see text).}
-  \label{tab:c1-adaptive}
-  \centering\scriptsize
-  \setlength{\tabcolsep}{3pt}
-  \begin{tabular}{@{}llrrrrrr@{}}
-    \toprule
-    Testbed & Hash mode & Peer / Cons. (\%) & FPR (\%) & Byz. acc. (\%) & Recv (MB/r) & Round (s) & Quar. / Rej. \\
-    \midrule
-    V100 4-peer (s42) & Unscreened & 90.87 / 91.10 & 9.33 & 5.33 & 134.18 & 3.627 & 0 / 0 \\
-    V100 4-peer (s42) & Deterministic & 90.78 / 90.92 & 8.00 & 25.33 & 104.15 & 3.667 & 40 / 0 \\
-    V100 4-peer (s42) & Commit-reveal & 90.91 / 91.25 & 8.00 & 0.00 & 86.56 & 3.130 & 69 / 6 \\
-    A100 20-peer (3s) & Deterministic & 90.67 / 92.07 & 11.11 & 27.03 $\pm$ 7.26 & 202.43 & n/a & 449.3 / 0.0 \\
-    A100 20-peer (3s) & Commit-reveal & 90.66 / 92.54 & 9.53 & 0.00 $\pm$ 0.00 & 166.43 & n/a & 764.7 / 65.3 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-\subsection{Per-layer 4-bit compression and full PeerSieve}
+\subsection{End-to-end PeerSieve performance}
 \label{sec:eval-c2}
 
-Even after screening removes rejected transfers, moving accepted FP32 models still takes 0.77 to 2.31~s of Ethernet TCP time per round (26\% to 51\% of round time). We next evaluate per-layer 4-bit compression both alone and combined with pre-transfer screening as full PeerSieve.
-
-\paragraph{Ethernet traffic savings, accuracy recovery, and compute-bound rounds.}
-Figures~\ref{fig:c2-v100-v2} and~\ref{fig:c2-v100-speedup} and Table~\ref{tab:c2-v100-v2} present all 12 distributed V100 Ethernet runs for the per-layer 4-bit protocol (6.323~MB per compressed model, exact FP32 BatchNorm and bias tensors, analytical $2\sigma$ rounding bound, reference-state probation, vectorized 32-bit hashing, commit-reveal, and quarantine sketch skip). Three findings stand out:
-\begin{enumerate}
-  \item \textbf{FP32 accuracy at 85.4\%--93.0\% lower four-peer traffic (99.3\% at two peers).} Keeping 41 small BatchNorm and bias tensors in exact FP32 (+0.53\% payload size) lifts every four-peer full PeerSieve run by +0.35 to +0.91 percentage points over flat 4-bit quantization, matching or exceeding FP32 screening consensus accuracy (91.07\%--92.23\% versus 90.98\%--92.07\%) while cutting traffic 6.1 to 7.2 times further.
-  \item \textbf{Compute-bound Ethernet rounds (1.55 to 2.12 times as fast as unscreened FP32).} Median TCP time falls from 1.54--3.08~s down to 0.121--0.350~s on four-peer runs (0.002--0.063~s on two-peer runs), shortening four-peer rounds by 35.4\% to 52.8\% (to 2.319--2.635~s). GPU compute (2.08--2.14~s) now accounts for 81\% to 91\% of round time, screening plus quantization overhead stays between 0.000 and 0.133~s, and PCIe host copies take 0.000 to 0.007~s. Peak allocated GPU memory stays between 2.07 and 2.55~GiB.
-  \item \textbf{Closed probation leak with zero false verification rejections.} Under flat 4-bit quantization, a poisoned update slipped past half-open probation on round~14 in two-peer model poisoning (44.00\% Byzantine acceptance, 3.10~MB/r, 1.028~s/r). Scoring accumulated change against the sender's pre-quarantine reference state catches that probation payload immediately, cutting Byzantine acceptance to 0.00\%, traffic to 0.32~MB/r (99.29\% saved), and round time to 0.930~s. All 9 non-forgery runs finish with zero verification rejections, and every forgery run catches all 6 forgeries (0.00\% Byzantine acceptance).
-\end{enumerate}
-
-\begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig13-phase2-v2-v100-accuracy-wire.pdf}
-  \captionof{figure}{Per-layer 4-bit accuracy recovery over flat 4-bit quantization (a) and 1~Gb/s Ethernet traffic savings versus FP32 screening (b) on two V100 servers (legends label screening as C1 and full PeerSieve as C1+C2).}
-  \label{fig:c2-v100-v2}
-\end{inlinefigure}
+We start with our main end-to-end results on both testbeds. First, we measure physical 1~Gb/s Ethernet round latency, traffic savings, and accuracy recovery on two V100 servers. Next, we evaluate 20-peer convergence across six Byzantine attacks on eight A100 GPUs and compare per-layer 4-bit quantization against INT8 and Top-$k$ compression baselines.
 
 \begin{inlinefigure}
   \includegraphics[width=\linewidth]{fig11-phase2-v100-quant-ethernet-speedup.pdf}
-  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet comparing unscreened FP32, FP32 screening (C1), and combined screening plus 4-bit compression (C1+C2, plotted from the flat 4-bit timing sweep; Table~\ref{tab:c2-v100-v2} reports the updated per-layer 4-bit timings of 2.32--2.64~s).}
+  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet comparing unscreened FP32, FP32 screening labeled C1, and combined screening plus 4-bit compression labeled C1+C2. The bars plot the flat 4-bit timing sweep, while Table~\ref{tab:c2-v100-v2} lists the updated per-layer 4-bit timings of 2.32 to 2.64~s.}
   \label{fig:c2-v100-speedup}
 \end{inlinefigure}
+
+\begin{inlinefigure}
+  \includegraphics[width=\linewidth]{fig13-phase2-v2-v100-accuracy-wire.pdf}
+  \captionof{figure}{Per-layer 4-bit accuracy recovery over flat 4-bit quantization in panel (a) and 1~Gb/s Ethernet traffic savings versus FP32 screening in panel (b) on two V100 servers. Legends label screening as C1 and full PeerSieve as C1+C2.}
+  \label{fig:c2-v100-v2}
+\end{inlinefigure}
+
+Figures~\ref{fig:c2-v100-speedup} and~\ref{fig:c2-v100-v2} and Table~\ref{tab:c2-v100-v2} show all 12 distributed V100 Ethernet runs for full PeerSieve. Compared with unscreened FP32, full PeerSieve cuts four-peer receive traffic by 85.4\% to 93.0\% and cuts two-peer model-poisoning traffic by 99.3\%. Median Ethernet TCP time falls from 1.54--3.08~s down to 0.121--0.350~s on four-peer runs, and down to 0.002--0.063~s on two-peer runs. Four-peer rounds run 35.4\% to 52.8\% faster at 2.319 to 2.635~s, which is 1.55 to 2.12 times as fast as unscreened FP32. Local GPU compute of 2.08 to 2.14~s now takes 81\% to 91\% of each round. Screening plus quantization takes 0.000 to 0.133~s, PCIe copies stay under 0.007~s, and peak GPU memory remains between 2.07 and 2.55~GiB. These timings achieve our main systems goal and shift decentralized training over 1~Gb/s Ethernet from network-bound to GPU-bound.
+
+Figure~\ref{fig:c2-v100-v2} also shows why per-layer 4-bit formatting and reference-state probation matter for accuracy and security. Keeping 41 small BatchNorm and bias tensors in exact FP32 adds only 0.53\% to payload size, yet raises every four-peer full PeerSieve run by 0.35 to 0.91 percentage points over flat 4-bit quantization. Consensus accuracy reaches 91.07\% to 92.23\%. That matches or exceeds FP32 screening at 90.98\% to 92.07\% while cutting wire traffic 6.1 to 7.2 times further. Reference-state probation closes a flat 4-bit security leak on two-peer model poisoning where a poisoned update slipped past probation on round~14 and raised Byzantine acceptance to 44.00\%, traffic to 3.10~MB/r, and round time to 1.028~s. Checking cumulative changes against the sender's pre-quarantine reference catches that update right away. Byzantine acceptance drops to 0.00\%, traffic drops to 0.32~MB/r, and round time drops to 0.930~s. All nine non-forgery runs finish with zero false verification rejections, and every forgery run catches all 6 forgeries.
 
 \begin{table}[htbp]
   \caption{Per-layer 4-bit compression and full PeerSieve on the two-node V100 Ethernet testbed (25 rounds, seed 42, zero crashes). GPU compute is 2.08--2.14~s (4-peer) and 0.93~s (2-peer). Ovh. is GPU quantization plus screening time.}
@@ -194,16 +80,15 @@ Figures~\ref{fig:c2-v100-v2} and~\ref{fig:c2-v100-speedup} and Table~\ref{tab:c2
   \end{tabular}
 \end{table}
 
-\paragraph{20-peer convergence across six attacks including ALIE.}
-Figure~\ref{fig:c2-octave-v2} and Table~\ref{tab:c2-octave-v2} present three-seed 20-peer 50k results across six attacks on $8\times$ A100 GPUs (peak allocated memory 16.84--24.36~GiB, median run time 311.0~s, zero crashes). Without attacks, full PeerSieve reaches $91.97 \pm 0.19\%$ per-peer accuracy (matching unscreened FP32's 91.95\%) at 40.35~MB/r (86.05\% saved). Across label flipping, model poisoning, random noise, and sketch forgery, full PeerSieve stays within 0.02 percentage points of FP32 screening per-peer accuracy (90.48\%--90.85\%) and exceeds FP32 screening consensus accuracy (92.35\%--92.57\%) at 6.0 to 6.5 times smaller traffic (87.20\%--90.91\% saved versus unscreened FP32).
-
-The analytical $2\sigma$ rounding bound eliminates flat 4-bit's 7.7 false probation verification rejections per seed under model poisoning (0.0 across all 3 seeds), cutting Byzantine acceptance from 24.26\% to 20.09\% and raising per-peer accuracy from 90.19\% to 90.85\%. Under the stealthy ALIE~\cite{baruch2019a} attack ($z=1.5$), Byzantine updates remain inside the honest directional cone (94.89\% acceptance across 4-bit, INT8, and Top-$k$), while receiver-norm clipping ($2r_i$) prevents divergence and holds per-peer accuracy at 90.82\% (92.05\% consensus, 86.09\% traffic saved). In historical 20-peer 4-bit adaptive forgery runs (Figure~\ref{fig:c2-octave-v2}c, subject to the same seed-derived nonce qualification noted in Section~\ref{sec:eval-c1}), full PeerSieve catches all 65.3 forgeries per seed (0.00\% Byzantine acceptance, 90.65\% per-peer accuracy, 24.94~MB/r, 90.91\% saved), versus $1.04 \pm 1.47\%$ residual acceptance under deterministic flat 4-bit.
-
 \begin{inlinefigure}
   \includegraphics[width=\linewidth]{fig15-phase2-v2-octave-50k.pdf}
-  \captionof{figure}{20-peer, three-seed 50k CIFAR-10 evaluation: full PeerSieve across six attacks including ALIE (a), compression baseline comparison against per-layer INT8 and matched-budget Top-$k$ (b), and historical adaptive sketch-forgery comparison (c).}
+  \captionof{figure}{20-peer, three-seed 50k CIFAR-10 evaluation across six attacks including ALIE in panel (a), compression baselines comparing per-layer 4-bit against per-layer INT8 and matched-budget Top-$k$ in panel (b), and historical adaptive sketch-forgery acceptance in panel (c).}
   \label{fig:c2-octave-v2}
 \end{inlinefigure}
+
+Figure~\ref{fig:c2-octave-v2}a and Table~\ref{tab:c2-octave-v2} report 20-peer, three-seed accuracy across six attacks on eight A100 GPUs. Peak allocated GPU memory stays between 16.84 and 24.36~GiB with a median runtime of 311.0~s per run. Without attacks, full PeerSieve reaches $91.97 \pm 0.19\%$ per-peer accuracy at 40.35~MB/r, which matches unscreened FP32 at 91.95\% while cutting traffic by 86.05\%. Across label flipping, model poisoning, random noise, and sketch forgery, full PeerSieve holds per-peer accuracy between 90.48\% and 90.85\%, within 0.02 percentage points of FP32 screening. Consensus accuracy reaches 92.35\% to 92.57\% while wire traffic drops 6.0 to 6.5 times below FP32 screening, or 87.20\% to 90.91\% below unscreened FP32. Under model poisoning, the analytical $2\sigma$ rounding bound eliminates flat 4-bit's 7.7 false verification rejections per seed. That cuts Byzantine acceptance from 24.26\% to 20.09\% and lifts per-peer accuracy from 90.19\% to 90.85\%. Under stealthy ALIE updates at $z = 1.5$~\cite{baruch2019a}, attackers stay inside the honest cosine cone and pass at 94.89\% across all compression schemes. Receiver-norm clipping at $2r_i$ still stops divergence, holds per-peer accuracy at 90.82\% and consensus accuracy at 92.05\%, and saves 86.09\% of traffic.
+
+Figure~\ref{fig:c2-octave-v2}b and Table~\ref{tab:c2-baselines} compare per-layer 4-bit quantization against per-layer INT8 and equal-budget 7.03\% Top-$k$ sparsification under identical pre-transfer screening. Per-layer INT8 sends 11.88~MB per payload, or $3.76\times$ compression. Across no attack, model poisoning, and ALIE, per-layer 4-bit matches or beats INT8 accuracy while cutting traffic by 1.83 to 1.88 times, from 74.04, 50.12, and 70.43~MB/r down to 40.35, 26.68, and 38.21~MB/r. Matched-budget 7.03\% Top-$k$ uses the same 6.290~MB wire size as flat 4-bit yet drops 92.97\% of weights. That sparsity creates 64.5\% single-step relative $L_2$ distortion, 0.765 cosine alignment, and 1.000 relative BatchNorm error. Even after relaxing its verification floor to 0.80 to prevent benign lockouts, Top-$k$ still triggers 0.3 to 2.7 false rejections per seed and trails per-layer 4-bit by 0.66 to 0.79 percentage points across all three workloads.
 
 \begin{table}[htbp]
   \caption{20-peer, three-seed 50k per-layer 4-bit results under receiver-anchored scoring (30\% Byzantine on attacks, zero crashes).}
@@ -229,14 +114,6 @@ The analytical $2\sigma$ rounding bound eliminates flat 4-bit's 7.7 false probat
     \bottomrule
   \end{tabular}
 \end{table}
-
-\paragraph{Compression design ablations and baselines.}
-Table~\ref{tab:c2-baselines} and our V100 ablation controls isolate each compression choice:
-\begin{enumerate}
-  \item \textbf{Error feedback (+1.23 to +1.74~pp).} On V100 at identical 18.87~MB/r traffic, turning off residual error feedback drops four-peer receiver-anchored per-peer accuracy from 91.50\% to 89.76\% (-1.74~pp) without attacks and from 90.11\% to 88.88\% (-1.23~pp) under model poisoning.
-  \item \textbf{Exact FP32 BatchNorm and bias tensors (+0.30 to +0.91~pp).} Flat 4-bit quantization trails per-layer 4-bit by 0.30 to 0.68~pp across 20-peer runs (91.63\% vs.\ 91.97\% without attacks, 90.19\% vs.\ 90.85\% under model poisoning; Figure~\ref{fig:c2-octave-v2}a) and by 0.35 to 0.91~pp on four-peer V100 runs (Figure~\ref{fig:c2-v100-v2}a) because small BatchNorm updates underflow inside shared 64-element blocks.
-  \item \textbf{Per-layer INT8 and matched-budget Top-$k$.} Across no attack, model poisoning, and ALIE (Table~\ref{tab:c2-baselines}), per-layer 4-bit matches or exceeds per-layer INT8 (11.88~MB, $3.76\times$ compression) while reducing traffic 1.83 to 1.88 times further (40.35, 26.68, and 38.21~MB/r vs.\ 74.04, 50.12, and 70.43~MB/r). Matched-budget 7.03\% Top-$k$ (6.290~MB) discards 92.97\% of coordinates, causing 64.5\% single-step relative $L_2$ distortion ($\cos=0.765$, BatchNorm relative error 1.000). Top-$k$ forces relaxing the verification floor to 0.80 to prevent benign lockout, still suffers 0.3 to 2.7 false verification rejections per seed, and trails per-layer 4-bit by 0.66 to 0.79 percentage points.
-\end{enumerate}
 
 \begin{table}[htbp]
   \caption{20-peer, three-seed compression baseline comparison under receiver-anchored scoring with pre-transfer screening enabled.}
@@ -265,7 +142,7 @@ Table~\ref{tab:c2-baselines} and our V100 ablation controls isolate each compres
 \subsection{Matched component ablation}
 \label{sec:eval-ablation}
 
-Sections~\ref{sec:eval-c1} and~\ref{sec:eval-c2} evaluated pre-transfer screening and 4-bit compression across separate development suites. To isolate both contributions under identical code, hyperparameters, and random seeds, we ran a matched $2 \times 2$ ablation across both anchors and all six workloads (plus a no-quarantine control inside screening, totaling 216 three-seed 20-peer A100 runs and 72 four-peer two-node V100 Ethernet runs with zero crashes and zero false verification rejections): FP32 baseline, pre-transfer screening (CountSketch screening with commit-reveal and circuit-breaker quarantine), per-layer 4-bit compression, and full PeerSieve. Table~\ref{tab:ablation-rx} reports all 24 receiver-anchored $2 \times 2$ arms, and Table~\ref{tab:ablation-deltas} summarizes paired within-seed deltas across both anchors.
+To isolate how pre-transfer CountSketch screening and per-layer 4-bit compression contribute under identical code, hyperparameters, and random seeds, we ran a matched $2 \times 2$ ablation across both anchors and all six workloads. We compare the FP32 baseline, pre-transfer screening alone, 4-bit compression alone, and full PeerSieve, alongside a separate no-quarantine control inside screening. In total, this suite covers 216 three-seed 20-peer A100 runs and 72 four-peer V100 Ethernet runs with zero crashes and zero false verification rejections. Table~\ref{tab:ablation-rx} reports all 24 receiver-anchored $2 \times 2$ arms, and Table~\ref{tab:ablation-deltas} lists paired within-seed deltas across both anchors.
 
 \begin{table}[htbp]
   \caption{Matched $2 \times 2$ component ablation under receiver-anchored scoring (20-peer three-seed A100 means and four-peer V100 1~Gb/s Ethernet median round time / 25-round wall time, zero crashes across all runs).}
@@ -335,10 +212,115 @@ Sections~\ref{sec:eval-c1} and~\ref{sec:eval-c2} evaluated pre-transfer screenin
   \end{tabular}
 \end{table}
 
-Four concrete findings emerge from the matched ablation:
-\begin{enumerate}
-  \item \textbf{4-bit compression drives the primary bandwidth and latency gains and cuts commit-reveal verification cost.} Across every receiver-anchored workload, 4-bit compression alone cuts traffic by 85.9\% (-235.9 to -248.3~MB/r) and V100 Ethernet round time by 1.26 to 1.27~s (2.51 to 2.56~s under sender-anchored scoring) while staying within -0.03 to +0.07~pp of FP32 accuracy. Adding 4-bit compression on top of pre-transfer screening also shrinks CPU SHA-256 verification inside the aggregation stage from 0.216~s down to 0.021~s, removing the main overhead of FP32 commit-reveal and cutting V100 round time by 0.80 to 1.56~s.
-  \item \textbf{Pre-transfer screening strengthens security and trims attack traffic and latency further on top of 4-bit compression.} Adding pre-transfer screening to 4-bit compression halves Byzantine acceptance on model poisoning (46.15\% down to 23.46\%) while lifting per-peer accuracy by +0.41~pp, eliminates sketch-forgery acceptance (46.15\% down to 0.00\%, +0.20~pp), and cuts receive traffic by another 11.1 to 14.1~MB/r (bringing total savings to 89.9\%--91.0\%). Full PeerSieve is the fastest configuration on model poisoning (2.338~s, 81.7~s wall), random noise (2.344~s, 81.5~s wall), and sketch forgery (2.340~s, 82.4~s wall). On label flipping, the Byzantine peer runs a full local epoch alongside an honest peer on one V100, creating a straggler wait at the pre-transfer sketch barrier (raising median round time from 2.400 to 3.190~s), though 25-round wall time still falls by 23.1\% versus FP32 (133.5 down to 102.7~s).
-  \item \textbf{Circuit-breaker quarantine is essential inside pre-transfer screening.} In a separate control disabling quarantine while keeping one-round CountSketch screening and commit-reveal, sketch forgery still triggers 816.7 verification rejections per seed (re-downloading forged payloads every round, saving only 3.4\% on FP32), whereas quarantine cuts verification rejections 12.5$\times$ (to 65.3 per seed), lifts FP32 savings to 38.8\% (4-bit savings to 91.0\%), lowers FP32 V100 round time by 0.81 to 0.84~s on random noise and sketch forgery, and delivers the +0.42 to +0.55~pp accuracy gain on model poisoning.
-  \item \textbf{Pre-transfer screening requires receiver-anchored scoring to protect honest peers.} Under sender-anchored scoring, baseline non-IID benign FPR is already 38.0\%--42.8\%, so screening and quarantine mute 356 to 377 benign edges even with no attack and drop per-peer accuracy by 0.27 to 1.03~pp across workloads. Under receiver-anchored scoring, benign FPR stays between 7.1\% and 9.4\% across all 24 arms, benign quarantines stay low (17 to 34 edges), and full PeerSieve matches or exceeds FP32 accuracy on four of six workloads (+0.03 to +0.48~pp) and stays within 0.06~pp on the remaining two.
-\end{enumerate}
+Tables~\ref{tab:ablation-rx} and~\ref{tab:ablation-deltas} show that per-layer 4-bit compression drives the largest bandwidth and latency gains while also making commit-reveal verification cheap. Across every receiver-anchored workload, 4-bit compression alone cuts receive traffic by 85.9\%, or 235.9 to 248.3~MB/r, while staying within 0.07 percentage points of FP32 accuracy. It cuts V100 Ethernet round time by 1.26 to 1.27~s in receiver-anchored mode and by 2.51 to 2.56~s in sender-anchored mode. Adding 4-bit compression on top of pre-transfer screening also cuts CPU SHA-256 verification inside aggregation from 0.216~s down to 0.021~s. That removes the main overhead of FP32 commit-reveal and lowers V100 round time by another 0.80 to 1.56~s.
+
+Pre-transfer screening strengthens defense and trims attack traffic further on top of 4-bit compression. Adding screening to 4-bit compression halves Byzantine acceptance on model poisoning from 46.15\% to 23.46\% and raises per-peer accuracy by 0.41 percentage points. On sketch forgery, screening drops Byzantine acceptance from 46.15\% to 0.00\% and adds 0.20 percentage points. Across model poisoning, random noise, and sketch forgery, screening removes another 11.1 to 14.1~MB/r and brings total traffic savings to 89.9\%--91.0\%. Full PeerSieve is the fastest configuration on all three attacks. It finishes in 2.338~s on model poisoning, 2.344~s on random noise, and 2.340~s on sketch forgery. On label flipping, the Byzantine peer runs a full local epoch alongside an honest peer on one V100. That adds straggler wait at the pre-transfer sketch barrier and lifts median round time from 2.400 to 3.190~s, although 25-round wall time still falls 23.1\% below FP32 from 133.5 to 102.7~s.
+
+Two architectural controls inside the ablation show why quarantine and receiver-anchored scoring must work together. In a separate control that disables quarantine while keeping single-round CountSketch screening and commit-reveal, sketch forgery re-downloads forged models every round and causes 816.7 verification rejections per seed with only 3.4\% FP32 savings. Turning quarantine on cuts verification rejections 12.5 times to 65.3 per seed, lifts FP32 savings to 38.8\%, and lifts 4-bit savings to 91.0\%. Quarantine also cuts FP32 V100 round time by 0.81 to 0.84~s on random noise and sketch forgery and supplies the 0.42 to 0.55 percentage point accuracy gain on model poisoning. Meanwhile, under sender-anchored scoring, baseline benign FPR already runs 38.0\% to 42.8\%, so screening and quarantine mute 356 to 377 honest edges even without attacks and drop per-peer accuracy by 0.27 to 1.03 percentage points. Under receiver-anchored scoring, benign FPR stays between 7.1\% and 9.4\% across all 24 arms and benign quarantines stay between 17 and 34 edges. Full PeerSieve matches or exceeds FP32 accuracy on four of six workloads and stays within 0.06 percentage points on the other two.
+
+\subsection{Isolated screening, design controls, and microbenchmarks}
+\label{sec:eval-c1}
+
+We conclude with isolated FP32 screening measurements, internal design controls for screening margins and error feedback, GPU hashing microbenchmarks, and historical adaptive forgery tests.
+
+\begin{inlinefigure}
+  \includegraphics[width=\linewidth]{fig7-phase2-v100-wire-savings.pdf}
+  \captionof{figure}{Bandwidth savings of isolated FP32 pre-transfer CountSketch screening on the two-node V100 Ethernet testbed. Plots label receiver-anchored and sender-anchored modes as \texttt{rxdelta} and \texttt{sender}.}
+  \label{fig:c1-wire}
+\end{inlinefigure}
+
+\begin{inlinefigure}
+  \includegraphics[width=\linewidth]{fig8-phase2-v100-ethernet-speedup.pdf}
+  \captionof{figure}{Per-peer round time breakdown over 1~Gb/s Ethernet comparing unscreened FP32 against isolated FP32 pre-transfer screening labeled C1.}
+  \label{fig:c1-speedup}
+\end{inlinefigure}
+
+Figures~\ref{fig:c1-wire} and~\ref{fig:c1-speedup} and Table~\ref{tab:c1-v100} isolate pre-transfer screening with uncompressed FP32 weights, 64-bit Carter--Wegman hashing, and static margin $m = 0$ on two V100 servers. Under poisoning and sketch-forgery attacks, FP32 screening and quarantine cut four-peer receive traffic by 30.38\% to 52.08\% and two-peer receive traffic by 91.27\% to 99.63\%. Over 25 rounds, four-peer traffic drops from 20.13~GB down to 10.09--11.61~GB in sender-anchored mode and from 10.06~GB down to 6.42--7.01~GB in receiver-anchored mode. Refusing uploads to quarantined attackers halves median TCP time on quarantined four-peer attacks, from 3.082 to 1.551~s in sender-anchored mode and from 1.541 to 0.784~s on receiver-anchored sketch forgery. Median round time falls by 17.8\% to 27.8\% at four peers and by 27.4\% to 43.9\% at two peers. Subtracting the cached round-start sketch catches non-adaptive sketch forgery on round~0 and on probation. That produces 6 verification rejections in four-peer runs and 2 in two-peer runs while lowering Byzantine acceptance from 5.33\% to 0.00\%. Peak GPU memory stays between 1.79 and 2.04~GiB. However, accepted FP32 transfers still consume 0.77 to 2.31~s of TCP time per round, or 26\% to 51\% of round time, which confirms that screening alone cannot make Ethernet training compute-bound.
+
+\begin{table}[htbp]
+  \caption{Isolated FP32 pre-transfer screening on the two-node V100 Ethernet testbed (25 rounds, seed 42, zero crashes). Round-time changes compare against matching unscreened runs in Table~\ref{tab:motiv-v100}, where unscreened four-peer TCP medians are 3.082~s (sender-anchored) and 1.541~s (receiver-anchored). The rightmost column lists quarantined neighbor edges and post-download verification rejections.}
+  \label{tab:c1-v100}
+  \centering\scriptsize
+  \setlength{\tabcolsep}{2.3pt}
+  \begin{tabular}{@{}llrrrrrrr@{}}
+    \toprule
+    Workload & Anchor & Recv (MB/r) & Saved (\%) & TCP (s) & Round (s) & Peer / Cons. (\%) & FPR / Byz. (\%) & Quar. / Rej. \\
+    \midrule
+    4p No attack & Sender & 176.31 & 34.30 & 2.283 & 4.529 (-13.4\%) & 91.03 / 91.78 & 35.47 / 0.00 & 6 / 0 \\
+    4p Label flip & Sender & 154.84 & 42.30 & 2.326 & 4.557 (-12.7\%) & 90.74 / 91.40 & 34.00 / 30.67 & 22 / 0 \\
+    4p Model poison & Sender & 134.57 & 49.86 & 1.551 & 3.748 (-27.8\%) & 89.26 / 91.19 & 25.33 / 0.00 & 60 / 0 \\
+    4p Random noise & Sender & 152.46 & 43.19 & 1.551 & 3.759 (-27.7\%) & 90.40 / 91.07 & 20.00 / 0.00 & 60 / 0 \\
+    4p Sketch forgery & Sender & 128.60 & 52.08 & 1.552 & 3.745 & 90.37 / 91.25 & 29.58 / 0.00 & 84 / 6 \\
+    4p No attack & Receiver & 128.90 & 3.93 & 1.553 & 3.812 & 91.68 / 92.07 & 5.33 / 0.00 & 0 / 0 \\
+    4p Model poison & Receiver & 93.42 & 30.38 & 1.472 & 3.677 (+1.3\%) & 90.73 / 90.98 & 9.33 / 21.33 & 40 / 0 \\
+    4p Sketch forgery & Receiver & 85.67 & 36.16 & 0.784 & 2.981 (-17.8\%) & 90.89 / 91.21 & 9.33 / 0.00 & 69 / 6 \\
+    \midrule
+    2p No attack & Sender & 62.94 & 29.63 & 0.769 & 1.751 (+1.7\%) & 89.24 / 90.66 & 34.00 / 0.00 & 0 / 0 \\
+    2p Model poison & Sender & 0.33 & 99.63 & 0.005 & 0.962 (-43.9\%) & 81.70 / 81.70 & 0.00 / 0.00 & 20 / 0 \\
+    2p Model poison & Receiver & 0.33 & 99.27 & 0.005 & 0.967 (-27.4\%) & 82.09 / 82.09 & 0.00 / 0.00 & 20 / 0 \\
+    2p Sketch forgery & Receiver & 3.91 & 91.27 & 0.005 & 0.969 & 82.20 / 82.20 & 0.00 / 0.00 & 23 / 2 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{inlinefigure}
+  \includegraphics[width=\linewidth]{fig9-phase2-octave-50k-screening.pdf}
+  \captionof{figure}{20-peer, three-seed 50k CIFAR-10 FP32 screening comparing receiver-anchored and sender-anchored traffic in panel (a) and static margin sensitivity under model poisoning in panel (b).}
+  \label{fig:c1-octave}
+\end{inlinefigure}
+
+Figure~\ref{fig:c1-octave} and Table~\ref{tab:c1-octave} report 60 three-seed FP32 screening runs on eight A100 GPUs. Receiver-anchored screening preserves clean accuracy at 91.93\% versus 91.95\% unscreened and cuts attack traffic by 20.22\% to 42.58\%. On model poisoning, it raises accuracy from 90.37\% to 90.87\% and halves Byzantine acceptance from 46.11\% to 20.49\%. On sketch forgery, it catches 65.3 forgeries per seed and eliminates attacker acceptance. By contrast, sender-anchored screening rejects 46.40\% to 55.76\% of honest updates. It quarantines 721.3 benign edges without attacks versus 33.3 under receiver-anchored scoring, and pulls per-peer accuracy 1.40 to 4.51 percentage points lower.
+
+Two design controls verify our screening margin and error-feedback choices. Sweeping the static margin $m \in \{0.000, 0.005, 0.010, 0.020\}$ across 24 three-seed receiver-anchored runs in Figure~\ref{fig:c1-octave}b shows the FPR trade-off clearly. Raising $m$ to 0.020 brings benign FPR down from 10.50\% to 7.98\% without attacks and from 12.93\% to 9.28\% under model poisoning, close to the unscreened rates of 7.60\% and 9.06\%. That static margin costs 7.12 percentage points of model-poisoning savings, from 36.98\% down to 29.86\%. PeerSieve's per-row IQR gate at $z = 1.0$ reaches the same low benign FPR of 7.80\% without attacks and 9.63\% under model poisoning with no manual tuning of $m$. Separately, we tested disabling per-neighbor error feedback on four-peer receiver-anchored V100 runs at identical 18.87~MB/r traffic. Without error feedback, per-peer accuracy drops by 1.74 percentage points without attacks, from 91.50\% to 89.76\%, and by 1.23 percentage points under model poisoning, from 90.11\% to 88.88\%.
+
+\begin{table}[htbp]
+  \caption{20-peer, three-seed 50k FP32 screening (unscreened / screened three-seed means, zero crashes across 60 runs).}
+  \label{tab:c1-octave}
+  \centering\scriptsize
+  \setlength{\tabcolsep}{2.4pt}
+  \begin{tabular}{@{}llrrrrrr@{}}
+    \toprule
+    Attack & Anchor & Peer Acc (\%) & Cons. Acc (\%) & FPR (\%) & Byz. acc. (\%) & Recv (MB/r) & Saved (\%) \\
+    \midrule
+    No attack & Receiver & 91.95 / 91.93 & 93.04 / 92.99 & 7.60 / 10.50 & 0.00 / 0.00 & 289.2 / 263.7 & 8.79 $\pm$ 1.87 \\
+    Label flip & Receiver & 90.50 / 90.49 & 92.51 / 92.50 & 7.36 / 10.38 & 69.71 / 60.83 & 274.8 / 219.0 & 20.22 $\pm$ 5.27 \\
+    Model poison & Receiver & 90.37 / 90.87 & 91.75 / 92.29 & 9.06 / 12.93 & 46.11 / 20.49 & 274.8 / 172.7 & 36.98 $\pm$ 6.02 \\
+    Random noise & Receiver & 90.72 / 90.58 & 92.52 / 92.44 & 9.22 / 12.29 & 0.00 / 0.00 & 274.8 / 157.6 & 42.58 $\pm$ 5.81 \\
+    Sketch forgery & Receiver & 90.37 / 90.58 & 91.75 / 92.44 & 9.06 / 12.29 & 46.11 / 0.00 & 274.8 / 161.5 & 41.17 $\pm$ 5.36 \\
+    \midrule
+    No attack & Sender & 91.38 / 90.53 & 92.91 / 92.74 & 42.00 / 53.73 & 0.00 / 0.00 & 578.5 / 276.4 & 51.91 $\pm$ 4.01 \\
+    Label flip & Sender & 89.21 / 88.55 & 92.45 / 92.39 & 37.98 / 48.22 & 40.74 / 29.42 & 549.5 / 248.1 & 54.60 $\pm$ 6.61 \\
+    Model poison & Sender & 89.36 / 86.36 & 91.67 / 91.63 & 42.82 / 56.68 & 31.43 / 5.89 & 549.5 / 170.3 & 68.82 $\pm$ 5.06 \\
+    Random noise & Sender & 89.01 / 87.30 & 92.32 / 92.09 & 40.65 / 53.34 & 0.00 / 0.00 & 549.5 / 176.5 & 67.79 $\pm$ 5.09 \\
+    Sketch forgery & Sender & 89.36 / 87.30 & 91.67 / 92.09 & 42.82 / 53.34 & 31.43 / 0.00 & 549.5 / 183.1 & 66.58 $\pm$ 4.83 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{inlinefigure}
+  \includegraphics[width=\linewidth]{fig14-phase2-v2-v100-adaptive-speedup.pdf}
+  \captionof{figure}{Historical V100 adaptive sketch-forgery round times in panel (a) and GPU screening speedup from vectorized 32-bit avalanche hashing plus quarantine sketch skip in panel (b).}
+  \label{fig:c1-adaptive}
+\end{inlinefigure}
+
+Figure~\ref{fig:c1-adaptive}b summarizes our GPU screening microbenchmarks. Replacing 64-bit Carter--Wegman hashing with vectorized 32-bit avalanche hashing cuts V100 GPU screening time from 74.5--99.3~ms down to 21.5--31.5~ms. That runs 2.86 to 4.10 times as fast across all matched four-peer workloads and drops to 0.0~ms once muted on two-peer model poisoning. Skipping sketches on quarantined edges also reduces pre-transfer sketch traffic by 22.2\% to 30.6\% on four-peer attacks, from 0.983 down to 0.682--0.765~MB/r, and by 80.0\% on two-peer model poisoning, from 0.328 down to 0.066~MB/r.
+
+Finally, Figure~\ref{fig:c1-adaptive}a, Figure~\ref{fig:c2-octave-v2}c, and Table~\ref{tab:c1-adaptive} record our historical adaptive nullspace forgery runs. Under deterministic public hashing, forged FP32 updates pass at 25.33\% on V100 and $27.03 \pm 7.26\%$ at 20 peers with zero verification rejections, while deterministic flat 4-bit leaves $1.04 \pm 1.47\%$ residual acceptance at 20 peers. The commit-reveal prototype catches all 6 collisions on V100 and 65.3 per seed on A100 at 0.00\% observed acceptance. It cuts V100 FP32 round time from 3.667 to 3.130~s, and in full 4-bit mode reaches 90.65\% per-peer accuracy at 24.94~MB/r, or 90.91\% savings. We note an important security qualification for these historical rows. Those runs derived nonces deterministically from the public experiment seed while the tested attacker targeted the old base hash rather than the predictable derived hash. The current codebase draws nonces from a cryptographic random source, and running a fresh adaptive attack against the updated protocol remains future work.
+
+\begin{table}[htbp]
+  \caption{Historical FP32 adaptive nullspace forgery comparison under receiver-anchored scoring. Historical commit-reveal runs used seed-derived nonces against an attacker targeting the base hash (see text).}
+  \label{tab:c1-adaptive}
+  \centering\scriptsize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}llrrrrrr@{}}
+    \toprule
+    Testbed & Hash mode & Peer / Cons. (\%) & FPR (\%) & Byz. acc. (\%) & Recv (MB/r) & Round (s) & Quar. / Rej. \\
+    \midrule
+    V100 4-peer (s42) & Unscreened & 90.87 / 91.10 & 9.33 & 5.33 & 134.18 & 3.627 & 0 / 0 \\
+    V100 4-peer (s42) & Deterministic & 90.78 / 90.92 & 8.00 & 25.33 & 104.15 & 3.667 & 40 / 0 \\
+    V100 4-peer (s42) & Commit-reveal & 90.91 / 91.25 & 8.00 & 0.00 & 86.56 & 3.130 & 69 / 6 \\
+    A100 20-peer (3s) & Deterministic & 90.67 / 92.07 & 11.11 & 27.03 $\pm$ 7.26 & 202.43 & n/a & 449.3 / 0.0 \\
+    A100 20-peer (3s) & Commit-reveal & 90.66 / 92.54 & 9.53 & 0.00 $\pm$ 0.00 & 166.43 & n/a & 764.7 / 65.3 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
