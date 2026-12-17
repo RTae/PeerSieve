@@ -880,9 +880,8 @@ def plot_phase2_quant_ethernet_speedup(
             return p2_by_label[lbl]
         return q_by_label[lbl]
 
-    fig, (ax_4p, ax_2p) = plt.subplots(1, 2, figsize=(16.8, 6.8), gridspec_kw={"width_ratios": [1.6, 1.0]})
+    fig, ax_4p = plt.subplots(1, 1, figsize=(11.2, 6.2))
     fs.light_grid(ax_4p, "y")
-    fs.light_grid(ax_2p, "y")
 
     specs_4p = [
         ("p1:4p_none_sender", "p2:4p_none_sender_sketch", "q:4p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
@@ -892,17 +891,9 @@ def plot_phase2_quant_ethernet_speedup(
         ("p1:4p_model_poison_rxdelta", "p2:4p_model_poison_rxdelta_sketch", "q:4p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
         ("p2:4p_sketch_spoof_rxdelta_unscreened", "p2:4p_sketch_spoof_rxdelta_sketch", "q:4p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
     ]
-    specs_2p: list[tuple[str | None, str | None, str, str]] = [
-        ("p1:2p_none_sender", "p2:2p_none_sender_sketch", "q:2p_none_sender_sketch_q4_ef", "No Attack\n(sender)"),
-        ("p1:2p_model_poison_rxdelta", "p2:2p_model_poison_rxdelta_sketch", "q:2p_model_poison_rxdelta_sketch_q4_ef", "Model Poison\n(rxdelta)"),
-        (None, "p2:2p_sketch_spoof_rxdelta_sketch", "q:2p_sketch_spoof_rxdelta_sketch_q4_ef", "Sketch Forgery\n(rxdelta)"),
-        (None, None, "q:2p_none_rxdelta_q4_ef", "No Attack\n(rxdelta, C2 only)"),
-    ]
 
     rows_4p: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], str]] = []
     ov_vals: list[float] = []
-    tcp_4p_vals: list[float] = []
-    tcp_4p_reds: list[float] = []
     for un_ref, c1_ref, c2_ref, _ in specs_4p:
         u_run = _resolve(un_ref)
         c2_run = _resolve(c2_ref)
@@ -911,31 +902,16 @@ def plot_phase2_quant_ethernet_speedup(
         c2_t = _extract_three_part_timing(c2_run)
         rows_4p.append((u_t, c1_t, c2_t, c2_ref.split(":", 1)[1]))
         ov_vals.extend([c1_t[1], c2_t[1]])
-        u_net = _median_val(u_run["system_metrics"]["measured_transport_sec"], "net_sec_per_peer")
-        c2_net = _median_val(c2_run["system_metrics"]["measured_transport_sec"], "net_sec_per_peer")
-        tcp_4p_vals.append(c2_net)
-        tcp_4p_reds.append(100.0 * (u_net - c2_net) / max(u_net, 1e-9))
-
-    rows_2p: list[tuple[tuple[float, float, float] | None, tuple[float, float, float] | None, tuple[float, float, float], str]] = []
-    for un_ref, c1_ref, c2_ref, _ in specs_2p:
-        u_t = _extract_three_part_timing(_resolve(un_ref)) if un_ref is not None else None
-        c1_t = _extract_three_part_timing(_resolve(c1_ref)) if c1_ref is not None else None
-        c2_t = _extract_three_part_timing(_resolve(c2_ref))
-        rows_2p.append((u_t, c1_t, c2_t, c2_ref.split(":", 1)[1]))
-        if c1_t is not None and c1_t[1] > 0.0:
-            ov_vals.append(c1_t[1])
-        if c2_t[1] > 0.0:
-            ov_vals.append(c2_t[1])
 
     ov_min = min(ov_vals)
     ov_max = max(ov_vals)
 
-    logger.info("Fig. 11(a) Real 4-Peer V100 Round Time: Unscreened vs. C1 Screening vs. C2 Sketch+4-bit EF (seconds)")
+    logger.info("Fig. 11 Real 4-Peer V100 Round Time: Unscreened vs. C1 Screening vs. C2 Sketch+4-bit EF (seconds)")
     u4_c, u4_tx = np.array([r[0][0] for r in rows_4p]), np.array([r[0][2] for r in rows_4p])
     c1_c, c1_ov, c1_pl = np.array([r[1][0] for r in rows_4p]), np.array([r[1][1] for r in rows_4p]), np.array([r[1][2] for r in rows_4p])
     c2_c, c2_ov, c2_pl = np.array([r[2][0] for r in rows_4p]), np.array([r[2][1] for r in rows_4p]), np.array([r[2][2] for r in rows_4p])
-    x4 = np.arange(len(specs_4p), dtype=float)
-    bw = 0.23
+    x4 = np.array([0.0, 1.0, 2.0, 3.0, 4.3, 5.3], dtype=float)
+    bw = 0.24
     off = 0.27
 
     ax_4p.bar(x4 - off, u4_c, width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, label="GPU Compute", zorder=3)
@@ -954,8 +930,8 @@ def plot_phase2_quant_ethernet_speedup(
     c2_tot = c2_c + c2_ov + c2_pl
     for xi, ut, s1t, s2t, (_, _, c2_tuple, lbl) in zip(x4, u4_tot, c1_tot, c2_tot, rows_4p):
         diff = 100.0 * (s2t - ut) / max(ut, 1e-9)
-        ax_4p.text(xi - off, ut + 0.08, f"{ut:.2f}s", ha="center", va="bottom", fontsize=8.5, color=fs.INK)
-        ax_4p.text(xi + off + 0.07, s2t + 0.08, f"{s2t:.2f}s\n({diff:.1f}%)", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=fs.PALETTE["blue_main"])
+        ax_4p.text(xi - off, ut + 0.08, f"{ut:.2f}s", ha="center", va="bottom", fontsize=9.0, color=fs.INK)
+        ax_4p.text(xi + off + 0.05, s2t + 0.08, f"{s2t:.2f}s\n({diff:.1f}%)", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=fs.PALETTE["blue_main"])
         logger.info(
             "  {:38s}: unscr={:.3f}s | C1={:.3f}s | C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f}, delta={:+.1f}%)",
             lbl,
@@ -968,109 +944,33 @@ def plot_phase2_quant_ethernet_speedup(
             diff,
         )
 
+    ymax4 = max(max(u4_tot), max(c1_tot), max(c2_tot)) * 1.42
+    ax_4p.axvline(3.65, ymin=0.0, ymax=0.80, color="#999999", linestyle="--", linewidth=1.2, zorder=2)
+    ax_4p.text(1.5, ymax4 * 0.80, "Sender-anchored", ha="center", va="top", fontsize=10.5, fontweight="bold", color="#555555")
+    ax_4p.text(4.8, ymax4 * 0.80, "Receiver-anchored", ha="center", va="top", fontsize=10.5, fontweight="bold", color="#555555")
+
     ax_4p.set_xticks(x4)
-    ax_4p.set_xticklabels([lbl for _, _, _, lbl in specs_4p], fontsize=10.5)
+    ax_4p.set_xticklabels([lbl for _, _, _, lbl in specs_4p], fontsize=10.8)
     ax_4p.set_ylabel("Median Per-Peer Round Time (seconds)")
-    ax_4p.set_title("(a) 4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
-    ax_4p.set_xlim(-0.52, len(specs_4p) - 0.30)
-    ax_4p.set_ylim(0, max(max(u4_tot), max(c1_tot), max(c2_tot)) * 1.40)
-    ax_4p.legend(loc="upper right", ncol=2, fontsize=9.2, columnspacing=1.0, handletextpad=0.5)
-
-    logger.info("Fig. 11(b) Real 2-Peer V100 Round Time: Unscreened vs. C1 Screening vs. C2 4-bit EF (seconds)")
-    x2 = np.arange(len(specs_2p), dtype=float)
-    ymax2 = 0.0
-    for idx, (u_t, c1_t, c2_t, lbl) in enumerate(rows_2p):
-        s2t = sum(c2_t)
-        ymax2 = max(ymax2, s2t)
-        c2_txt_x_off = 0.0
-        if u_t is not None and c1_t is not None:
-            ut = sum(u_t)
-            s1t = sum(c1_t)
-            ymax2 = max(ymax2, ut, s1t)
-            ux, c1x, c2x = idx - off, float(idx), idx + off
-            c2_txt_x_off = 0.06
-            ax_2p.bar(ux, u_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-            ax_2p.bar(ux, u_t[2], bottom=u_t[0], width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.5, zorder=3)
-            ax_2p.text(ux, ut + 0.04, f"{ut:.2f}s", ha="center", va="bottom", fontsize=8.5, color=fs.INK)
-
-            ax_2p.bar(c1x, c1_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-            ax_2p.bar(c1x, c1_t[1], bottom=c1_t[0], width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
-            if c1_t[2] > 1e-9:
-                ax_2p.bar(c1x, c1_t[2], bottom=c1_t[0] + c1_t[1], width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, zorder=3)
-            diff2 = 100.0 * (s2t - ut) / max(ut, 1e-9)
-            logger.info(
-                "  {:38s}: unscr={:.3f}s | C1={:.3f}s | C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f}, delta={:+.1f}%)",
-                lbl,
-                ut,
-                s1t,
-                s2t,
-                c2_t[0],
-                c2_t[1],
-                c2_t[2],
-                diff2,
-            )
-            c2_lbl_txt = f"{s2t:.2f}s\n({diff2:.1f}%)"
-            c2_col = fs.PALETTE["blue_main"]
-        elif c1_t is not None:
-            s1t = sum(c1_t)
-            ymax2 = max(ymax2, s1t)
-            c1x, c2x = idx - 0.14, idx + 0.14
-            ax_2p.bar(c1x, c1_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-            ax_2p.bar(c1x, c1_t[1], bottom=c1_t[0], width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
-            if c1_t[2] > 1e-9:
-                ax_2p.bar(c1x, c1_t[2], bottom=c1_t[0] + c1_t[1], width=bw, color=fs.PALETTE["blue_secondary"], edgecolor="black", linewidth=1.5, zorder=3)
-            ax_2p.text(c1x, s1t + 0.04, f"{s1t:.2f}s", ha="center", va="bottom", fontsize=8.2, color=fs.INK)
-            logger.info(
-                "  {:38s}: C1={:.3f}s | C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f})",
-                lbl,
-                s1t,
-                s2t,
-                c2_t[0],
-                c2_t[1],
-                c2_t[2],
-            )
-            c2_lbl_txt = f"{s2t:.2f}s"
-            c2_col = fs.INK
-        else:
-            c2x = float(idx)
-            logger.info(
-                "  {:38s}: C2={:.3f}s (comp={:.3f}, ov={:.3f}, pl_tx={:.3f})",
-                lbl,
-                s2t,
-                c2_t[0],
-                c2_t[1],
-                c2_t[2],
-            )
-            c2_lbl_txt = f"{s2t:.2f}s"
-            c2_col = fs.PALETTE["blue_main"]
-
-        ax_2p.bar(c2x, c2_t[0], width=bw, color=fs.PALETTE["gray"], edgecolor="black", linewidth=1.5, zorder=3)
-        ax_2p.bar(c2x, c2_t[1], bottom=c2_t[0], width=bw, color=fs.PALETTE["green_3"], edgecolor="black", linewidth=1.5, zorder=3)
-        if c2_t[2] > 1e-9:
-            ax_2p.bar(c2x, c2_t[2], bottom=c2_t[0] + c2_t[1], width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.5, zorder=3)
-        ax_2p.text(c2x + c2_txt_x_off, s2t + 0.04, c2_lbl_txt, ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=c2_col)
-
-    ax_2p.set_xticks(x2)
-    ax_2p.set_xticklabels([lbl for _, _, _, lbl in specs_2p], fontsize=10.5)
-    ax_2p.set_ylabel("Median Per-Peer Round Time (seconds)")
-    ax_2p.set_title("(b) Dedicated 1 Peer / V100 (Degree 1)", pad=10, fontweight="bold")
-    ax_2p.set_xlim(-0.52, len(specs_2p) - 0.30)
-    ax_2p.set_ylim(0, ymax2 * 1.32)
+    ax_4p.set_title("4 Peers Across 2 V100 Nodes (Degree 3)", pad=10, fontweight="bold")
+    ax_4p.set_xlim(-0.55, 5.88)
+    ax_4p.set_ylim(0, ymax4)
+    ax_4p.legend(loc="upper center", ncol=3, fontsize=9.5, columnspacing=1.1, handletextpad=0.5)
 
     tot_4p_reds = 100.0 * (u4_tot - c2_tot) / np.maximum(u4_tot, 1e-9)
     top = fs.header(
         fig,
-        "Per-Peer Round Time Breakdown Over 1 Gb/s Ethernet (FP32 vs. C1 vs. C1 + C2 4-Bit EF)",
+        "1 Gb/s Ethernet Round Time (FP32 vs. C1 vs. C1 + C2 4-Bit)",
         f"2x {gpu_name} ({nodes}, {iface} {speed} Mb/s MTU {mtu}, ResNet-18, block_size=64, 25 rounds, seed 42)",
     )
     bot = fs.footnote(
         fig,
         (
-            f"Transfer includes Stage 3 TCP + PCIe D2H/H2D copies; Overhead ({ov_min:.3f}-{ov_max:.2f} s) includes GPU hashing/packing + Stage 1 sketch TCP. "
-            f"C1 + C2 cuts 4p round time {float(np.min(tot_4p_reds)):.1f}-{float(np.max(tot_4p_reds)):.1f}%; rightmost bar in (b) is C2 only."
+            f"Transfer includes Stage 3 TCP + PCIe copies; Overhead ({ov_min:.2f}-{ov_max:.2f} s) includes GPU hashing/packing + sketch TCP.\n"
+            f"C1 + C2 cuts 4-peer round time by {float(np.min(tot_4p_reds)):.1f}-{float(np.max(tot_4p_reds)):.1f}% across sender- and receiver-anchored runs."
         ),
     )
-    fig.subplots_adjust(left=0.060, right=0.985, top=top - 0.08, bottom=bot + 0.90 / 6.8, wspace=0.20)
+    fig.subplots_adjust(left=0.085, right=0.975, top=top - 0.08, bottom=bot + 0.92 / 6.2)
     fs.save(fig, out_dir, "fig11-phase2-v100-quant-ethernet-speedup")
 
 
