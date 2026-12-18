@@ -31,8 +31,8 @@
 \begin{frame}[t,noframenumbering]{Appendix: Experimental testbeds and configuration}
   \centering
   \scriptsize
-  \renewcommand{\arraystretch}{1.15}
-  \setlength{\tabcolsep}{4.5pt}
+  \renewcommand{\arraystretch}{1.08}
+  \setlength{\tabcolsep}{4pt}
   \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
     \toprule
     \textbf{Component} & \textbf{Two-node V100 Ethernet} & \textbf{20-peer 50k A100} \\
@@ -46,7 +46,6 @@
     \textbf{Defense settings} & Validation descent ($-\nabla F_i$), gradient clip 10.0, receiver-norm clip $2r_i$, $\tau = 0.003$, $\alpha = 0.5$, $5 \times 16{,}384$ CountSketch (327.68~KB), block size 64 & Same settings, plus component ablation, per-layer INT8, equal-budget 7.03\% Top-$k$, ALIE ($z = 1.5$), and adaptive forgery \\
     \bottomrule
   \end{tabularx}
-  \takeaway{All timings report CUDA-synchronized 25-round medians with 250 balanced validation images per peer.}
 \end{frame}
 
 \begin{frame}[t,noframenumbering]{Appendix: Byzantine attack models evaluated}
