@@ -1,15 +1,15 @@
 \section{System design}
 \label{sec:design}
 
-PeerSieve keeps TrustGraph-DFL's decentralized trust model while fixing both Ethernet bottlenecks with pre-transfer CountSketch screening and per-layer 4-bit block quantization.
+PeerSieve keeps TrustGraph-DFL's decentralized trust model while fixing both Ethernet bottlenecks with three mechanisms: pre-transfer CountSketch screening, verification and per-edge quarantine, and per-layer 4-bit block quantization.
 
 \begin{inlinefigure}
   \includegraphics[width=\linewidth]{fig-design-high-level-frame.png}
-  \captionof{figure}{High-level comparison between post-transfer FP32 TrustGraph-DFL and PeerSieve, which screens neighbor updates before transfer and compresses accepted models into per-layer 4-bit blocks.}
+  \captionof{figure}{High-level comparison between post-transfer FP32 TrustGraph-DFL and PeerSieve, which screens neighbor updates before transfer, verifies and quarantines repeat attackers, and compresses accepted models into per-layer 4-bit blocks.}
   \label{fig:overview}
 \end{inlinefigure}
 
-Figure~\ref{fig:overview} compares TrustGraph-DFL with PeerSieve on each directed neighbor edge $(j \to i)$. Instead of transferring full FP32 weights before filtering, PeerSieve first checks neighbor alignment on a small CountSketch and drops failing neighbors before downloading their weights. PeerSieve then compresses each accepted model into per-layer 4-bit blocks so surviving transfers do not saturate a 1~Gb/s link.
+Figure~\ref{fig:overview} compares TrustGraph-DFL with PeerSieve on each directed neighbor edge $(j \to i)$. Instead of transferring full FP32 weights before filtering, PeerSieve first checks neighbor alignment on a 0.33~MB CountSketch and skips failing neighbors before downloading their weights. Peers then verify downloaded models against their advertised sketches, mute repeat or forging senders through per-edge quarantine, and compress accepted updates into per-layer 4-bit blocks so surviving transfers do not saturate a 1~Gb/s link.
 
 PeerSieve uses receiver-anchored single-tensor scoring from Section~\ref{sec:repro} as its baseline transfer mode. In sender-anchored mode, receiver $i$ lacks neighbor $j$'s round-start checkpoint $\theta_j^t$, so sender $j$ sends both $\theta_j^{t+1/2}$ and $\Delta_j^t = \theta_j^{t+1/2} - \theta_j^t$, which takes 89.45~MB in FP32. In receiver-anchored mode, sender $j$ sends only its post-training model $\theta_j^{t+1/2}$ at 44.73~MB in FP32, and receiver $i$ scores $\delta_{j \to i}^t = \theta_j^{t+1/2} - \theta_i^t$ against its own checkpoint. Sending one tensor halves baseline traffic, lowers non-IID benign FPR from roughly 40\% to 7\%--10\%, and ties sketches, commitments, exact scoring, and aggregation to a single payload. Table~\ref{tab:scope} summarizes our experimental assumptions and trust boundary.
 
@@ -40,7 +40,7 @@ PeerSieve uses receiver-anchored single-tensor scoring from Section~\ref{sec:rep
   \label{fig:design-c1}
 \end{inlinefigure}
 
-Figure~\ref{fig:design-c1} contrasts TrustGraph-DFL's post-transfer filter with PeerSieve's pre-transfer screening. Instead of downloading every neighbor's 44.73~MB FP32 model before scoring, peers first exchange a 0.33~MB CountSketch~\cite{charikar2004countsketch,rothchild2020fetchsgd}, which is $136\times$ smaller. Receiver $i$ downloads full weights only from neighbors that pass this early check. After download, receiver $i$ recomputes the sketch on the received model to confirm that it matches the sender's advertised sketch before running exact TrustGraph scoring.
+Figure~\ref{fig:design-c1} contrasts TrustGraph-DFL's post-transfer filter with PeerSieve's pre-transfer screening. We borrow random-projection CountSketch~\cite{charikar2004countsketch} from FetchSGD~\cite{rothchild2020fetchsgd} and adapt it as a pre-transfer Byzantine screening gate rather than server-side gradient reconstruction. Instead of downloading every neighbor's 44.73~MB FP32 model before scoring, peers first exchange a 0.33~MB CountSketch, which is $136\times$ smaller. Receiver $i$ downloads full weights only from neighbors that pass this early check, so rejected peers send 0~B of model weights.
 
 \begin{inlinefigure}
   \includegraphics[width=\linewidth]{fig-design-c1-sketch-gen-frame.png}
@@ -48,24 +48,39 @@ Figure~\ref{fig:design-c1} contrasts TrustGraph-DFL's post-transfer filter with 
   \label{fig:design-c1-gen}
 \end{inlinefigure}
 
-Figure~\ref{fig:design-c1-gen} explains how peers build and score this pre-screening table. In Step~1, sender $j$ hashes all 11,181,642 weights of its model $v \in \mathbb{R}^d$ into a $5 \times 16{,}384$ table $S_t(v)$. For each row $r$, a hash function $h_r$ maps each weight to a bucket and a random sign $\sigma_r \in \{-1,+1\}$ adds or subtracts that weight inside the bucket, as illustrated by $+w_2 - w_3$ in Figure~\ref{fig:design-c1-gen},
+Figure~\ref{fig:design-c1-gen} explains how peers build and score this pre-screening table. Crucially, CountSketch shrinks vector dimension rather than bit precision: every bucket remains a 32-bit float, while the number of entries drops from 11,181,642 weights to 81,920 floats. In Step~1, sender $j$ hashes all weights of its model $v \in \mathbb{R}^d$ into a $5 \times 16{,}384$ table $S_t(v)$, folding roughly 682 weights into each bucket. For each row $r$, a shared-seed hash function $h_r$ maps each weight to a bucket and a random sign $\sigma_r \in \{-1,+1\}$ adds or subtracts that weight inside the bucket, as illustrated by $+w_2 - w_3$ in Figure~\ref{fig:design-c1-gen},
 \begin{equation}
   S_t(v)[r, b] = \sum_{k : h_r(k) = b} \sigma_r(k)\, v_k,
   \qquad r \in \{0,\dots,R-1\},\quad b \in \{0,\dots,W-1\}.
   \label{eq:countsketch}
 \end{equation}
-Repeating this hash across 5 independent rows packs a 44.73~MB model into 81,920 floats, or 327.68~KB.
+Repeating this hash across 5 independent rows packs a 44.73~MB model into 81,920 FP32 floats, or 327.68~KB.
 
 In Step~2, CountSketch is linear, and every peer shares the same round hash seed. Subtracting receiver $i$'s round-start sketch from a neighbor's sketch therefore yields the sketch of the exact update, $S_t(\theta_j^{t+1/2}) - S_t(\theta_i^t) = S_t(\theta_j^{t+1/2} - \theta_i^t)$. Receiver $i$ builds $S_t(\theta_i^t)$ once per round and subtracts it from every neighbor sketch. Removing the shared starting weights stops the large base model from dominating the cosine score.
 
-In Step~3, receiver $i$ compares each of the 5 rows of this update sketch against the matching row of its validation sketch $S_t(-\nabla F_i)$. Because CountSketch preserves inner products, each row estimates the true TrustGraph cosine score. Individual rows are noisy when unrelated weights land in the same bucket, so receiver $i$ sorts the 5 scores $c_{(0)} \le \dots \le c_{(4)}$ and takes the median $\hat{c} = c_{(2)}$ to cancel outliers, as shown in Figure~\ref{fig:design-c1-gen}. To avoid dropping noisy honest neighbors too early, receiver $i$ relaxes the threshold $\tau = 0.003$ by the row spread $\mathrm{IQR} = c_{(3)} - c_{(1)}$ and requests weights when
+In Step~3, receiver $i$ compares each of the 5 rows of this update sketch against the matching row of its validation sketch $S_t(-\nabla F_i)$. Because every peer uses the same round hash seed, matching weights receive the same sign with $(+1)^2 = (-1)^2 = +1$ and preserve the true inner product, whereas unrelated weights colliding in the same bucket have independent random signs that cancel toward zero on average. Taking the median $\hat{c} = c_{(2)}$ across the 5 sorted row scores $c_{(0)} \le \dots \le c_{(4)}$ removes outlier collision noise, as shown in Figure~\ref{fig:design-c1-gen}. To avoid dropping noisy honest neighbors too early, receiver $i$ relaxes the threshold $\tau = 0.003$ by the row spread $\mathrm{IQR} = c_{(3)} - c_{(1)}$ and requests weights when
 \begin{equation}
   \hat{c} > \tau - m - z \cdot \mathrm{IQR},
   \label{eq:iqr-gate}
 \end{equation}
-with static margin $m \ge 0$ and $z = 1.0$. Exact scoring after download still enforces $\tau = 0.003$.
+with static margin $m \ge 0$ and $z = 1.0$. Exact scoring after download still enforces $\tau = 0.003$. To keep GPU sketch hashing fast, PeerSieve replaces 64-bit Carter--Wegman modulo arithmetic with vectorized 32-bit avalanche hashing, which removes bucket gaps and finishes in 21.5 to 31.5~ms per round on a V100.
 
-Three supporting details keep screening secure and fast. First, to stop an attacker from forging a model that matches a benign sketch, peers commit to their payload with a SHA-256 hash and a random nonce before revealing the round hash seed. Second, peers refuse uploads to quarantined neighbors and isolate repeat offenders. A failed commitment permanently bans that edge. A sketch mismatch or four consecutive rejections pauses both sketches and downloads on that edge for 10 rounds. Repeat failures double the pause to 20 and 40 rounds, and two probation rounds re-test the neighbor after each pause. Third, vectorized 32-bit avalanche hashing keeps GPU sketch hashing under 32~ms per round on a V100.
+\subsection{Verification and per-edge quarantine}
+\label{sec:design-quarantine}
+
+Pre-transfer screening alone leaves two protocol gaps. First, a Byzantine peer could advertise a benign sketch to pass the gate and then transmit poisoned weights, or even craft a nullspace collision if it knows the round hash seed in advance. Second, a persistent attacker that fails screening every round still consumes 0.33~MB of sketch traffic and barrier overhead on every iteration. PeerSieve closes both gaps with commit-reveal verification and a per-edge three-state circuit breaker.
+
+\paragraph{Commit-reveal and post-download verification.}
+Before the round hash seed is revealed, each peer hashes its serialized payload together with a random nonce using SHA-256 and exchanges the commitment with its neighbors. All peers then reveal their nonces and derive the shared round seed from the combined nonces, locking every payload before the sketch hash function is known. After downloading a passing neighbor's weights, receiver $i$ verifies the SHA-256 commitment and recomputes the CountSketch on the received model to confirm that it matches the sender's advertised sketch before running exact TrustGraph scoring.
+
+\paragraph{Three-state per-edge quarantine.}
+Each receiver maintains an independent \texttt{CLOSED} $\to$ \texttt{OPEN} $\to$ \texttt{HALF-OPEN} circuit breaker for every neighbor edge.
+\begin{enumerate}
+  \item \textbf{Trigger (\texttt{CLOSED} to \texttt{OPEN}).} Receiver $i$ tracks a local consecutive-rejection streak per neighbor, resetting it to zero on every accepted update. Four consecutive rejections or a single post-download sketch mismatch trips \texttt{OPEN} quarantine, while a failed SHA-256 commitment or non-finite payload permanently bans that edge.
+  \item \textbf{Exponential backoff (10, 20, or 40 rounds).} Base cooldown is 10 rounds. Each repeat offense doubles the mute window to 20 rounds on the second offense and 40 rounds on the third.
+  \item \textbf{Bidirectional wire mute.} While an edge is in \texttt{OPEN} cooldown, receiver $i$ exchanges only a 1-byte skip flag instead of a 0.33~MB sketch, pulls 0~B of model weights, and refuses to upload its own model to the quarantined neighbor.
+  \item \textbf{Probation recovery (\texttt{HALF-OPEN}).} When cooldown expires, the neighbor enters 2 probation rounds. Passing both rounds clears quarantine and resets the offense counter so unlucky non-IID honest peers recover, while failing during probation immediately re-opens quarantine at the doubled duration.
+\end{enumerate}
 
 \subsection{Per-layer 4-bit block quantization}
 \label{sec:design-c2}
@@ -76,17 +91,17 @@ Three supporting details keep screening secure and fast. First, to stop an attac
   \label{fig:design-c2}
 \end{inlinefigure}
 
-Figure~\ref{fig:design-c2} compares uncompressed FP32 transfer and naive flat 4-bit quantization against PeerSieve's per-layer 4-bit layout. Even after screening blocks rejected neighbors, accepted 44.73~MB FP32 models still saturate a 1~Gb/s link. Quantizing the whole model as one flat buffer cuts size by $7.11\times$ to 6.290~MB, yet hurts accuracy because small BatchNorm scales and biases share 64-weight blocks with larger convolution weights and round toward zero. Separating layers by size avoids this underflow, cuts each accepted payload by $7.07\times$ to 6.323~MB, and matches FP32 accuracy.
+Figure~\ref{fig:design-c2} compares uncompressed FP32 transfer and naive flat 4-bit quantization against PeerSieve's per-layer 4-bit layout. Even after screening and quarantine remove rejected neighbors, accepted 44.73~MB FP32 models still saturate a 1~Gb/s link. Quantizing the whole model as one flat buffer cuts size by $7.11\times$ to 6.290~MB, yet hurts accuracy because small BatchNorm scales and biases share 64-weight blocks with larger convolution weights and round toward zero. Separating layers by size avoids this underflow, cuts each accepted payload by $7.07\times$ to 6.323~MB (approaching the $8\times$ theoretical 4-bit ceiling), and matches FP32 accuracy.
 
 \begin{inlinefigure}
   \includegraphics[width=\linewidth]{fig-design-c2-quant-steps-frame.png}
-  \captionof{figure}{How PeerSieve quantizes and reconstructs an accepted update in three steps: splitting tensors by size (Step~1), packing 64-weight convolution and linear blocks into 4-bit codes (Step~2), and dequantizing while carrying rounding error into the next round (Step~3).}
+  \captionof{figure}{How PeerSieve quantizes and reconstructs an accepted update in three steps: splitting tensors by size (Step~1), packing 64-weight convolution and linear blocks into \texttt{uint4} codes (Step~2), and dequantizing while carrying rounding error into the next round (Step~3).}
   \label{fig:design-c2-steps}
 \end{inlinefigure}
 
-Figure~\ref{fig:design-c2-steps} shows how peers compress and reconstruct an accepted update in three steps. In Step~1, sender $j$ splits ResNet-18's 62 tensors by size. The 41 small BatchNorm and bias tensors contain 9,610 parameters, or 0.086\% of the model, so PeerSieve sends them in exact FP32 at 38.44~KB. The 21 large convolution and linear tensors hold 11,172,032 parameters, and sender $j$ quantizes each tensor separately into 4-bit blocks. Keeping small tensors exact adds only 33.08~KB, or 0.53\%, to the wire payload.
+Figure~\ref{fig:design-c2-steps} shows how peers compress and reconstruct an accepted update in three steps while keeping all local training in full FP32. In Step~1, sender $j$ splits ResNet-18's 62 tensors by size. The 21 large convolution and linear tensors hold 11,172,032 parameters, or 99.91\% of the model; because their outputs sum across many channels and filters, small per-weight rounding errors largely cancel out. By contrast, the 41 small BatchNorm and bias tensors contain only 9,610 parameters, or 0.086\% of the model, yet each scalar rescales or shifts an entire feature map. PeerSieve therefore sends those 41 sensitive tensors verbatim in exact FP32 at 38.44~KB, adding only 33.08~KB, or 0.53\%, to the wire payload while quantizing each of the 21 large tensors separately.
 
-In Step~2, the encoder divides each large tensor by its maximum magnitude $g = \max_k |x_k|$ so small late-round steps stay inside FP16 range, and then slices the tensor into 64-weight blocks. For each block, it maps values between the block minimum and maximum onto 16 uniform unsigned 4-bit integer \texttt{uint4} levels $q \in \{0,\dots,15\}$, as illustrated on the ruler in Figure~\ref{fig:design-c2-steps}. Each tensor stores its 4-byte FP32 scale $g$, and each 64-weight block uses a 4-byte FP16 header for its minimum and step size plus 32 packed bytes with two \texttt{uint4} codes per byte. Packing 256 bytes of FP32 weights into 36 bytes, or 4.50 bits per weight, produces 6.28~MB for all convolution and linear layers, or 6.323~MB total with exact BatchNorm and bias tensors.
+In Step~2, the encoder divides each large tensor by its maximum magnitude $g = \max_k |x_k|$ so small late-round updates stay inside FP16 range, and then slices the tensor into 64-weight blocks. For each block, it maps values between the block minimum and maximum onto 16 uniform unsigned 4-bit integer \texttt{uint4} levels $q \in \{0,\dots,15\}$, as illustrated on the ruler in Figure~\ref{fig:design-c2-steps}. Unlike floating-point FP4 formats, these \texttt{uint4} codes carry no exponent or mantissa and pack with simple bit shifts on any GPU; all floating-point range lives in the 4-byte FP32 tensor scale $g$ and each block's 4-byte IEEE~754 FP16 header storing its minimum and step size alongside 32 packed bytes holding two \texttt{uint4} codes per byte. Packing 256 bytes of FP32 weights into 36 bytes yields 4.50 bits per weight per block and 6.28~MB for all convolution and linear layers, or 6.323~MB and 4.52 bits per weight across the full model with exact BatchNorm and bias tensors.
 
 In Step~3, sender $j$ and receiver $i$ run the same dequantizer so their reconstructed updates $\hat{\delta}_{j \to i}^t$ match bit for bit. Quantizing each round on its own lets rounding errors build up and slow training. Following error-feedback SGD~\cite{karimireddy2019efsgd}, both peers keep a matching saved copy $\hat{\theta}_{j \to i}^t$ of the last model that receiver $i$ reconstructed from sender $j$, and add $\hat{\delta}_{j \to i}^t$ only when a transfer occurs. In the next round, sender $j$ quantizes the difference $\theta_j^{t+1/2} - \hat{\theta}_{j \to i}^t$, so rounding error left behind in earlier rounds carries forward. When an edge skips a round or enters cooldown, both copies stay unchanged so sender and receiver stay synchronized.
 

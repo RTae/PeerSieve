@@ -30,3 +30,4 @@ out/
 .olauth
 .olsync-state.json
 report/.olsync-state.json
+.DS_Store
