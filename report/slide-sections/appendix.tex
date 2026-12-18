@@ -39,7 +39,7 @@
     \textbf{Random noise} & Corrupted weights & Replaces trained weights with Gaussian noise at $\sigma = 0.5$. & Blocked before download at \textbf{0.0\%} accepted, \textbf{90.6\%} less traffic. \\
     \rowcolor{pssoft!60}
     \textbf{Sketch forgery} & Protocol attack & Sends an honest-looking sketch alongside a poisoned model. & Commit-reveal catches \textbf{100\%}, \textbf{0.0\%} accepted, and mutes peer. \\
-    \textbf{ALIE, $z = 1.5$} & Stealthy poisoning & Pushes weights slightly off the honest average so it still looks honest. & Passes direction checks, but norm clipping holds \textbf{90.8\%} accuracy. \\
+    \textbf{ALIE, $z = 1.5$} & Stealthy poisoning & Pushes weights slightly off the honest mean so it looks honest. & Passes direction checks, but norm clipping holds \textbf{90.8\%} accuracy. \\
     \bottomrule
   \end{tabularx}
   \takeaway{We test 30\% omniscient Byzantine peers in 20-peer CIFAR-10 and 25\% on the 4-peer V100 Ethernet cluster.}
