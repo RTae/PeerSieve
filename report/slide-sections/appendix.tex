@@ -28,6 +28,27 @@
   \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\scriptsize\textcolor{psblue}{\textbf{Per-layer precision, 64-weight blocks, and EF-SGD error feedback keep 4-bit at FP32 accuracy.}}}}
 \end{frame}
 
+\begin{frame}[t,noframenumbering]{Appendix: Experimental testbeds and configuration}
+  \centering
+  \scriptsize
+  \renewcommand{\arraystretch}{1.15}
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+    \toprule
+    \textbf{Component} & \textbf{Two-node V100 Ethernet} & \textbf{20-peer 50k A100} \\
+    \midrule
+    \textbf{Execution mode} & Multi-process TCP over 1~Gb/s Ethernet (MTU 1500, 930--935~Mb/s goodput) & 4 to 8 parallel workers in local multi-GPU simulation (3 seeds: 42, 43, 44) \\
+    \rowcolor{pssoft!60}
+    \textbf{GPUs and PCIe} & $2\times$ NVIDIA Tesla V100-PCIE-16GB (PCIe Gen3 x16, 1 GPU/server) & $8\times$ NVIDIA A100-PCIE-40GB (PCIe Gen4 x16, single server) \\
+    \textbf{Software stack} & Driver 525.116.04, CUDA 11.8, Python 3.12.13, PyTorch 2.7.1+cu118 & Driver 610.57.04, CUDA 13.2, Python 3.12.13, PyTorch 2.15.0+cu132 \\
+    \rowcolor{pssoft!60}
+    \textbf{Workload} & Pretrained ResNet-18 (11.18M params), CIFAR-10 (2,500 images/peer), 25 rounds, seed 42, 4 peers (complete graph, 25\% Byzantine) & Same model and 25-round setup on 20-peer Erd\H{o}s--R\'enyi graphs ($p = 0.3$, 30\% omniscient Byzantine on attacks) \\
+    \textbf{Defense settings} & Validation descent ($-\nabla F_i$), gradient clip 10.0, receiver-norm clip $2r_i$, $\tau = 0.003$, $\alpha = 0.5$, $5 \times 16{,}384$ CountSketch (327.68~KB), block size 64 & Same settings, plus component ablation, per-layer INT8, equal-budget 7.03\% Top-$k$, ALIE ($z = 1.5$), and adaptive forgery \\
+    \bottomrule
+  \end{tabularx}
+  \takeaway{All timings report CUDA-synchronized 25-round medians with 250 balanced validation images per peer.}
+\end{frame}
+
 \begin{frame}[t,noframenumbering]{Appendix: Byzantine attack models evaluated}
   \centering
   \scriptsize
