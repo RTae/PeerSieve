@@ -2654,7 +2654,7 @@ def plot_phase2_v100_e2e_bandwidth(
     ax.set_xticks(x)
     ax.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.6)
     ax.set_ylabel("Received Traffic / Peer / Round (MB)")
-    ax.set_title("4 Peers Across 2 V100 Nodes (Degree 3, Receiver-Anchored)", pad=10, fontweight="bold")
+    ax.set_title("4 Peers Across 2 V100 Nodes", pad=10, fontweight="bold")
     ax.set_xlim(-0.55, len(atk_specs) - 0.42)
     ax.set_ylim(0, 178.0)
     ax.legend(loc="upper center", ncol=3, fontsize=9.4, columnspacing=1.2, handletextpad=0.5)
