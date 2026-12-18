@@ -25,7 +25,7 @@
     \begin{column}{0.44\textwidth}
       \footnotesize
       \begin{itemize}\setlength{\itemsep}{10pt}
-        \item \textbf{1. Sketch screening.} CountSketch reduces dimension, by hashing 11.18M FP32 weights with random signs into \textbf{5 rows of 16,384 buckets}. As a result, this sketch data is $136\times$ smaller and preserves cosine similarity. Receivers subtract their base sketch, score the median row before transfer, and pull a update later if it pass the filter.
+        \item \textbf{1. Sketch screening.} CountSketch reduces dimension, by hashing 11.18M FP32 weights into \textbf{5 rows of buckets data}. As a result, this sketch data is $136\times$ smaller and preserves cosine similarity. Then, receiver use this data to do a scoring before transfering if it pass.
         \item \textbf{2. Quarantine.} If a neighbor fails 4 rounds in a row or sends a forged sketch, the receiver mutes it for \textbf{10, 20, or 40 rounds}. Muted peers send no sketches or models until they pass a probation check.
       \end{itemize}
     \end{column}

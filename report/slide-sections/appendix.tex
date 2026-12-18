@@ -14,6 +14,18 @@
   \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\scriptsize\textcolor{psblue}{\textbf{We borrow random-projection CountSketch from FetchSGD at ICML 2020 as a pre-transfer gate.}}}}
 \end{frame}
 
+\begin{frame}[t,noframenumbering]{Appendix: How per-edge quarantine works}
+  \vspace{4pt}
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{8pt}
+    \item \textbf{1. Trigger, CLOSED to OPEN.} Each receiver tracks a local rejection streak per neighbor. Four straight rejections or one forged sketch trips quarantine, while a bad SHA-256 commitment permanently bans the edge.
+    \item \textbf{2. Exponential backoff, 10, 20, or 40 rounds.} Each offense doubles the mute window from a 10-round base: \textbf{10 rounds} on the first offense, \textbf{20} on the second, and \textbf{40} on the third.
+    \item \textbf{3. Bidirectional wire mute.} During cooldown, the receiver sends only a \textbf{1-byte skip flag} instead of a 0.33~MB sketch, pulls \textbf{0~B} of weights, and refuses to upload its own model to that peer.
+    \item \textbf{4. Probation recovery, HALF-OPEN.} After cooldown, the neighbor enters \textbf{2 probation rounds}. Passing both clears quarantine so unlucky non-IID honest peers recover, while failing immediately doubles the mute.
+  \end{itemize}
+  \takeaway{Quarantine cuts sketch-forgery rejections $12.5\times$ and lifts total traffic savings to 89.9--91.0\%.}
+\end{frame}
+
 \begin{frame}[t,noframenumbering]{Appendix: How per-layer 4-bit quantization works}
   \centering
   \includegraphics[width=0.99\textwidth,height=0.55\textheight,keepaspectratio]{fig-design-c2-quant-steps-frame.png}
