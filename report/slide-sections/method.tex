@@ -25,8 +25,8 @@
     \begin{column}{0.44\textwidth}
       \footnotesize
       \begin{itemize}\setlength{\itemsep}{10pt}
-        \item \textbf{1. Sketch screening.} Hash update weights with shared-seed random signs into \textbf{5 rows of 16,384 buckets}. Subtract the receiver's base sketch and compare median row scores before transfer. The \textbf{0.33~MB} sketch is $136\times$ smaller than FP32.
-        \item \textbf{2. Quarantine.} Rejected peers send \textbf{0~B} of model payload. Repeated failures trigger longer mutes of \textbf{10, 20, or 40 rounds}; commit--reveal catches forged sketches.
+        \item \textbf{1. Sketch screening.} Hash update weights with shared-seed random signs into \textbf{5 rows of 16,384 buckets}. Subtract the receiver's base sketch and compare median row scores before transfer. The \textbf{0.33~MB} sketch is $136\times$ smaller than FP32, and rejected peers send \textbf{0~B} of weights.
+        \item \textbf{2. Quarantine.} If a neighbor fails 4 rounds in a row or sends a forged sketch, the receiver mutes it for \textbf{10, 20, or 40 rounds}. Muted peers send no sketches or models until they pass a probation check.
       \end{itemize}
     \end{column}
     \begin{column}{0.54\textwidth}
@@ -43,6 +43,6 @@
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
     \item \textbf{Compress large layers, protect small ones.} PeerSieve packs 21 Conv and linear layers in 4-bit blocks and keeps 41 small layers in FP32. Size drops $7.1\times$ from \textbf{44.73~MB to 6.32~MB}.
-    \item \textbf{Match FP32 without flat 4-bit loss.} Separate per-layer scales stop BatchNorm updates from rounding to zero. That gains \textbf{0.35--0.91~pp} over flat 4-bit and cuts accepted traffic by \textbf{85.9\%}.
+    \item \textbf{Match FP32 without flat 4-bit loss.} Separate per-layer scales stop BatchNorm updates from rounding to zero and cut accepted traffic by \textbf{85.9\%}.
   \end{itemize}
 \end{frame}
