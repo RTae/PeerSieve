@@ -20,27 +20,27 @@
 
 \begin{frame}[t]{How TrustGraph-DFL protects peers}
   \centering
-  \includegraphics[width=0.95\textwidth,height=0.47\textheight,keepaspectratio]{fig-trustgraph-dfl-concept-frame.png}
-  \vspace{4pt}
+  \includegraphics[height=0.75\textheight,keepaspectratio]{trustgraph-dfl.png}
+  \vspace{2pt}
 
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{0.31\textwidth}
-      \footnotesize
-      \textbf{1. Train \& exchange}\\
-      Peers train locally and send full FP32 weights to every neighbor.
-    \end{column}
-    \begin{column}{0.35\textwidth}
-      \footnotesize
-      \textbf{2. Score \& filter}\\
-      Each peer scores neighbors by cosine similarity on local validation, and ReLU drops wrong directions.
-    \end{column}
-    \begin{column}{0.31\textwidth}
-      \footnotesize
-      \textbf{3. Aggregate locally}\\
-      Each peer weights trusted neighbors and blends them with its own model.
-    \end{column}
-  \end{columns}
-  \takeaway{TrustGraph-DFL needs no server, but every neighbor sends 44.73~MB before filtering.}
+  % \begin{columns}[T,onlytextwidth]
+  %   \begin{column}{0.31\textwidth}
+  %     \footnotesize
+  %     \textbf{1. Train \& exchange}\\
+  %     Peers train locally and send full FP32 weights to every neighbor.
+  %   \end{column}
+  %   \begin{column}{0.35\textwidth}
+  %     \footnotesize
+  %     \textbf{2. Score \& filter}\\
+  %     Each peer scores neighbors by cosine similarity on local validation, and ReLU drops wrong directions.
+  %   \end{column}
+  %   \begin{column}{0.31\textwidth}
+  %     \footnotesize
+  %     \textbf{3. Aggregate locally}\\
+  %     Each peer weights trusted neighbors and blends them with its own model.
+  %   \end{column}
+  % \end{columns}
+  \takeaway{TrustGraph-DFL is robust, but every neighbor sends full update before filtering.}
 \end{frame}
 
 \section{Motivation}
@@ -54,10 +54,10 @@
     \item \textbf{20-peer ResNet-18 baseline.} Across 50k CIFAR-10 images over 25 rounds and 3 seeds, our reproduction reaches \textbf{91.4\%} per-peer and \textbf{92.9\%} consensus accuracy.
     \item \textbf{Attack resilience.} Under 30\% Byzantine peers, TrustGraph-DFL blocks all random noise and holds \textbf{91.5--92.4\%} consensus accuracy across all three attacks.
   \end{itemize}
-  \takeaway{TrustGraph-DFL holds accuracy, so we next measure traffic and round time on 1~Gb/s Ethernet.}
+  \takeaway{TrustGraph-DFL holds accuracy, so we next measure traffic and round time on simulated network.}
 \end{frame}
 
-\begin{frame}[t]{Two bottlenecks on 1 Gb/s Ethernet}
+\begin{frame}[t]{Two bottlenecks due to inefficient communication}
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \centering
@@ -72,12 +72,12 @@
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psred}{\textbf{1. Wasted downloads.}} Peers discard \textbf{34--52\%} of downloaded FP32 models, and those discarded transfers take \textbf{17--32\%} of every round.
+      \textcolor{psred}{\textbf{1. Wasted downloads.}} Peers discard \textbf{34--52\%} of downloaded models, which take \textbf{17--32\%} of every round.
     \end{column}
     \begin{column}{0.49\textwidth}
       \footnotesize
-      \textcolor{psred}{\textbf{2. Large accepted models.}} Accepted 44.73 MB FP32 models still take \textbf{0.95--2.06 s} per round, so screening alone leaves training network-bound.
+      \textcolor{psred}{\textbf{2. Large accepted models.}} Accepted FP32 models are 44.73 MB in size, and take \textbf{0.95--2.06 s} download time per round, screening alone is not enough.
     \end{column}
   \end{columns}
-  \takeaway{Fast training over 1 Gb/s Ethernet needs both pre-transfer screening and compression for accepted models.}
+  \takeaway{Fast training needs both pre-transfer screening and compression for accepted updates.}
 \end{frame}

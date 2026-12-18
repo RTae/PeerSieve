@@ -5,8 +5,8 @@
   \begin{enumerate}\setlength{\itemsep}{10pt}
     \item \textbf{The problem.}
       TrustGraph-DFL downloads full FP32 models before filtering. Peers discard \textbf{34--52\%} of traffic, and 1 Gb/s Ethernet transfers take up to \textbf{60.3\%} of each round.
-    \item \textbf{Our solution.}
-      PeerSieve screens neighbors first on \textbf{0.33 MB} CountSketches, mutes repeat attackers, and compresses accepted models into \textbf{6.32 MB} per-layer 4-bit blocks.
+    \item \textbf{Our three contributions.}
+      \textbf{CountSketch} screens before transfer; \textbf{quarantine} verifies sketches and mutes repeat or forged senders; per-layer 4-bit blocks \textbf{compress} accepted models to \textbf{6.32 MB}.
     \item \textbf{The result.}
       Across 1 Gb/s Ethernet and 20-peer CIFAR-10, PeerSieve cuts traffic by \textbf{86--93\%}, speeds up rounds by \textbf{31--53\%}, and matches FP32 accuracy.
   \end{enumerate}
