@@ -10,10 +10,8 @@
     \item \textbf{Step 2. Linearity isolates the update.} Subtracting the receiver's round-start sketch cancels shared base weights and leaves only the neighbor's update sketch.
     \item \textbf{Step 3. Random signs preserve cosine, median cuts noise.} Matching weights share the same sign and keep the true dot product, colliding weights cancel toward zero, and the 5-row median drops outliers.
   \end{itemize}
-  \vfill
-  \begin{center}
-    \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\scriptsize\textcolor{psblue}{\textbf{We borrow random-projection CountSketch from FetchSGD at ICML 2020 as a pre-transfer gate.}}}}
-  \end{center}
+  \vspace{3pt}
+  \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\scriptsize\textcolor{psblue}{\textbf{We borrow random-projection CountSketch from FetchSGD at ICML 2020 as a pre-transfer gate.}}}}
 \end{frame}
 
 \begin{frame}[t,noframenumbering]{Appendix: How per-layer 4-bit quantization works}
@@ -26,10 +24,8 @@
     \item \textbf{Step 2. 64-weight block scaling compresses updates.} Training stays FP32. Each 64-weight slice gets its own min and scale across 16 levels, packing updates $7.1\times$ smaller to \textbf{6.32~MB}.
     \item \textbf{Step 3. Error feedback recovers lost precision.} Following EF-SGD at ICML 2019, both peers track the same reconstructed copy so rounding error carries into the next round for \textbf{+1.2--1.7~pp}.
   \end{itemize}
-  \vfill
-  \begin{center}
-    \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\scriptsize\textcolor{psblue}{\textbf{Per-layer precision, 64-weight blocks, and EF-SGD error feedback keep 4-bit at FP32 accuracy.}}}}
-  \end{center}
+  \vspace{3pt}
+  \colorbox{pssoft}{\parbox{0.96\textwidth}{\centering\scriptsize\textcolor{psblue}{\textbf{Per-layer precision, 64-weight blocks, and EF-SGD error feedback keep 4-bit at FP32 accuracy.}}}}
 \end{frame}
 
 \begin{frame}[t,noframenumbering]{Appendix: Byzantine attack models evaluated}
