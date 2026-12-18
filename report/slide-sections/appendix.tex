@@ -2,26 +2,28 @@
 
 \begin{frame}[t,noframenumbering]{Appendix: How CountSketch builds and scores updates}
   \centering
-  \includegraphics[width=0.98\textwidth,height=0.54\textheight,keepaspectratio]{fig-design-c1-sketch-gen-frame.png}
-  \vspace{3pt}
+  \includegraphics[width=0.98\textwidth,height=0.43\textheight,keepaspectratio]{fig-design-c1-sketch-gen-frame.png}
+  \vspace{2pt}
   \scriptsize
-  \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Step 1. Hash weights into 5 rows.} Each peer hashes all 11.18M floats with random $+1$/$-1$ signs and a shared round seed into 5 rows of 16,384 buckets. The sketch takes \textbf{0.33 MB}, $136\times$ less than FP32.
-    \item \textbf{Step 2. Subtract own base sketch.} CountSketch is linear, so subtracting the receiver's starting-model sketch cancels shared weights and leaves only the neighbor's update.
-    \item \textbf{Step 3. Take the median of 5 row scores.} Each row scores the update against the receiver's validation sketch, and the median cancels hash collisions before any weights transfer.
+  \begin{itemize}\setlength{\itemsep}{2pt}
+    \item \textbf{Step 1. Random-sign hashing shrinks dimension, not bits.} Peers hash 11.18M FP32 weights with shared $+1$/$-1$ signs into 5 rows of 16,384 FP32 buckets, cutting size $136\times$ to \textbf{0.33~MB}.
+    \item \textbf{Step 2. Linearity isolates the update.} Subtracting the receiver's round-start sketch cancels shared base weights and leaves only the neighbor's update sketch.
+    \item \textbf{Step 3. Random signs preserve cosine, median cuts noise.} Matching weights share the same sign and keep the true dot product, colliding weights cancel toward zero, and the 5-row median drops outliers.
   \end{itemize}
+  \takeaway{We borrow random-projection CountSketch from FetchSGD at ICML 2020 as a pre-transfer gate.}
 \end{frame}
 
 \begin{frame}[t,noframenumbering]{Appendix: How per-layer 4-bit quantization works}
   \centering
-  \includegraphics[width=0.98\textwidth,height=0.54\textheight,keepaspectratio]{fig-design-c2-quant-steps-frame.png}
-  \vspace{3pt}
+  \includegraphics[width=0.98\textwidth,height=0.43\textheight,keepaspectratio]{fig-design-c2-quant-steps-frame.png}
+  \vspace{2pt}
   \scriptsize
-  \begin{itemize}\setlength{\itemsep}{3pt}
-    \item \textbf{Step 1. Split update by layer size.} PeerSieve sends 21 large Conv and linear tensors, 99.91\% of weights, to 4-bit blocks and keeps 41 BatchNorm and bias tensors in exact FP32 at \textbf{0.04 MB}.
-    \item \textbf{Step 2. Pack 64 weights per 4-bit block.} Each 64-weight slice maps to 16 levels packed 2 codes per byte with a 4-byte FP16 header. Blocks shrink from 256 B to 36 B for a \textbf{6.32 MB} total payload.
-    \item \textbf{Step 3. Decode and carry error forward.} Both peers update a matching saved copy only on sent edges so skipped rounds stay synced, and rounding error carries into the next round for \textbf{+1.2--1.7 pp}.
+  \begin{itemize}\setlength{\itemsep}{2pt}
+    \item \textbf{Step 1. Per-layer split protects sensitive tensors.} The 21 Conv and linear layers tolerate 4-bit rounding, while 41 small BatchNorm and bias layers stay exact FP32 at \textbf{0.04~MB} for \textbf{+0.35--0.91~pp}.
+    \item \textbf{Step 2. 64-weight block scaling compresses updates.} Training stays FP32. Each 64-weight slice gets its own min and scale across 16 levels, packing updates $7.1\times$ smaller to \textbf{6.32~MB}.
+    \item \textbf{Step 3. Error feedback recovers lost precision.} Following EF-SGD at ICML 2019, both peers track the same reconstructed copy so rounding error carries into the next round for \textbf{+1.2--1.7~pp}.
   \end{itemize}
+  \takeaway{Per-layer precision, 64-weight blocks, and EF-SGD error feedback keep 4-bit at FP32 accuracy.}
 \end{frame}
 
 \begin{frame}[t,noframenumbering]{Appendix: Byzantine attack models evaluated}
