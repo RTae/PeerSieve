@@ -7,8 +7,8 @@ Before designing PeerSieve, we reproduced TrustGraph-DFL~\cite{trustgraph2026} o
 \label{sec:repro}
 
 \begin{inlinefigure}
-  \includegraphics[width=\linewidth]{fig-trustgraph-dfl-concept-frame.png}
-  \captionof{figure}{Overview of one decentralized round in TrustGraph-DFL. Each peer exchanges full FP32 weights with its neighbors, scores alignment against a local validation descent gradient, zeroes misaligned neighbors through ReLU, and blends the remaining updates with self-weight $\alpha = 0.5$.}
+  \includegraphics[width=0.95\linewidth]{trustgraph-dfl.png}
+  \captionof{figure}{Overview of one decentralized round in TrustGraph-DFL~\cite{trustgraph2026}: local training and full FP32 exchange (Phase~1), cosine consistency scoring against the local validation gradient (Phase~2), and ReLU trust-weighted aggregation (Phase~3).}
   \label{fig:trustgraph-concept}
 \end{inlinefigure}
 
