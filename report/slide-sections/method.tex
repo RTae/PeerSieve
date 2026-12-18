@@ -42,7 +42,7 @@
   \vspace{4pt}
   \footnotesize
   \begin{itemize}\setlength{\itemsep}{4pt}
-    \item \textbf{Compress large layers, protect small ones.} PeerSieve packs 21 Conv and linear layers in 4-bit blocks and keeps 41 small layers in FP32. Size drops $7.1\times$ from \textbf{44.73~MB to 6.32~MB}.
+    \item \textbf{Compress large layers, protect small ones.} PeerSieve packs 21 Conv and linear layers in \texttt{uint4} blocks with FP16 for scaling headers for dequantize later and keeps 41 small layers in FP32. Size drops $7.1\times$ from \textbf{44.73~MB to 6.32~MB}.
     \item \textbf{Match FP32 without flat 4-bit loss.} Separate per-layer scales stop BatchNorm updates from rounding to zero and cut accepted traffic by \textbf{85.9\%}.
   \end{itemize}
 \end{frame}

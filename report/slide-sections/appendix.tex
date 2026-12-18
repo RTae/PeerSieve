@@ -21,7 +21,7 @@
   \tiny
   \begin{itemize}\setlength{\itemsep}{1.5pt}
     \item \textbf{Step 1. Per-layer split protects sensitive tensors.} The 21 Conv and linear layers tolerate 4-bit rounding, while 41 small BatchNorm and bias layers stay exact FP32 at \textbf{0.04~MB} for \textbf{+0.35--0.91~pp}.
-    \item \textbf{Step 2. 64-weight block scaling compresses updates.} Training stays FP32. Each 64-weight slice gets its own min and scale across 16 levels, packing updates $7.1\times$ smaller to \textbf{6.32~MB}.
+    \item \textbf{Step 2. 64-weight \texttt{uint4} blocks with FP16 headers.} Training stays FP32. Each 64-weight slice maps to 16 unsigned \texttt{uint4} levels with an FP16 min and scale, packing updates $7.1\times$ smaller to \textbf{6.32~MB}.
     \item \textbf{Step 3. Error feedback recovers lost precision.} Following EF-SGD at ICML 2019, both peers track the same reconstructed copy so rounding error carries into the next round for \textbf{+1.2--1.7~pp}.
   \end{itemize}
   \vspace{3pt}
