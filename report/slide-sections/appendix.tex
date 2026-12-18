@@ -80,3 +80,14 @@
   \end{itemize}
   \takeaway{Stealthy ALIE passes direction checks, but norm clipping still holds accuracy at 90.8\%.}
 \end{frame}
+
+\begin{frame}[t,noframenumbering]{Appendix: 4-peer 1~Gb/s Ethernet traffic on V100}
+  \centering
+  \includegraphics[width=0.92\textwidth,height=0.56\textheight,keepaspectratio]{fig20-phase2-v100-bandwidth.pdf}
+  \vspace{3pt}
+  \footnotesize
+  \begin{itemize}\setlength{\itemsep}{3pt}
+    \item \textbf{Screening removes rejected attack traffic.} CountSketch screening with quarantine cuts FP32 traffic by \textbf{21--35\%} across label flipping, model poisoning, random noise, and sketch forgery.
+    \item \textbf{4-bit compression cuts accepted traffic.} Full PeerSieve drops V100 traffic from \textbf{134.2~MB/r to 12.3--18.9~MB/r} and saves \textbf{85.9--90.9\%} receiver-anchored or \textbf{88.7--93.3\%} sender-anchored.
+  \end{itemize}
+\end{frame}

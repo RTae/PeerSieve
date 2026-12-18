@@ -2605,6 +2605,73 @@ def plot_phase2_e2e_summary(
     fs.save(fig, out_dir, "fig19-phase2-e2e-summary")
 
 
+def plot_phase2_v100_e2e_bandwidth(
+    ablation_v100_data: dict[str, object],
+    out_dir: Path,
+) -> None:
+    """Plot single-panel 4-peer V100 1 Gb/s Ethernet received traffic across all six attacks (Figure 20).
+
+    Args:
+        ablation_v100_data: Parsed report/data/phase2_ablation_v100_2node.json dictionary.
+        out_dir: Output directory where PNG and header-free PDF are written.
+    """
+    atk_specs = [
+        ("none", "No\nAttack"),
+        ("label_flip_all", "Label\nFlip"),
+        ("model_poison", "Model\nPoison"),
+        ("random_noise", "Random\nNoise"),
+        ("sketch_spoof", "Sketch\nForgery"),
+        ("alie", "ALIE"),
+    ]
+    rx_v100 = {
+        (str(r["attack"]), str(r["arm"])): r["metrics"]
+        for r in ablation_v100_data["runs"]
+        if str(r["anchor"]) == "receiver"
+    }
+
+    fig, ax = plt.subplots(1, 1, figsize=(11.0, 5.4))
+    fs.light_grid(ax, "y")
+
+    x = np.arange(len(atk_specs), dtype=float)
+    bw = 0.25
+    off = 0.27
+
+    fp32_vals = [float(rx_v100[(atk, "basic")]["wire_mb_per_peer_round"]) for atk, _ in atk_specs]
+    scr_vals = [float(rx_v100[(atk, "sketch_quarantine")]["wire_mb_per_peer_round"]) for atk, _ in atk_specs]
+    full_vals = [float(rx_v100[(atk, "full")]["wire_mb_per_peer_round"]) for atk, _ in atk_specs]
+
+    ax.bar(x - off, fp32_vals, width=bw, color=fs.PALETTE["red_2"], edgecolor="black", linewidth=1.4, label="TrustGraph-DFL (FP32)", zorder=3)
+    ax.bar(x, scr_vals, width=bw, color=fs.PALETTE["teal"], edgecolor="black", linewidth=1.4, label="Screening + Quarantine (FP32)", zorder=3)
+    ax.bar(x + off, full_vals, width=bw, color=fs.PALETTE["blue_main"], edgecolor="black", linewidth=1.4, label="PeerSieve (Full)", zorder=3)
+
+    for xi, fb, sv, fv in zip(x, fp32_vals, scr_vals, full_vals):
+        scr_sav = 100.0 * (1.0 - sv / max(fb, 1e-9))
+        full_sav = 100.0 * (1.0 - fv / max(fb, 1e-9))
+        ax.text(xi - off, fb + 2.4, f"{fb:.1f}", ha="center", va="bottom", fontsize=8.4, color=fs.INK)
+        ax.text(xi, sv + 2.4, f"{sv:.1f}\n(-{scr_sav:.0f}%)", ha="center", va="bottom", fontsize=7.8, color=fs.PALETTE["teal"], fontweight="bold")
+        ax.text(xi + off + 0.03, fv + 2.4, f"{fv:.1f} MB\n(-{full_sav:.1f}%)", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color=fs.PALETTE["blue_main"])
+
+    ax.set_xticks(x)
+    ax.set_xticklabels([lbl for _, lbl in atk_specs], fontsize=10.6)
+    ax.set_ylabel("Received Traffic / Peer / Round (MB)")
+    ax.set_title("4 Peers Across 2 V100 Nodes (Degree 3, Receiver-Anchored)", pad=10, fontweight="bold")
+    ax.set_xlim(-0.55, len(atk_specs) - 0.42)
+    ax.set_ylim(0, 178.0)
+    ax.legend(loc="upper center", ncol=3, fontsize=9.4, columnspacing=1.2, handletextpad=0.5)
+
+    top = fs.header(
+        fig,
+        "4-Peer 1 Gb/s Ethernet Received Traffic on Multi-Node V100",
+        "2x Tesla V100-PCIE-16GB (ja3+ja4, 1 Gb/s Ethernet MTU 1500, ResNet-18, 25 rounds, seed 42)",
+    )
+    bot = fs.footnote(
+        fig,
+        "Screening removes 21-35% of attack FP32 traffic; adding 4-bit cuts total traffic by 85.9-90.9% (134.2 to 12.3-18.9 MB/r).",
+    )
+    fig.subplots_adjust(left=0.075, right=0.985, top=top - 0.09, bottom=bot + 0.90 / 5.4)
+    fs.save(fig, out_dir, "fig20-phase2-v100-bandwidth")
+
+
 @app.command()
 def plot_cli(
     data_phase1: Annotated[Path, typer.Option(help="Committed Phase 1 multi-node V100 Ethernet JSON dataset.")] = Path("report/data/phase1_v100_distributed_2node.json"),
@@ -2665,6 +2732,8 @@ def plot_cli(
     else:
         logger.info("Skipping fig16: {} not found.", data_ablation_v100)
 
+    if ablation_v100_data is not None:
+        plot_phase2_v100_e2e_bandwidth(ablation_v100_data, out_dir)
     if ablation_v100_data is not None and ablation_octave_data is not None:
         plot_phase2_e2e_summary(ablation_v100_data, ablation_octave_data, out_dir)
     else:
